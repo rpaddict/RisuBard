@@ -14,6 +14,7 @@ export interface ArcaExportOptions {
     readStyle?: (element: Element, pseudoElement?: string | null) => CSSStyleDeclaration;
     imageWidthPercent?: number;
     paragraphSpacingPercent?: number;
+    lineHeight?: string | number;
     semanticPalette?: ArcaSemanticPalette;
     renderComplexBlock?: (element: HTMLElement) => Promise<string | readonly string[] | null>;
 }
@@ -32,9 +33,19 @@ export interface ArcaClipboardHtmlOptions {
     badge?: string;
     iconDataUrl?: string;
     fontSizePx?: number;
+    lineHeight?: string | number;
     showTitleImage?: boolean;
     titleImageStyle?: ArcaChatTitleImageStyle;
     colors?: Partial<ArcaClipboardColors>;
+}
+
+// Mirrors Chat.svelte (`font-size: 0.875rem; line-height: ${db.lineHeight}rem`)
+// so pasted Arca cards match RisuBard's configured line height regardless of font size.
+export function resolveArcaLineHeightRatio(dbLineHeight?: number): string {
+    const remLineHeight = Number.isFinite(dbLineHeight) && (dbLineHeight as number) > 0
+        ? (dbLineHeight as number)
+        : 1.25;
+    return String(Math.round((remLineHeight / 0.875) * 100) / 100);
 }
 
 const DEFAULT_CLIPBOARD_COLORS: ArcaClipboardColors = {
@@ -789,8 +800,9 @@ ${badgeHtml}
     }
 
     // Empty paragraphs on both sides leave a typing line above and below the pasted card in the editor.
+    const cardLineHeight = options.lineHeight ?? '1.6';
     return `<p><br></p>
-<div style="margin: 1rem 0; color: ${colors.text}; background-color: ${colors.background}; border: 1px solid ${colors.border}; border-radius: 12px; font-family: 'Segoe UI', Roboto, Arial, sans-serif; font-size: ${fontSizePx}px; line-height: 1.6;">
+<div style="margin: 1rem 0; color: ${colors.text}; background-color: ${colors.background}; border: 1px solid ${colors.border}; border-radius: 12px; font-family: 'Segoe UI', Roboto, Arial, sans-serif; font-size: ${fontSizePx}px; line-height: ${cardLineHeight};">
 <div style="padding: 20px;">
 ${titleBlock}
 <div style="padding-top: 1rem; border-top: 1px solid ${colors.border};">${options.bodyHtml}</div>
@@ -812,6 +824,37 @@ function snapshotWidthPercent(element: HTMLElement, root: HTMLElement): number {
     const rootWidth = root.getBoundingClientRect().width;
     if (!width || !rootWidth) return 100;
     return Math.min(100, Math.round(width / rootWidth * 1000) / 10);
+}
+
+const EMPTY_CONTAINER_TAGS = new Set([
+    'DIV', 'SECTION', 'ARTICLE', 'ASIDE', 'HEADER', 'FOOTER', 'MAIN', 'NAV', 'SPAN', 'P', 'LABEL',
+]);
+
+function hasVisualBoxDecoration(element: HTMLElement): boolean {
+    return Boolean(
+        element.style.background
+        || element.style.backgroundColor
+        || element.style.backgroundImage
+        || element.style.border
+        || element.style.borderTop
+        || element.style.borderRight
+        || element.style.borderBottom
+        || element.style.borderLeft
+        || element.style.boxShadow,
+    );
+}
+
+function isEmptyLayoutShell(element: HTMLElement): boolean {
+    if (!EMPTY_CONTAINER_TAGS.has(element.tagName)) return false;
+    if (hasVisualBoxDecoration(element)) return false;
+    for (const node of Array.from(element.childNodes)) {
+        if (node.nodeType === Node.TEXT_NODE) {
+            if (node.textContent?.trim()) return false;
+            continue;
+        }
+        if (node.nodeType === Node.ELEMENT_NODE) return false;
+    }
+    return true;
 }
 
 async function cloneNodeForArca(
@@ -907,7 +950,83 @@ async function cloneNodeForArca(
             appendRawStyle(child as HTMLElement, 'display', 'table-cell');
         }
     }
+    if (isEmptyLayoutShell(clone)) {
+        return null;
+    }
     return clone;
+}
+
+const TOP_LEVEL_BLOCK_TAGS = new Set([
+    'P', 'DIV', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'MAIN', 'NAV', 'ASIDE',
+    'BLOCKQUOTE', 'UL', 'OL', 'LI', 'TABLE', 'PRE', 'HR',
+    'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'FIGURE', 'DETAILS',
+]);
+
+function isBlockLevelNode(node: Node): boolean {
+    if (!(node instanceof HTMLElement)) return false;
+    if (TOP_LEVEL_BLOCK_TAGS.has(node.tagName)) return true;
+    const display = node.style.display;
+    return display === 'block' || display === 'inline-block' || display === 'table';
+}
+
+// Text and inline quote marks that follow a raw HTML block without a blank line
+// arrive at the top level unwrapped (no <p>). Split them on line breaks into real
+// paragraphs so dialogue formatting, paragraph spacing and line height match.
+function flushLooseInlineNodes(
+    buffer: Node[],
+    target: HTMLElement,
+    outputDocument: Document,
+    options: ResolvedArcaExportOptions,
+    hasBlockSiblings: boolean,
+): void {
+    if (buffer.length === 0) return;
+
+    const lines: Node[][] = [[]];
+    for (const node of buffer) {
+        if (node instanceof HTMLBRElement) {
+            lines.push([]);
+            continue;
+        }
+        if (node.nodeType === Node.TEXT_NODE) {
+            const parts = (node.textContent ?? '').split(/\r?\n/);
+            parts.forEach((part, index) => {
+                if (part) {
+                    lines[lines.length - 1].push(outputDocument.createTextNode(part));
+                }
+                if (index < parts.length - 1) {
+                    lines.push([]);
+                }
+            });
+            continue;
+        }
+        lines[lines.length - 1].push(node);
+    }
+
+    const nonEmptyLines = lines.filter((line) =>
+        line.some((node) => node.nodeType !== Node.TEXT_NODE || Boolean(node.textContent?.trim())),
+    );
+    buffer.length = 0;
+    if (nonEmptyLines.length === 0) return;
+
+    // Keep single-line inline-only fragments unwrapped when there are no block siblings
+    // and no semantic block styling applies, preserving simple inline exports.
+    if (!hasBlockSiblings && nonEmptyLines.length === 1) {
+        const probe = outputDocument.createElement('p');
+        nonEmptyLines[0].forEach((node) => probe.appendChild(node.cloneNode(true)));
+        if (!applyArcaSemanticFormatting(probe, probe, options.semanticPalette)) {
+            nonEmptyLines[0].forEach((node) => target.appendChild(node));
+            return;
+        }
+    }
+
+    for (const line of nonEmptyLines) {
+        const paragraph = outputDocument.createElement('p');
+        for (const node of line) {
+            paragraph.appendChild(node);
+        }
+        applyArcaSemanticFormatting(paragraph, paragraph, options.semanticPalette);
+        target.appendChild(paragraph);
+    }
 }
 
 async function exportChildNodes(
@@ -916,12 +1035,22 @@ async function exportChildNodes(
     options: ResolvedArcaExportOptions,
 ): Promise<void> {
     const outputDocument = target.ownerDocument;
-    for (const child of Array.from(parent.childNodes)) {
+    const rawChildren = Array.from(parent.childNodes);
+    const hasBlockSiblings = rawChildren.some((node) =>
+        node instanceof HTMLElement
+        && !shouldDropElement(node)
+        && (TOP_LEVEL_BLOCK_TAGS.has(node.tagName) || node.tagName === 'IMG' || getStyleValue(options.readStyle(node), 'display') === 'contents'),
+    );
+    const looseInlineBuffer: Node[] = [];
+    const flush = () => flushLooseInlineNodes(looseInlineBuffer, target, outputDocument, options, hasBlockSiblings);
+
+    for (const child of rawChildren) {
         // A `display: contents` wrapper, such as the message body's painter span, draws no box,
         // so its children are exported in its place and keep their spacing as top-level blocks.
         if (child instanceof HTMLElement
             && !shouldDropElement(child)
             && getStyleValue(options.readStyle(child), 'display') === 'contents') {
+            flush();
             await exportChildNodes(child, target, options);
             continue;
         }
@@ -933,6 +1062,7 @@ async function exportChildNodes(
             && !shouldDropElement(child)
             && !isStandalonePicture(child, options)
             && isComplexVisualBlock(child, options.readStyle)) {
+            flush();
             if (isProseWrapper(child, options.readStyle)) {
                 const wrapper = await cloneNodeForArca(child, outputDocument, options, undefined,
                     clone => exportChildNodes(child, clone, options));
@@ -942,8 +1072,8 @@ async function exportChildNodes(
                 continue;
             }
             const rendered = await options.renderComplexBlock(child);
-            const dataUrls = typeof rendered === 'string' ? [rendered] : rendered;
-            if (dataUrls?.length) {
+            if (rendered !== null) {
+                const dataUrls = typeof rendered === 'string' ? [rendered] : rendered;
                 dataUrls.forEach((dataUrl, index) => {
                     const widthPercent = index === 0 ? snapshotWidthPercent(child, options.exportRoot) : 100;
                     target.appendChild(createComplexSnapshotFrame(dataUrl, outputDocument, widthPercent));
@@ -953,9 +1083,16 @@ async function exportChildNodes(
         }
         const clonedChild = await cloneNodeForArca(child, outputDocument, options);
         if (clonedChild) {
-            target.appendChild(clonedChild);
+            if (isBlockLevelNode(clonedChild)) {
+                flush();
+                target.appendChild(clonedChild);
+            }
+            else {
+                looseInlineBuffer.push(clonedChild);
+            }
         }
     }
+    flush();
 }
 
 export async function exportArcaHtml(root: HTMLElement, options: ArcaExportOptions = {}): Promise<string> {
@@ -973,7 +1110,8 @@ export async function exportArcaHtml(root: HTMLElement, options: ArcaExportOptio
 
     await exportChildNodes(root, container, resolvedOptions);
     applyTopLevelSpacing(container, options.paragraphSpacingPercent);
-    const lineHeight = readLineHeightRatio(readStyle(root));
+    const lineHeight = (options.lineHeight !== undefined ? String(options.lineHeight) : null)
+        ?? readLineHeightRatio(readStyle(root));
     if (lineHeight && container.childNodes.length > 0) {
         applyLineHeight(container, lineHeight);
         return `<div style="line-height: ${lineHeight};">${container.innerHTML.trim()}</div>`;

@@ -5,7 +5,7 @@
      <!-- new-password disables autofill -->
     <input 
         data-skin-part="input"
-        class={"border border-darkborderc peer focus:border-borderc rounded-md shadow-xs text-textcolor bg-transparent focus:ring-borderc focus:ring-2 focus:outline-hidden transition-colors duration-200" + ((className) ? (' ' + className) : '')} 
+        class={"border border-darkborderc peer focus:border-borderc rounded-md shadow-xs text-textcolor bg-transparent focus:ring-borderc focus:ring-2 focus:outline-hidden transition-colors duration-200" + (fullwidth ? ' w-full' : '') + (fullh ? ' h-full' : '') + ((className) ? (' ' + className) : '')} 
         class:text-sm={size === 'sm'}
         class:text-md={size === 'md'}
         class:text-lg={size === 'lg'}
@@ -20,8 +20,6 @@
 
         class:mb-4={marginBottom}
         class:mt-4={marginTop}
-        class:w-full={fullwidth}
-        class:h-full={fullh}
         class:text-textcolor2={disabled}
 
         autocomplete="new-password"
@@ -39,7 +37,7 @@
 
     <input 
         data-skin-part="input"
-        class={"border border-darkborderc peer focus:border-borderc rounded-md shadow-xs text-textcolor bg-transparent focus:ring-borderc focus:ring-2 focus:outline-hidden transition-colors duration-200" + ((className) ? (' ' + className) : '')} 
+        class={"border border-darkborderc peer focus:border-borderc rounded-md shadow-xs text-textcolor bg-transparent focus:ring-borderc focus:ring-2 focus:outline-hidden transition-colors duration-200" + (fullwidth ? ' w-full' : '') + (fullh ? ' h-full' : '') + ((className) ? (' ' + className) : '')} 
         list={list}
         class:text-sm={size === 'sm'}
         class:text-md={size === 'md'}
@@ -55,8 +53,6 @@
 
         class:mb-4={marginBottom}
         class:mt-4={marginTop}
-        class:w-full={fullwidth}
-        class:h-full={fullh}
         class:text-textcolor2={disabled}
 
         {autocomplete}

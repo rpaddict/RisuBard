@@ -881,6 +881,7 @@ export function setDatabase(data:Database){
     data.showPersonaInSidebar ??= true
     data.pinPersonaOnNewChat ??= true
     data.sidebarMinimalMode ??= false
+    data.sidebarRecentModelLimit ??= 5
     data.uiSoundEnabled ??= true
     data.uiSoundClick ??= true
     data.uiSoundHover ??= true
@@ -1354,6 +1355,7 @@ function getEnabledModuleDefinitions(db:Database, char:character, chat:Chat){
 export interface TogglePreset {
     name: string
     values: Record<string, string>   // toggle_key → value
+    promptPresetId?: string          // stable id of the prompt preset active when saved
     promptPresetName?: string        // name of the prompt preset active when saved
     applyToNewChats?: boolean        // new chats and bots start from this preset
 }
@@ -2140,6 +2142,7 @@ export interface Database{
     showPersonaInSidebar:boolean
     pinPersonaOnNewChat:boolean
     sidebarMinimalMode?:boolean
+    sidebarRecentModelLimit?:number
     uiSoundEnabled?:boolean
     uiSoundClick?:boolean
     uiSoundHover?:boolean

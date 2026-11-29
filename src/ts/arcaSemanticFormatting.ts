@@ -26,7 +26,6 @@ const SHARED_PRESETS: Record<ArcaSemanticKind, InlinePreset> = {
         padding: '0.1em 0.3em 0.1em 0.6em',
         'border-radius': '4px',
         'font-weight': '450',
-        'line-height': '1.5',
         'box-sizing': 'border-box',
     },
     quote: {
@@ -36,7 +35,6 @@ const SHARED_PRESETS: Record<ArcaSemanticKind, InlinePreset> = {
         padding: '0.2em 0.8em 0.1em 0.9em',
         'border-radius': '0 4px 4px 0',
         'font-weight': '500',
-        'line-height': '1.6',
         'box-sizing': 'border-box',
     },
     sound: {
@@ -47,7 +45,6 @@ const SHARED_PRESETS: Record<ArcaSemanticKind, InlinePreset> = {
         'border-radius': '4px',
         'font-weight': '600',
         'font-style': 'italic',
-        'line-height': '1.5',
         'vertical-align': 'middle',
         'box-sizing': 'border-box',
     },
@@ -58,7 +55,6 @@ const SHARED_PRESETS: Record<ArcaSemanticKind, InlinePreset> = {
         padding: '0.4em 0.8em',
         'border-radius': '4px',
         'font-weight': '600',
-        'line-height': '1.5',
         'box-sizing': 'border-box',
     },
 };

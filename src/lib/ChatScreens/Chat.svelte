@@ -2,7 +2,7 @@
     import { isOocAssistantTurn } from 'src/ts/risubard/oocTurns'
     import { ArrowLeft, ArrowLeftRightIcon, ArrowRight, BookmarkIcon, BotIcon, BookOpenCheck, CopyIcon, PowerOff, GitBranch, HamburgerIcon, LanguagesIcon, MenuIcon, PencilIcon, RefreshCcwIcon, SearchIcon, SplitIcon, TrashIcon, UserIcon, Volume2Icon, Scissors, EyeOff } from "@lucide/svelte"
     import ClipboardCopyIcon from '@lucide/svelte/icons/clipboard-copy'
-    import { buildArcaClipboardHtml, exportArcaHtml, resolveArcaImageSource } from 'src/ts/arcaExport'
+    import { buildArcaClipboardHtml, exportArcaHtml, resolveArcaImageSource, resolveArcaLineHeightRatio } from 'src/ts/arcaExport'
     import { renderArcaComplexBlock } from 'src/ts/arcaSnapshot'
     import { aiLawApplies, changeChatTo, foldChatToMessage, getFileSrc, createChatCopyName, forageStorage, requestImmediateSave, trackChatForSave } from "src/ts/globalApi.svelte"
     import { retractWikiEventsBySourceMessages } from "src/ts/risubard/memoryWiki"
@@ -1121,9 +1121,11 @@
             // Browsers only allow a clipboard write shortly after the click, and baking a picture-heavy
             // message can take longer. Writing starts now and the item resolves once the copy is built.
             const payload = (async () => {
+                const arcaLineHeight = resolveArcaLineHeightRatio(DBState.db.lineHeight)
                 const bodyHtml = await exportArcaHtml(exportRoot, {
                     imageWidthPercent: DBState.db.risuBardArcaChatImageWidthPercent,
                     paragraphSpacingPercent: DBState.db.risuBardArcaChatParagraphSpacingPercent,
+                    lineHeight: arcaLineHeight,
                     semanticPalette: $ColorSchemeTypeStore,
                     renderComplexBlock: renderArcaComplexBlock,
                 })
@@ -1161,6 +1163,7 @@
                     badge: isUserMessage ? undefined : modelInfo,
                     iconDataUrl,
                     fontSizePx: DBState.db.risuBardArcaChatFontSizePx,
+                    lineHeight: arcaLineHeight,
                     showTitleImage: DBState.db.risuBardArcaChatShowTitleImage,
                     titleImageStyle: DBState.db.risuBardArcaChatTitleImageStyle,
                     colors: {

@@ -4,9 +4,15 @@
     import { getHordeModels } from "src/ts/horde/getModels";
     import { language } from "src/lang";
     import { getModelInfo, getModelList } from 'src/ts/model/modellist';
-    import { ArrowLeft, ChevronRight, TriangleAlert } from "@lucide/svelte";
+    import { normalizeRecentModelLimit, readRecentModels, recordRecentModel, type RecentModelSlot } from 'src/ts/model/recentModels';
+    import { ArrowLeft, CheckIcon, ChevronRight, ListIcon, TriangleAlert } from "@lucide/svelte";
     import ShButton from "./GUI/ShButton.svelte";
     import ShSwitch from "./GUI/ShSwitch.svelte";
+    import ShDropdownMenu from "./GUI/ShDropdownMenu.svelte";
+    import ShDropdownMenuTrigger from "./GUI/ShDropdownMenuTrigger.svelte";
+    import ShDropdownMenuContent from "./GUI/ShDropdownMenuContent.svelte";
+    import ShDropdownMenuItem from "./GUI/ShDropdownMenuItem.svelte";
+    import ShDropdownMenuSeparator from "./GUI/ShDropdownMenuSeparator.svelte";
 
     interface Props {
         value?: string;
@@ -22,11 +28,15 @@
         blankLabel?: string
         /** Compact button tooltip prefix; the tooltip then shows "prefix: full model name". */
         titleLabel?: string
+        /** When set with `compact`, clicking opens a flyout menu of recently used models for this slot. */
+        recentSlot?: RecentModelSlot
+        recentAlign?: 'start' | 'end'
     }
 
-    let { value = $bindable(""), onChange = (v) => {}, onclick, blankable, excludesPrefix, compact, label, disabled = false, blankLabel, titleLabel }: Props = $props();
+    let { value = $bindable(""), onChange = (v) => {}, onclick, blankable, excludesPrefix, compact, label, disabled = false, blankLabel, titleLabel, recentSlot, recentAlign = 'start' }: Props = $props();
     let openOptions = $state(false)
     let showUnrec = $state(false)
+    let recentIds = $state<string[]>([])
     const TAB_KEY = 'risubard.modelList.lastTab'
     function readLastTab(): 'base' | 'plugin' {
         try { return localStorage.getItem(TAB_KEY) === 'plugin' ? 'plugin' : 'base' } catch { return 'base' }
@@ -38,9 +48,14 @@
     let activeTab = $state<'base' | 'plugin'>(readLastTab())
     let expandedGroups = $state<Set<string>>(new Set())
 
+    let recentLimit = $derived(normalizeRecentModelLimit(DBState?.db?.sidebarRecentModelLimit))
+
     function changeModel(name:string){
         value = name
         openOptions = false
+        if (recentSlot && name) {
+            recentIds = recordRecentModel(recentSlot, name, recentLimit)
+        }
         onChange(name)
     }
     function toggleGroup(name:string){
@@ -57,6 +72,37 @@
     let providers = $derived(getModelList({ recommendedOnly: !showUnrec, groupedByProvider: true }))
     let pluginModels = $derived(providers.find(g => g.providerName === 'Plugins')?.models ?? [])
     let hasPlugins = $derived(pluginModels.length > 0)
+
+    let currentFullLabel = $derived((blankable && !value && blankLabel) ? blankLabel : (getModelInfo(value)?.fullName || getModelInfo(value)?.name || language.none))
+    let currentShortLabel = $derived((blankable && !value && blankLabel) ? blankLabel : (getModelInfo(value)?.shortName || getModelInfo(value)?.name || language.none))
+
+    $effect(() => {
+        if (!recentSlot) return
+        const current = value
+        const limit = recentLimit
+        recentIds = current ? recordRecentModel(recentSlot, current, limit) : readRecentModels(recentSlot, limit)
+    })
+
+    let visibleRecentModels = $derived.by(() => {
+        if (!recentSlot) return []
+        const customIds = new Set((DBState?.db?.customModels ?? []).map(m => m.id))
+        const pluginIds = new Set(pluginModels.map(m => m.id))
+        return recentIds
+            .filter((id) => {
+                if (!notExcluded(id)) return false
+                if (id.startsWith('xcustom:::') && !customIds.has(id)) return false
+                if (id.startsWith('pluginmodel:::') && !pluginIds.has(id)) return false
+                return true
+            })
+            .map((id) => {
+                const info = getModelInfo(id)
+                return {
+                    id,
+                    name: info?.shortName || info?.name || id,
+                    fullName: info?.fullName || info?.name || id,
+                }
+            })
+    })
 </script>
 
 {#snippet modelRow(id:string, name:string, unrec:boolean)}
@@ -186,16 +232,54 @@
 
 {/if}
 
-{#if compact}
+{#if compact && recentSlot}
+    <ShDropdownMenu onOpenChange={(open) => { if (open && recentSlot) recentIds = readRecentModels(recentSlot, recentLimit) }}>
+        <ShDropdownMenuTrigger disabled={disabled}>
+            {#snippet child({ props })}
+                <ShButton
+                    {...props}
+                    data-model-recent-trigger={recentSlot}
+                    className={`w-full min-w-0 justify-start${disabled ? ' opacity-50 pointer-events-none' : ''}`}
+                    title={titleLabel ? `${titleLabel}: ${currentFullLabel}` : undefined}
+                >
+                    <span class="truncate">{currentShortLabel}</span>
+                </ShButton>
+            {/snippet}
+        </ShDropdownMenuTrigger>
+        <ShDropdownMenuContent align={recentAlign} class="w-64 max-w-[calc(100vw-2rem)]">
+            <div class="px-2 pt-1 pb-1.5">
+                <div class="text-[11px] text-textcolor2">{titleLabel || language.model}</div>
+                <div class="flex min-w-0 items-baseline gap-1 text-sm">
+                    <span class="truncate font-semibold" title={currentFullLabel}>{currentFullLabel}</span>
+                </div>
+            </div>
+            <ShDropdownMenuSeparator />
+            {#if visibleRecentModels.length > 0}
+                <div class="px-2 py-1 text-[11px] text-textcolor2">{language.recentModels}</div>
+                {#each visibleRecentModels as item (item.id)}
+                    <ShDropdownMenuItem data-recent-model-id={item.id} onSelect={() => changeModel(item.id)}>
+                        <CheckIcon size={14} class={`shrink-0 ${item.id === value ? 'opacity-100 text-primary' : 'opacity-0'}`} />
+                        <span class="truncate flex-1" title={item.fullName}>{item.name}</span>
+                    </ShDropdownMenuItem>
+                {/each}
+                <ShDropdownMenuSeparator />
+            {/if}
+            <ShDropdownMenuItem data-open-all-models onSelect={() => { if (!disabled) openOptions = true }}>
+                <ListIcon size={16} />
+                <span>{language.allModels}</span>
+            </ShDropdownMenuItem>
+        </ShDropdownMenuContent>
+    </ShDropdownMenu>
+{:else if compact}
     <ShButton
         className={`w-full min-w-0 justify-start${disabled ? ' opacity-50 pointer-events-none' : ''}`}
-        title={titleLabel ? `${titleLabel}: ${(blankable && !value && blankLabel) ? blankLabel : (getModelInfo(value)?.fullName || getModelInfo(value)?.name || language.none)}` : undefined}
+        title={titleLabel ? `${titleLabel}: ${currentFullLabel}` : undefined}
         onclick={() => { if(!disabled){ openOptions = true } }}>
-        <span class="truncate">{(blankable && !value && blankLabel) ? blankLabel : (getModelInfo(value)?.shortName || getModelInfo(value)?.name || language.none)}</span>
+        <span class="truncate">{currentShortLabel}</span>
     </ShButton>
 {:else}
     <button onclick={() => { if(!disabled){ openOptions = true } }} class:opacity-50={disabled} class:pointer-events-none={disabled}
         class="mt-4 drop-shadow-lg p-3 flex justify-center items-center ml-2 mr-2 rounded-lg bg-darkbutton mb-4 border-darkborderc border">
-            {(blankable && !value && blankLabel) ? blankLabel : (getModelInfo(value)?.fullName || language.none)}
+            {currentFullLabel}
     </button>
 {/if}

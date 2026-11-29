@@ -317,6 +317,7 @@ export const helpKo = {
         "unformatQuotes": "기본 따옴표 포매팅(이탤릭/색상 등)을 적용하지 않고 일반 텍스트로 표시합니다. 이미 텍스트에 직접 포매팅을 넣었다면 켜세요.",
         "blockquoteStyling": "Markdown `>` 인용문을 디자인된 스타일로 렌더합니다. 끄면 일반 들여쓰기 텍스트로 표시합니다.",
         "customQuotes": "쌍따옴표/홑따옴표를 다른 문자로 자동 치환합니다. 일본어·한국어 인용 부호처럼 특정 문자를 강제로 쓰고 싶을 때 사용합니다.",
+        "sidebarRecentModelLimit": "좌측 사이드바의 모델 퀵메뉴에 표시할 최근 사용 모델의 최대 개수입니다(1~20개). 메인 모델과 보조 모델은 서로 따로 추적됩니다.",
         "customQuotesDoubleLeading": "쌍따옴표 시작 자리에 사용할 문자입니다. 예: `\"`, `“`, `「`, `«`.",
         "customQuotesDoubleTrailing": "쌍따옴표 끝 자리에 사용할 문자입니다. 예: `\"`, `”`, `」`, `»`.",
         "customQuotesSingleLeading": "홑따옴표 시작 자리에 사용할 문자입니다. 예: `'`, `‘`, `『`.",

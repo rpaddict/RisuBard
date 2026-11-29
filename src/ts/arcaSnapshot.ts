@@ -65,6 +65,60 @@ export async function loadLazyImages(element: HTMLElement): Promise<void> {
 export const ARCA_SNAPSHOT_PIXEL_RATIO = 2;
 export const ARCA_SNAPSHOT_WEBP_QUALITY = 0.85;
 
+function parsePx(value: string): number {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+}
+
+// When a block wrapper (e.g. a status HUD + minimap wrapper) has no top padding/border
+// and normal overflow, its first in-flow child's positive margin-top collapses outside
+// the wrapper in the live DOM so it is excluded from the wrapper's clientHeight.
+// Inside html-to-image's SVG <foreignObject> (a new BFC), that child margin-top stays
+// inside and shifts the content down, clipping the bottom by that exact amount.
+export function measureCollapsedTopMargin(
+    element: HTMLElement,
+    readStyle: (el: Element) => CSSStyleDeclaration = el => getComputedStyle(el),
+): number {
+    let current: HTMLElement | null = element;
+    let maxMargin = 0;
+
+    while (current) {
+        const style = readStyle(current);
+        const display = style.getPropertyValue('display').trim();
+        if (display !== 'block' && display !== 'list-item') break;
+        const overflowY = style.getPropertyValue('overflow-y').trim() || style.getPropertyValue('overflow').trim();
+        if (overflowY && overflowY !== 'visible') break;
+        if (parsePx(style.getPropertyValue('padding-top')) > 0) break;
+        if (parsePx(style.getPropertyValue('border-top-width')) > 0) break;
+
+        let firstFlowChild: HTMLElement | null = null;
+        for (const node of Array.from(current.childNodes)) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                if (node.textContent?.trim()) return maxMargin;
+                continue;
+            }
+            if (!(node instanceof HTMLElement)) continue;
+            const childStyle = readStyle(node);
+            if (childStyle.getPropertyValue('display').trim() === 'none') continue;
+            const pos = childStyle.getPropertyValue('position').trim();
+            if (pos === 'absolute' || pos === 'fixed') continue;
+            const floatVal = childStyle.getPropertyValue('float').trim();
+            if (floatVal && floatVal !== 'none') continue;
+            firstFlowChild = node;
+            break;
+        }
+
+        if (!firstFlowChild) break;
+        const childMarginTop = parsePx(readStyle(firstFlowChild).getPropertyValue('margin-top'));
+        if (childMarginTop > maxMargin) {
+            maxMargin = childMarginTop;
+        }
+        current = firstFlowChild;
+    }
+
+    return maxMargin;
+}
+
 // WebP keeps the alpha channel a sprite needs where it sticks out of its background.
 // Browsers without a WebP encoder return PNG from toDataURL, which is used as is.
 export function encodeArcaSnapshot(canvas: HTMLCanvasElement): string {
@@ -95,15 +149,21 @@ export async function renderArcaComplexBlock(element: HTMLElement): Promise<read
 
     for (const target of snapshotPlan) {
         const rect = target.element.getBoundingClientRect();
+        const collapsedTopMargin = target.kind === 'main' ? measureCollapsedTopMargin(target.element) : 0;
+        const mainWidth = rect.width >= 2 ? Math.ceil(rect.width) : undefined;
+        const mainHeight = rect.height >= 2 ? Math.ceil(rect.height) : undefined;
         try {
             const canvas = await toCanvas(target.element, {
                 cacheBust: false,
                 pixelRatio,
                 ...(fontEmbedCSS === undefined ? { skipFonts: true } : { fontEmbedCSS }),
-                width: target.kind === 'panel' ? Math.min(760, Math.max(220, rect.width)) : undefined,
+                width: target.kind === 'panel' ? Math.min(760, Math.max(220, rect.width)) : mainWidth,
+                ...(target.kind === 'main' && mainHeight ? { height: mainHeight } : {}),
                 filter: node => shouldIncludeArcaRasterNode(node, target.excludeElements),
                 // The clone keeps computed margins such as `margin: 0 auto` resolved to
                 // pixels, which would shift the content inside a canvas sized to the border box.
+                // A negative marginTop cancels any collapsed child margin-top that would otherwise
+                // push content downward inside the SVG foreignObject BFC and clip the bottom.
                 style: target.kind === 'panel' ? {
                     margin: '0',
                     position: 'relative',
@@ -116,7 +176,10 @@ export async function renderArcaComplexBlock(element: HTMLElement): Promise<read
                     opacity: '1',
                     visibility: 'visible',
                     pointerEvents: 'auto',
-                } : { margin: '0' },
+                } : {
+                    margin: '0',
+                    ...(collapsedTopMargin > 0 ? { marginTop: `${-collapsedTopMargin}px` } : {}),
+                },
             });
             images.push(encodeArcaSnapshot(canvas));
         }

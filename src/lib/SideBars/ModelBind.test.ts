@@ -22,4 +22,11 @@ describe('sidebar model mode persistence', () => {
             /async function confirmSetAsDefault[\s\S]*DBState\.db\.useModelPresetByDefault = mainPreset;[\s\S]*DBState\.db\.subUseModelPresetByDefault = subPreset;[\s\S]*DBState\.db\.defaultModelBinding/
         )
     })
+
+    test('tracks recent models separately for main and sub slots in the sidebar', () => {
+        const modelBind = read('src/lib/SideBars/ModelBind.svelte')
+
+        expect(modelBind).toContain('recentSlot="main"')
+        expect(modelBind).toContain('recentSlot="sub"')
+    })
 })

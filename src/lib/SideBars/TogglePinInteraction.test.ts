@@ -5,6 +5,8 @@ import Toggles from './Toggles.svelte'
 import { alertConfirmMulti } from 'src/ts/alert'
 import { ensureChatOwnsToggleValues, pinToggleValuesToChat, unpinToggleValuesFromChat } from 'src/ts/storage/database.svelte'
 
+import { parseToggleSyntax } from 'src/ts/util'
+
 const { chat } = vi.hoisted(() => ({ chat: {
     useLocallySetGlobalVariables: true,
     GLGlobalVariables: { toggle_one: 'changed' },
@@ -28,7 +30,7 @@ vi.mock('src/ts/storage/database.svelte', () => ({
     unpinToggleValuesFromChat: vi.fn(),
 }))
 vi.mock('src/ts/process/modules', () => ({ getModuleToggles: () => '' }))
-vi.mock('src/ts/util', () => ({ parseToggleSyntax: () => [] }))
+vi.mock('src/ts/util', () => ({ parseToggleSyntax: vi.fn(() => []) }))
 vi.mock('src/ts/gui/tooltip', () => ({ tooltip: () => ({}) }))
 vi.mock('src/lang', () => ({ language: new Proxy({}, { get: (_, key) => String(key) }) }))
 vi.mock('src/ts/alert', () => ({
@@ -65,5 +67,21 @@ describe('pinned toggle button', () => {
         component = mount(Toggles, { target: document.body })
         await tick()
         expect(ensureChatOwnsToggleValues).toHaveBeenCalledWith(chat)
+    })
+
+    test('constrains minimal text toggle inputs to their grid cell width', async () => {
+        vi.mocked(parseToggleSyntax).mockReturnValue([
+            { key: 'custom_genre', value: '커스텀장르', type: 'text' },
+            { key: 'negative_genre', value: '네거티브장르', type: 'text' },
+        ])
+        component = mount(Toggles, { target: document.body, props: { minimal: true, noContainer: true } })
+        await tick()
+
+        const inputs = [...document.querySelectorAll('[data-toggle-cell="text"] input[type="text"]')]
+        expect(inputs).toHaveLength(2)
+        for (const input of inputs) {
+            expect(input.classList.contains('w-full')).toBe(true)
+            expect(input.classList.contains('min-w-0')).toBe(true)
+        }
     })
 })

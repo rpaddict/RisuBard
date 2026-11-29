@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { vi } from 'vitest';
-import { collectLocalFontFaceCSS, encodeArcaSnapshot, loadLazyImages } from './arcaSnapshot';
+import { collectLocalFontFaceCSS, encodeArcaSnapshot, loadLazyImages, measureCollapsedTopMargin } from './arcaSnapshot';
 
 describe('encodeArcaSnapshot', () => {
     it('encodes snapshots as quality 85 WebP so transparency survives', () => {
@@ -49,5 +49,31 @@ describe('collectLocalFontFaceCSS', () => {
         expect(css).not.toContain('Web Font');
         style.remove();
         block.remove();
+    });
+});
+
+describe('measureCollapsedTopMargin', () => {
+    it('detects a first in-flow child margin-top that collapses out of a plain block wrapper', () => {
+        const wrapper = document.createElement('div');
+        wrapper.style.display = 'block';
+        const hud = document.createElement('div');
+        hud.style.display = 'flex';
+        hud.style.marginTop = '22.4px';
+        const minimap = document.createElement('label');
+        minimap.style.position = 'absolute';
+        wrapper.append(hud, minimap);
+
+        expect(measureCollapsedTopMargin(wrapper, el => (el as HTMLElement).style)).toBeCloseTo(22.4);
+    });
+
+    it('returns 0 when the wrapper creates a BFC or has top padding', () => {
+        const wrapper = document.createElement('div');
+        wrapper.style.display = 'block';
+        wrapper.style.overflow = 'hidden';
+        const hud = document.createElement('div');
+        hud.style.marginTop = '22.4px';
+        wrapper.append(hud);
+
+        expect(measureCollapsedTopMargin(wrapper, el => (el as HTMLElement).style)).toBe(0);
     });
 });

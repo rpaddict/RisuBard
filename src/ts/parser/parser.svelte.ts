@@ -23,6 +23,7 @@ import katex from 'katex'
 import { getModelInfo } from '../model/modellist';
 import { registerCBS, type matcherArg, type RegisterCallback } from '../cbs';
 import cssSelectorParser from 'postcss-selector-parser'
+import { applyRisuSmartQuotes } from './smartQuotes';
 
 const markdownItOptions = {
     html: true,
@@ -56,6 +57,9 @@ const mdHighlightLinkify = markdownit({
 md.disable(['code'])
 mdHighlight.disable(['code'])
 mdHighlightLinkify.disable(['code'])
+applyRisuSmartQuotes(md)
+applyRisuSmartQuotes(mdHighlight)
+applyRisuSmartQuotes(mdHighlightLinkify)
 
 DOMPurify.addHook("uponSanitizeElement", (node: HTMLElement, data) => {
     if (data.tagName === "iframe") {

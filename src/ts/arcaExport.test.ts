@@ -6,6 +6,7 @@ import {
     exportArcaHtml,
     findDetachedArcaPanels,
     planArcaComplexSnapshots,
+    resolveArcaLineHeightRatio,
     shouldIncludeArcaRasterNode,
     shouldIncludeArcaSnapshotNode,
 } from './arcaExport';
@@ -882,6 +883,96 @@ describe('exportArcaHtml', () => {
         expect(exportedSound.style.color).toBe('rgb(255, 174, 25)');
         expect(exportedChoice.style.borderLeftWidth).toBe('4px');
         expect(exportedChoice.style.fontWeight).toBe('600');
+    });
+
+    it('drops trailing empty layout shells and empty complex-block snapshots so no extra bottom gaps appear', async () => {
+        const root = document.createElement('div');
+        const statusCard = document.createElement('div');
+        statusCard.innerHTML = '<span>상태창</span>';
+        const clearDiv = document.createElement('div');
+        clearDiv.className = 'st-clear';
+        const anchorDiv = document.createElement('div');
+        anchorDiv.className = 'st-anchor';
+        const floatingHost = document.createElement('div');
+        floatingHost.className = 'st-fabs';
+        const fixedButton = document.createElement('div');
+        floatingHost.appendChild(fixedButton);
+        root.append(statusCard, clearDiv, anchorDiv, floatingHost);
+
+        const styles = new Map<Element, CSSStyleDeclaration>([
+            [root, cssStyle('font-size: 16px;')],
+            [statusCard, cssStyle('display: flex; background-image: linear-gradient(#111, #222);')],
+            [clearDiv, cssStyle('display: block; clear: both;')],
+            [anchorDiv, cssStyle('display: block;')],
+            [floatingHost, cssStyle('display: block;')],
+            [fixedButton, cssStyle('position: fixed;')],
+        ]);
+
+        const html = await exportArcaHtml(root, {
+            readStyle: (element) => styles.get(element) ?? cssStyle(''),
+            loadImage: async (url) => url,
+            renderComplexBlock: async (element) => element === statusCard ? ['data:image/webp;base64,HUD'] : [],
+        });
+        const output = document.createElement('div');
+        output.innerHTML = html;
+
+        expect(output.children).toHaveLength(1);
+        const frame = output.children[0] as HTMLElement;
+        expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/webp;base64,HUD');
+        expect(frame.style.marginBottom).toBe('');
+    });
+
+    it('wraps loose dialogue and prose lines after an HTML block into paragraphs with semantic quote styling and configured line height', async () => {
+        const root = document.createElement('div');
+        const picture = document.createElement('div');
+        picture.innerHTML = '<img src="data:image/png;base64,PIC">';
+        const quoteMark = document.createElement('mark');
+        quoteMark.setAttribute('risu-mark', 'quote2');
+        quoteMark.textContent = '“204호면...... 우리 층이네. 나는 206호 레이제이 마코.”';
+        const laterQuote = document.createElement('p');
+        laterQuote.innerHTML = '<mark risu-mark="quote2">“전차도대에 남학생 하나 들어온다고...”</mark>';
+        root.append(
+            picture,
+            document.createTextNode('\n'),
+            quoteMark,
+            document.createTextNode('\n마코가 눈가를 손가락으로 꾹 누르며 고개를 갸웃거렸다.'),
+            laterQuote,
+        );
+
+        const styles = new Map<Element, CSSStyleDeclaration>([
+            [root, cssStyle('font-size: 14px;')],
+            [quoteMark, cssStyle('color: rgb(241, 187, 87);')],
+        ]);
+
+        const lineHeight = resolveArcaLineHeightRatio(1.5);
+        expect(lineHeight).toBe('1.71');
+
+        const html = await exportArcaHtml(root, {
+            lineHeight,
+            semanticPalette: 'dark',
+            readStyle: (element) => styles.get(element) ?? cssStyle(''),
+            loadImage: async (url) => url,
+        });
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = html;
+        const inner = wrapper.firstElementChild as HTMLElement;
+        expect(inner.style.lineHeight).toBe('1.71');
+
+        const blocks = Array.from(inner.children) as HTMLElement[];
+        expect(blocks).toHaveLength(4);
+        const [, firstDialogue, narration, secondDialogue] = blocks;
+        expect(firstDialogue.tagName).toBe('P');
+        expect(firstDialogue.style.borderLeftWidth).toBe('4px');
+        expect(firstDialogue.style.lineHeight).toBe('1.71');
+        expect(firstDialogue.style.marginBottom).toBeTruthy();
+
+        expect(narration.tagName).toBe('P');
+        expect(narration.textContent).toBe('마코가 눈가를 손가락으로 꾹 누르며 고개를 갸웃거렸다.');
+        expect(narration.style.lineHeight).toBe('1.71');
+        expect(narration.style.marginBottom).toBeTruthy();
+
+        expect(secondDialogue.style.borderLeftWidth).toBe('4px');
+        expect(secondDialogue.style.lineHeight).toBe('1.71');
     });
 });
 

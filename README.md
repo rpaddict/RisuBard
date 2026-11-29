@@ -44,22 +44,6 @@ RisuBard는 모델의 컨텍스트 창보다 오래 이어지는 캐릭터 채�
 
 ## 왜 RisuBard인가?
 
-<p align="center">
-  <img src="assets/readme/why-risubard-01.png" alt="길어진 전체 스토리를 매번 읽느라 비용과 기억 한계에 부딪힌 AI" width="900">
-</p>
-
-<p align="center">
-  <img src="assets/readme/why-risubard-02.png" alt="한 페이지를 쓸 때마다 책 네 권을 다시 외우는 어려움을 설명하는 AI" width="900">
-</p>
-
-<p align="center">
-  <img src="assets/readme/why-risubard-03.png" alt="핵심 정보는 메모하고 필요한 세부 정보만 찾아보자고 설명하는 리스바드" width="900">
-</p>
-
-<p align="center">
-  <img src="assets/readme/why-risubard-04.png" alt="사건과 인물을 위키에 기록하고 갱신하는 RisuBard 작업 방식" width="900">
-</p>
-
 캐릭터 채팅이 길어지면 피할 수 없는 제약에 도달합니다. 모델 요청은 영원히 커질 수 없습니다. 전체 대화를 매번 다시 보내는 방식은 갈수록 비싸지고 결국 모델의 컨텍스트 창을 넘습니다. 과거를 하나의 누적 요약으로 대체하면 크기는 줄지만 중요한 상태, 인과관계와 캐릭터별 지식이 사라질 수 있습니다.
 
 RisuBard는 세 가지 책임을 분리합니다.

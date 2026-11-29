@@ -11,7 +11,7 @@
     } from '@lucide/svelte'
     import { mount, tick, unmount } from 'svelte'
     import { language } from 'src/lang'
-    import { exportArcaHtml, resolveArcaImageSource } from 'src/ts/arcaExport'
+    import { exportArcaHtml, resolveArcaImageSource, resolveArcaLineHeightRatio } from 'src/ts/arcaExport'
     import { renderArcaComplexBlock } from 'src/ts/arcaSnapshot'
     import {
         normalizeArcaChatFontSizePx,
@@ -144,6 +144,7 @@
         title: previewTitle,
         messages: renderedMessages,
         fontSizePx: DBState.db.risuBardArcaChatFontSizePx,
+        lineHeight: resolveArcaLineHeightRatio(DBState.db.lineHeight),
         showTitleImage: DBState.db.risuBardArcaChatShowTitleImage,
         colors: themeColors(),
     }))
@@ -390,6 +391,7 @@
             const bodyHtml = await exportArcaHtml(body, {
                 imageWidthPercent: options.imageWidthPercent,
                 paragraphSpacingPercent: options.paragraphSpacingPercent,
+                lineHeight: resolveArcaLineHeightRatio(DBState.db.lineHeight),
                 semanticPalette: $ColorSchemeTypeStore,
                 renderComplexBlock: renderArcaComplexBlock,
                 loadImage,

@@ -44,22 +44,6 @@ You keep the existing RisuAI ecosystem—characters, CHARX cards, lorebooks, mod
 
 ## Why RisuBard?
 
-<p align="center">
-  <img src="assets/readme/why-risubard-01-en.png" alt="An AI hits memory and cost limits after rereading a growing story every turn" width="900">
-</p>
-
-<p align="center">
-  <img src="assets/readme/why-risubard-02-en.png" alt="The AI compares the workload to memorizing four books again for every new page" width="900">
-</p>
-
-<p align="center">
-  <img src="assets/readme/why-risubard-03-en.png" alt="RisuBard explains keeping notes on major facts and looking up details only when needed" width="900">
-</p>
-
-<p align="center">
-  <img src="assets/readme/why-risubard-04-en.png" alt="RisuBard records and updates story events and characters in a wiki" width="900">
-</p>
-
 Long-running character chats eventually collide with a simple constraint: a model request cannot keep growing forever. Re-sending the entire conversation becomes expensive and ultimately exceeds the model's context window. Replacing the past with a single rolling summary can fit the limit, but important state, causality, and character knowledge may disappear.
 
 RisuBard separates three responsibilities:

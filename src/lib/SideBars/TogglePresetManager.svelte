@@ -24,14 +24,16 @@
     import { downloadFile } from 'src/ts/globalApi.svelte'
     import {
         applyTogglePresetToChat,
+        getActivePromptOverlayToggleTemplate,
         getCurrentChat,
         setNewChatTogglePreset,
         setPinnedTogglePresetBaseline,
         snapshotCurrentToggleValues,
         type TogglePreset,
     } from 'src/ts/storage/database.svelte'
+    import { isDirectPromptPresetMatch, matchTogglePreset } from 'src/ts/storage/togglePresetMatching'
     import { DBState } from 'src/ts/stores.svelte'
-    import { selectSingleFile } from 'src/ts/util'
+    import { parseToggleSyntax, selectSingleFile } from 'src/ts/util'
     import ManagerResizeHandles from '../UI/GUI/ManagerResizeHandles.svelte'
     import ShButton from '../UI/GUI/ShButton.svelte'
     import ShDialog from '../UI/GUI/ShDialog.svelte'
@@ -49,7 +51,7 @@
     }
 
     interface Entry { preset: TogglePreset }
-    interface Group { key: string; label: string; current: boolean; entries: Entry[] }
+    interface Group { key: string; label: string; current: boolean; compatible: boolean; entries: Entry[] }
     type CheckState = 'on' | 'off' | 'mixed'
 
     let { open, onOpenChange }: Props = $props()
@@ -60,25 +62,48 @@
     let dialogElement = $state<HTMLElement | null>(null)
 
     // This component stays mounted from app start, before the database has loaded.
-    const currentPromptPresetName = $derived(DBState.db?.botPresets?.[DBState.db.botPresetsId]?.name)
+    const currentPromptPreset = $derived(DBState.db?.botPresets?.[DBState.db.botPresetsId])
+    const currentPromptPresetId = $derived(currentPromptPreset?.id)
+    const currentPromptPresetName = $derived(currentPromptPreset?.name)
+    const currentPromptToggleKeys = $derived.by(() => {
+        if (!open || !DBState.db) return new Set<string>()
+        const parsed = parseToggleSyntax(getActivePromptOverlayToggleTemplate(DBState.db))
+        return new Set(parsed.filter((toggle) => toggle.key).map((toggle) => `toggle_${toggle.key}`))
+    })
+    const matchContext = $derived({
+        promptPresetId: currentPromptPresetId,
+        promptPresetName: currentPromptPresetName,
+        promptToggleKeys: currentPromptToggleKeys,
+    })
     const query = $derived(search.trim().toLocaleLowerCase())
     const groups = $derived.by(() => {
         if (!open) return []
         const map = new Map<string, Group>()
         for (const preset of DBState.db?.togglePresets ?? []) {
-            const current = preset.promptPresetName === currentPromptPresetName
-            if (!showAll && !current) continue
+            const match = matchTogglePreset(preset, matchContext)
+            const current = isDirectPromptPresetMatch(match)
+            const compatible = match !== 'none'
+            if (!showAll && !compatible) continue
             if (query && !preset.name.toLocaleLowerCase().includes(query)) continue
-            const key = preset.promptPresetName ?? '\u0000'
+            const key = current
+                ? (currentPromptPresetId ? `id:${currentPromptPresetId}` : (currentPromptPresetName ?? '\u0000'))
+                : (preset.promptPresetName ?? '\u0000')
+            const label = current
+                ? (currentPromptPresetName ?? preset.promptPresetName ?? language.togglePresetNoPromptPreset)
+                : (preset.promptPresetName ?? language.togglePresetNoPromptPreset)
             let group = map.get(key)
             if (!group) {
-                group = { key, label: preset.promptPresetName ?? language.togglePresetNoPromptPreset, current, entries: [] }
+                group = { key, label, current, compatible, entries: [] }
                 map.set(key, group)
+            } else {
+                group.current = group.current || current
+                group.compatible = group.compatible || compatible
             }
             group.entries.push({ preset })
         }
-        // The prompt preset in use comes first; the rest keep their saved order.
-        return [...map.values()].sort((a, b) => Number(b.current) - Number(a.current))
+        // Current prompt preset first, then key-compatible older versions, then the rest.
+        const rank = (g: Group) => (g.current ? 2 : g.compatible ? 1 : 0)
+        return [...map.values()].sort((a, b) => rank(b) - rank(a))
     })
     const visible = $derived(groups.flatMap(group => group.entries.map(entry => entry.preset)))
     const selectedVisible = $derived(visible.filter(preset => selected.has(preset)))
@@ -182,7 +207,7 @@
     }
 
     async function applyPreset(preset: TogglePreset) {
-        const mismatch = preset.promptPresetName !== currentPromptPresetName
+        const mismatch = matchTogglePreset(preset, matchContext) === 'none'
         if (!await alertConfirm(mismatch ? language.togglePresetMismatchConfirm : language.togglePresetApplyConfirm)) return
         applyTogglePresetToChat(preset)
         notifySuccess((language.togglePresetApplied as any)(preset.name))
@@ -196,6 +221,7 @@
         if (index < 0) return
         const values = snapshotCurrentToggleValues()
         DBState.db.togglePresets![index].values = values
+        DBState.db.togglePresets![index].promptPresetId = currentPromptPresetId
         DBState.db.togglePresets![index].promptPresetName = currentPromptPresetName
         commit()
         setPinnedTogglePresetBaseline(getCurrentChat(), values, presetName)
@@ -225,7 +251,12 @@
     }
 
     function exportPreset(preset: TogglePreset) {
-        const data = { name: preset.name, values: preset.values, promptPresetName: preset.promptPresetName }
+        const data = {
+            name: preset.name,
+            values: preset.values,
+            promptPresetId: preset.promptPresetId,
+            promptPresetName: preset.promptPresetName,
+        }
         downloadFile(`${preset.name}_toggle.json`, Buffer.from(JSON.stringify(data, null, 2), 'utf-8'))
         notifySuccess((language.togglePresetExported as any)(preset.name))
     }
@@ -263,7 +294,12 @@
     async function saveNewPreset() {
         const name = await alertInput(language.togglePresetNamePrompt)
         if (!name) return
-        commit([...(DBState.db.togglePresets ?? []), { name, values: snapshotCurrentToggleValues(), promptPresetName: currentPromptPresetName }])
+        commit([...(DBState.db.togglePresets ?? []), {
+            name,
+            values: snapshotCurrentToggleValues(),
+            promptPresetId: currentPromptPresetId,
+            promptPresetName: currentPromptPresetName,
+        }])
         notifySuccess((language.togglePresetSaved as any)(name))
     }
 
@@ -290,6 +326,7 @@
             commit([...(DBState.db.togglePresets ?? []), {
                 name: data.name,
                 values,
+                promptPresetId: typeof data.promptPresetId === 'string' ? data.promptPresetId : undefined,
                 promptPresetName: typeof data.promptPresetName === 'string' ? data.promptPresetName : undefined,
             }])
             notifySuccess((language.togglePresetImported as any)(data.name))

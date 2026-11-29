@@ -4,12 +4,13 @@
     import { parseToggleSyntax, type sidebarToggle, type sidebarToggleGroup } from "src/ts/util";
     import { language } from "src/lang";
     import type { PromptItem } from "src/ts/process/prompt";
-    import type { character } from "src/ts/storage/database.svelte";
-    import { ensureChatOwnsToggleValues, fillMissingPinnedToggleValues, getActivePromptOverlayTemplate, getActivePromptOverlayToggleTemplate, getCurrentChat, pinToggleValuesToChat, resetPinnedToggleValues, saveTogglesToChat } from "src/ts/storage/database.svelte";
+    import type { character, TogglePreset } from "src/ts/storage/database.svelte";
+    import { applyTogglePresetToChat, ensureChatOwnsToggleValues, fillMissingPinnedToggleValues, getActivePromptOverlayTemplate, getActivePromptOverlayToggleTemplate, getCurrentChat, pinToggleValuesToChat, resetPinnedToggleValues, saveTogglesToChat } from "src/ts/storage/database.svelte";
+    import { getCompatibleTogglePresets } from "src/ts/storage/togglePresetMatching";
     import { getToggleValueDifferences } from "src/ts/storage/togglePresetBaseline";
     import { alertConfirmMulti, alertTogglePresets, notifySuccess } from "src/ts/alert";
     import { tooltip } from "src/ts/gui/tooltip";
-    import { PinIcon, FolderHeartIcon, RotateCcwIcon } from "@lucide/svelte";
+    import { CheckIcon, PinIcon, FolderHeartIcon, RotateCcwIcon } from "@lucide/svelte";
     import ShAccordion from '../UI/GUI/ShAccordion.svelte'
     import ShButton from "../UI/GUI/ShButton.svelte";
     import ShSwitch from "../UI/GUI/ShSwitch.svelte";
@@ -80,6 +81,22 @@
         if (!chat?.togglePresetBaseline) return
         resetPinnedToggleValues(chat)
         notifySuccess(language.togglePinResetDone)
+    }
+
+    let currentPromptPreset = $derived(DBState.db?.botPresets?.[DBState.db.botPresetsId])
+    let currentPromptToggleKeys = $derived.by(() => {
+        const parsed = parseToggleSyntax(getActivePromptOverlayToggleTemplate())
+        return new Set(parsed.filter((toggle) => toggle.key).map((toggle) => `toggle_${toggle.key}`))
+    })
+    let compatibleTogglePresets = $derived(getCompatibleTogglePresets(DBState.db?.togglePresets, {
+        promptPresetId: currentPromptPreset?.id,
+        promptPresetName: currentPromptPreset?.name,
+        promptToggleKeys: currentPromptToggleKeys,
+    }))
+
+    function quickApplyTogglePreset(preset: TogglePreset) {
+        applyTogglePresetToChat(preset)
+        notifySuccess((language.togglePresetApplied as any)(preset.name))
     }
 
     const jailbreakToggleToken = '{{jbtoggled}}'
@@ -342,7 +359,7 @@
                 title={`${toggle.value}: ${toggleVariableTarget[`toggle_${toggle.key}`] ?? ''}`}>
                 <span class="truncate px-1 text-[11px] text-textcolor2">{toggle.value}</span>
                 <div class="relative min-w-0">
-                    <TextInput className="w-full min-w-0" bind:value={toggleVariableTarget[`toggle_${toggle.key}`]} />
+                    <TextInput fullwidth className="min-w-0" bind:value={toggleVariableTarget[`toggle_${toggle.key}`]} />
                     {@render dirtyDot(isToggleDirty(toggle))}
                 </div>
             </div>
@@ -381,7 +398,7 @@
                 <div class="relative mt-2 flex w-full flex-col gap-0.5" data-toggle-cell="textarea">
                     <span class="truncate px-1 text-[11px] text-textcolor2" title={toggle.value}>{toggle.value}</span>
                     <div class="relative min-w-0">
-                        <TextAreaInput className="w-full" height='20' bind:value={toggleVariableTarget[`toggle_${toggle.key}`]} />
+                        <TextAreaInput fullwidth height='20' bind:value={toggleVariableTarget[`toggle_${toggle.key}`]} />
                         {@render dirtyDot(isToggleDirty(toggle))}
                     </div>
                 </div>
@@ -509,6 +526,22 @@
                     </div>
                 </div>
                 <ShDropdownMenuSeparator />
+                {#if compatibleTogglePresets.length > 0}
+                    <div class="px-2 py-1 text-[11px] text-textcolor2">{language.togglePresetList}</div>
+                    <div class="max-h-56 overflow-y-auto">
+                        {#each compatibleTogglePresets as item}
+                            {@const isActivePreset = isPinned && pinnedPresetName === item.preset.name && dirtyDifferences.length === 0}
+                            <ShDropdownMenuItem data-quick-toggle-preset={item.preset.name} onSelect={() => quickApplyTogglePreset(item.preset)}>
+                                <CheckIcon size={14} class={`shrink-0 ${isActivePreset ? 'opacity-100 text-primary' : 'opacity-0'}`} />
+                                <span class="truncate flex-1">{item.preset.name}</span>
+                                {#if item.match === 'keys' && item.preset.promptPresetName}
+                                    <span class="shrink-0 max-w-20 truncate text-[10px] text-textcolor2" title={item.preset.promptPresetName}>{item.preset.promptPresetName}</span>
+                                {/if}
+                            </ShDropdownMenuItem>
+                        {/each}
+                    </div>
+                    <ShDropdownMenuSeparator />
+                {/if}
                 {#if isPinned}
                     <ShDropdownMenuItem onSelect={overwritePin}><PinIcon />{language.togglePinOverwrite}</ShDropdownMenuItem>
                     <ShDropdownMenuItem onSelect={resetToPinnedPreset} disabled={dirtyDifferences.length === 0}><RotateCcwIcon />{language.togglePinReset}</ShDropdownMenuItem>

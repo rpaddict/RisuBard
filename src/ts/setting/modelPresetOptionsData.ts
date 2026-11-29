@@ -2,6 +2,7 @@
 // Rendered with SettingRenderer layout="row" (see ui.md "Setting 행 레이아웃").
 
 import type { Database } from '../storage/database.svelte'
+import { DEFAULT_MAX_RECENT_MODELS, MAX_RECENT_MODELS, MIN_RECENT_MODELS, normalizeRecentModelLimit } from '../model/recentModels'
 import type { SettingItem } from './types'
 
 // Switching registry source (toggle / URL) should take effect on the next menu
@@ -46,6 +47,21 @@ export const modelPresetOptionsItems: SettingItem[] = [
             ],
         },
         keywords: ['model', 'mode', 'new', 'chat', 'default', 'legacy', 'preset'],
+    },
+    {
+        id: 'modelPreset.sidebarRecentModelLimit',
+        type: 'number',
+        labelKey: 'sidebarRecentModelLimit',
+        helpKey: 'sidebarRecentModelLimit',
+        bindKey: 'sidebarRecentModelLimit',
+        getValue: (db) => normalizeRecentModelLimit(db.sidebarRecentModelLimit ?? DEFAULT_MAX_RECENT_MODELS),
+        setValue: (db, val) => { db.sidebarRecentModelLimit = normalizeRecentModelLimit(val) },
+        options: {
+            min: MIN_RECENT_MODELS,
+            max: MAX_RECENT_MODELS,
+            step: 1,
+        },
+        keywords: ['model', 'recent', 'quick', 'sidebar', 'limit', 'count', '최근', '모델', '퀵메뉴', '사이드바', '개수'],
     },
     {
         // Default ON (database defaults). Kill switch for the server-side

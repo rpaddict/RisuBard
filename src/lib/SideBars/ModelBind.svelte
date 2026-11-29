@@ -128,14 +128,14 @@
     {#if mainPreset && target?.modelBinding}
         <ModelPresetList warnIfEmpty titleLabel={language.modelModeMain} bind:value={target.modelBinding.main} onChange={onBindingChange} />
     {:else if !mainPreset}
-        <ModelList compact titleLabel={language.modelModeMain} bind:value={DBState.db.aiModel} />
+        <ModelList compact titleLabel={language.modelModeMain} recentSlot="main" recentAlign="start" bind:value={DBState.db.aiModel} />
     {/if}
 {/snippet}
 
 {#snippet subModel()}
     {#if !subPreset}
         <!-- Classic sub/aux: global model selection, untouched. -->
-        <ModelList compact titleLabel={language.modelModeSub} bind:value={DBState.db.subModel} />
+        <ModelList compact titleLabel={language.modelModeSub} recentSlot="sub" recentAlign={minimal ? 'end' : 'start'} bind:value={DBState.db.subModel} />
     {:else if target?.modelBinding}
         <!-- Binding regime: per-chat ModelPreset bundle. -->
         <ModelPresetList warnIfEmpty titleLabel={language.modelModeSub} bind:value={target.modelBinding.sub} onChange={onBindingChange} />
