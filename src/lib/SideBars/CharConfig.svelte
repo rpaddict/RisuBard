@@ -848,11 +848,11 @@ import ShButton from "../UI/GUI/ShButton.svelte";
                 </div>
                 <div class="flex items-center justify-between py-1">
                     <CheckInput bind:check={pkgIncludeChats} name={language.characterPackageChats + ' (json)'} margin={false} />
-                    <span class="text-textcolor2 text-sm ml-2 shrink-0">{char.chats.length}{language.characterPackageChatCount}</span>
+                    <span class="text-textcolor2 text-sm ml-2 shrink-0">{char.chats?.length ?? 0}{language.characterPackageChatCount}</span>
                 </div>
                 <div class="flex items-center justify-between py-1">
                     <CheckInput bind:check={pkgIncludeGallery} name={language.characterPackageGallery} margin={false} />
-                    <span class="text-textcolor2 text-sm ml-2 shrink-0">{char.risuBardGallery?.slots.length ?? 0}{language.characterPackageGalleryCount}</span>
+                    <span class="text-textcolor2 text-sm ml-2 shrink-0">{char.risuBardGallery?.slots?.length ?? 0}{language.characterPackageGalleryCount}</span>
                 </div>
                 <div class="flex items-center py-1">
                     <CheckInput bind:check={pkgIncludePersona} name={language.characterPackagePersona} margin={false} />
