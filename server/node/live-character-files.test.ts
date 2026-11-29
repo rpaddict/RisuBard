@@ -567,3 +567,24 @@ test('a one-shot asset scan adopts only the requested character folder, once', (
         expect(monitor.isEnabled()).toBe(false)
     } finally { monitor.close() }
 })
+
+test('re-adopts an asset whose file and index hash match when its metadata reference was lost', () => {
+    const { root, repository, store, assets } = liveFixture()
+    fs.writeFileSync(path.join(assets, 'park_night.webp'), 'night-bg')
+    const monitor = createLiveFileMonitoring({ repository, writeAsset: store.kvSet })
+    try {
+        const first = monitor.scanCharacterAssets('one')
+        expect(first.database.characters[0].additionalAssets).toHaveLength(1)
+        const lostKey = first.database.characters[0].additionalAssets[0][1]
+        // Simulate metadata reverting while live-character-assets.json still holds the hash.
+        const db = repository.exportLegacyDatabase()
+        db.characters[0].additionalAssets = []
+        repository.importLegacyDatabase(db, { mode: 'sync' })
+        expect(repository.exportLegacyDatabase().characters[0].additionalAssets).toEqual([])
+        const recovered = monitor.scanCharacterAssets('one')
+        expect(recovered).not.toBeNull()
+        expect(recovered.database.characters[0].additionalAssets).toEqual([['park_night', lostKey, 'webp']])
+        expect(store.kvGet(lostKey).toString()).toBe('night-bg')
+        expect(monitor.scanCharacterAssets('one')).toBeNull()
+    } finally { monitor.close() }
+})

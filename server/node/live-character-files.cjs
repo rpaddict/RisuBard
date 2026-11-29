@@ -275,6 +275,14 @@ function createActiveLiveCharacterFiles({ repository, writeAsset, writeAssets, r
             const original = fs.readFileSync(safe(metadataPath));
             const character = JSON.parse(original.toString('utf8'));
             let changed = false;
+            const referencedKeys = new Set();
+            if (character.image) referencedKeys.add(character.image);
+            for (const field of ['additionalAssets', 'emotionImages']) {
+                if (!Array.isArray(character[field])) continue;
+                for (const entry of character[field]) {
+                    if (entry?.[1]) referencedKeys.add(entry[1]);
+                }
+            }
             function retireReplica(filename) {
                 const record = replicas.characters?.[id];
                 if (!record?.entries) return;
@@ -315,7 +323,7 @@ function createActiveLiveCharacterFiles({ repository, writeAsset, writeAssets, r
                 if (bytes && fileStamp(assetStat(target)) !== stamp) throw new Error(`Asset changed while reading: ${entry.name}`);
                 fingerprints.set(target, { stamp, hash: digest });
                 filenameSet.add(entry.name);
-                if (prior?.hash === digest) { values[entry.name] = { ...prior, stamp }; continue; }
+                if (prior?.hash === digest && (!prior.key || referencedKeys.has(prior.key))) { values[entry.name] = { ...prior, stamp }; continue; }
                 contentChanged = true;
                 // A1 leaves unregistered historical copies behind. Their valid
                 // sidecars identify app-created files, not newly dropped input.
@@ -335,12 +343,13 @@ function createActiveLiveCharacterFiles({ repository, writeAsset, writeAssets, r
                 const key = `assets/live-${hash(Buffer.from(`${id}\0${entry.name}`)).slice(0, 16)}-${digest}.${extension}`;
                 pending.push({ key, bytes });
                 values[entry.name] = { key, hash: digest, stamp };
-                if (prior?.key) replaceReference(prior.key, key);
+                if (prior?.key && referencedKeys.has(prior.key)) replaceReference(prior.key, key);
                 else {
                     character.additionalAssets ||= [];
                     character.additionalAssets.push([path.basename(entry.name, path.extname(entry.name)), key, extension]);
                     changed = true;
                 }
+                referencedKeys.add(key);
             }
             for (const [filename, entry] of Object.entries(old)) {
                 if (!filenameSet.has(filename)) { contentChanged = true; if (entry.key) replaceReference(entry.key, null); retireReplica(filename); }
