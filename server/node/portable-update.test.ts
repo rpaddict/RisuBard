@@ -6,7 +6,15 @@ import path from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
-const { validatePackage, waitForExit, restoreEntries, installStaged, stageWindowsUpdate, cleanupUpdateLeftovers } = require('./portable-update.cjs')
+const {
+    validatePackage,
+    waitForExit,
+    restoreEntries,
+    installStaged,
+    stageWindowsUpdate,
+    cleanupUpdateLeftovers,
+    buildWindowsConsoleStartCommand,
+} = require('./portable-update.cjs')
 const temporaryRoots: string[] = []
 
 function temporaryRoot() {
@@ -271,5 +279,14 @@ describe('server exit gate', () => {
 
     test('rejects invalid process IDs', async () => {
         await expect(waitForExit(0)).rejects.toThrow('Invalid server process ID')
+    })
+})
+
+describe('Windows replacement console command', () => {
+    test('launches a visible console window by default and hides it only when requested', () => {
+        const visible = buildWindowsConsoleStartCommand(false)
+        expect(visible).toContain('Start-Process')
+        expect(visible).not.toContain('-WindowStyle Hidden')
+        expect(buildWindowsConsoleStartCommand(true)).toContain('-WindowStyle Hidden')
     })
 })

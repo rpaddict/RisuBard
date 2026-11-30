@@ -64,9 +64,137 @@ function restoreEntries(root, backup, names) {
     if (failures.length) throw new Error('Recovery incomplete; keep .update-tmp: ' + failures.join('; '));
 }
 
+const READY_PATTERN = /\[Server\] (HTTP|HTTPS) server is running\./;
+
+function buildWindowsConsoleStartCommand(hideWindow = false) {
+    const windowStyle = hideWindow ? ' -WindowStyle Hidden' : '';
+    return [
+        `$args = @('-r', ('"{0}"' -f $env:RISUBARD_READY_HOOK), '"server/node/server.cjs"')`,
+        `$p = Start-Process -FilePath $env:RISUBARD_NODE -ArgumentList $args -WorkingDirectory $env:RISUBARD_ROOT${windowStyle} -PassThru`,
+        '$p.Id',
+    ].join('; ');
+}
+
+function installReadyHook() {
+    const readyFile = process.env.RISUBARD_READY_FILE;
+    if (!readyFile) return;
+    delete process.env.RISUBARD_READY_FILE;
+    if (process.env.RISUBARD_CONSOLE_TITLE) {
+        process.title = process.env.RISUBARD_CONSOLE_TITLE;
+        delete process.env.RISUBARD_CONSOLE_TITLE;
+    }
+    const origStdoutWrite = process.stdout.write;
+    const origStderrWrite = process.stderr.write;
+    let settled = false;
+    let output = '';
+    const restoreStreams = () => {
+        process.stdout.write = origStdoutWrite;
+        process.stderr.write = origStderrWrite;
+    };
+    const writeReadyState = state => {
+        try { writeState(readyFile, state); } catch {}
+    };
+    const inspect = chunk => {
+        if (settled || chunk == null) return;
+        const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+        output = (output + text).slice(-8192);
+        if (READY_PATTERN.test(output)) {
+            settled = true;
+            restoreStreams();
+            writeReadyState({ pid: process.pid, ready: true });
+        }
+    };
+    process.stdout.write = function (...args) {
+        inspect(args[0]);
+        return origStdoutWrite.apply(this, args);
+    };
+    process.stderr.write = function (...args) {
+        inspect(args[0]);
+        return origStderrWrite.apply(this, args);
+    };
+    process.on('exit', code => {
+        if (settled) return;
+        settled = true;
+        restoreStreams();
+        writeReadyState({ pid: process.pid, ready: false, exitCode: code, output });
+    });
+}
+
+function readReadyFile(file) {
+    try {
+        if (!fs.existsSync(file)) return null;
+        return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch { return null; }
+}
+
+function isProcessAlive(pid) {
+    try { process.kill(pid, 0); return true; }
+    catch (error) { if (error.code === 'ESRCH') return false; throw error; }
+}
+
+async function startAndVerifyWindows(root, env = process.env, timeoutMs = 60000, log = () => {}) {
+    const node = path.join(root, 'bin', 'node.exe');
+    const readyFile = path.join(require('node:os').tmpdir(), `risubard-ready-${process.pid}-${Date.now()}.json`);
+    const hideWindow = env.RISUBARD_UPDATE_HIDE_CONSOLE === '1';
+    let pid = 0;
+    try {
+        const pidText = execFileSync('powershell.exe', [
+            '-NoProfile', '-NonInteractive', '-Command', buildWindowsConsoleStartCommand(hideWindow),
+        ], {
+            encoding: 'utf8',
+            timeout: 30000,
+            windowsHide: true,
+            env: {
+                ...env,
+                OPEN_BROWSER: '0',
+                RISUBARD_NODE: node,
+                RISUBARD_ROOT: root,
+                RISUBARD_READY_HOOK: __filename,
+                RISUBARD_READY_FILE: readyFile,
+                RISUBARD_CONSOLE_TITLE: 'RisuBard',
+            },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        }).trim();
+        pid = Number(pidText);
+        if (!Number.isInteger(pid) || pid < 1) {
+            throw new Error(`Failed to launch updated server console (PID: ${pidText || 'empty'})`);
+        }
+        const deadline = Date.now() + timeoutMs;
+        while (true) {
+            const state = readReadyFile(readyFile);
+            if (state?.ready === true) return { pid: state.pid || pid };
+            if (state?.ready === false) {
+                if (state.output) log(String(state.output).trim());
+                throw new Error(`Updated server exited (${state.exitCode}) before readiness`);
+            }
+            if (!isProcessAlive(pid)) {
+                const finalState = readReadyFile(readyFile);
+                if (finalState?.ready === true) return { pid: finalState.pid || pid };
+                if (finalState?.output) log(String(finalState.output).trim());
+                throw new Error(`Updated server exited (${finalState?.exitCode ?? 'unknown'}) before readiness`);
+            }
+            if (Date.now() >= deadline) {
+                throw new Error('Updated server did not become ready');
+            }
+            await sleep(100);
+        }
+    } catch (error) {
+        if (pid > 0 && isProcessAlive(pid)) {
+            try { process.kill(pid); } catch {}
+            try { await waitForExit(pid, 15000); } catch {}
+        }
+        throw error;
+    } finally {
+        try { fs.rmSync(readyFile, { force: true }); } catch {}
+    }
+}
+
 function startAndVerify(root, env = process.env, timeoutMs = 60000, log = () => {}) {
+    if (process.platform === 'win32') {
+        return startAndVerifyWindows(root, env, timeoutMs, log);
+    }
     return new Promise((resolve, reject) => {
-        const node = path.join(root, 'bin', process.platform === 'win32' ? 'node.exe' : 'node');
+        const node = path.join(root, 'bin', 'node');
         const child = spawn(node, ['server/node/server.cjs'], {
             cwd: root, env: { ...env, OPEN_BROWSER: '0' },
             detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
@@ -88,7 +216,7 @@ function startAndVerify(root, env = process.env, timeoutMs = 60000, log = () => 
             const text = chunk.toString();
             if (!settled) log(text.trim());
             output = (output + text).slice(-8192);
-            if (!settled && /\[Server\] (HTTP|HTTPS) server is running\./.test(output)) {
+            if (!settled && READY_PATTERN.test(output)) {
                 settled = true;
                 clearTimeout(timer);
                 // The server keeps its pipe readers while this helper stays alive.
@@ -213,8 +341,12 @@ async function runHelper(root, pid, download) {
         await waitForExit(pid);
         exited = true;
         const child = await installStaged(root, { log });
-        // Keep consuming the server's output. This helper exits with that server.
-        child.once('exit', code => process.exit(code || 0));
+        // Non-Windows pipe mode keeps the helper alive as stdout/stderr reader.
+        // Windows launches the replacement server in its own console window, so
+        // this helper exits as soon as cleanup finishes.
+        if (child && typeof child.once === 'function') {
+            child.once('exit', code => process.exit(code || 0));
+        }
     } catch (error) {
         log('Update stopped: ' + error.message);
         process.exitCode = 1;
@@ -261,7 +393,16 @@ async function stageWindowsUpdate(root, source, parentPid, download) {
     }
 }
 
-module.exports = { validatePackage, waitForExit, restoreEntries, installStaged, startAndVerify, stageWindowsUpdate, cleanupUpdateLeftovers };
+module.exports = {
+    validatePackage,
+    waitForExit,
+    restoreEntries,
+    installStaged,
+    startAndVerify,
+    stageWindowsUpdate,
+    cleanupUpdateLeftovers,
+    buildWindowsConsoleStartCommand,
+};
 if (require.main === module) {
     const [mode, root, pid, download] = process.argv.slice(2);
     if (mode === '--validate') console.log(validatePackage(root));
@@ -271,4 +412,6 @@ if (require.main === module) {
         cleanupUpdateLeftovers();
     }
     else throw new Error('Expected --validate ROOT, --install ROOT PID [DOWNLOAD] or --cleanup');
+} else if (process.env.RISUBARD_READY_FILE) {
+    installReadyHook();
 }

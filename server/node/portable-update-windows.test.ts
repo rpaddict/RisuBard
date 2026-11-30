@@ -59,6 +59,7 @@ test.skipIf(process.platform !== 'win32')('detached Windows helper waits for shu
         fs.mkdirSync(path.join(source, 'bin'))
         fs.copyFileSync(process.execPath, path.join(source, 'bin/node.exe'))
         vi.stubEnv('RISUBARD_DATA_ROOT', path.join(root, 'save'))
+        vi.stubEnv('RISUBARD_UPDATE_HIDE_CONSOLE', '1')
         parent = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true, stdio: 'ignore' })
         parentClosed = new Promise(resolve => parent!.once('close', () => resolve()))
         expect(parent.pid).toBeTypeOf('number')
@@ -84,6 +85,10 @@ test.skipIf(process.platform !== 'win32')('detached Windows helper waits for shu
         expect(fs.readFileSync(path.join(root, 'RisuBard.exe'), 'utf8')).toBe('existing launcher')
         await until(() => !fs.existsSync(path.join(root, '.update-tmp')))
         expect(fs.readFileSync(path.join(root, 'update.log'), 'utf8')).toContain('Update complete: v0.9.35')
+        // The helper must exit on its own once the replacement console server is ready,
+        // rather than lingering in the background for the lifetime of the server.
+        await helperClosed
+        expect(await (await fetch(`http://127.0.0.1:${ready.port}`)).text()).toBe('0.9.35')
     } finally {
         vi.unstubAllEnvs()
         if (!serverPid) {
