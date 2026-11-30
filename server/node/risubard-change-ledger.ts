@@ -1,6 +1,6 @@
 import type { MarkdownWikiDocument } from './risubard-markdown-wiki'
 import { wikiHeadingLabelsPattern } from '../../src/ts/risubard/wikiWritingLanguage'
-import { storyTimeStamp, type MemoryStoryTime } from './risubard-memory-metadata'
+import { storyTimeStamp, type MemoryStoryTime, type PresentStoryTime } from './risubard-memory-metadata'
 
 /**
  * The change ledger is not stored anywhere: it is read back from the
@@ -120,12 +120,13 @@ export function buildCharacterLedgers(
 export function formatCharacterLedger(
     entries: readonly LedgerEntry[],
     eventTimes: ReadonlyMap<number, MemoryStoryTime>,
+    presentTime?: PresentStoryTime,
 ): string {
     if (entries.length === 0) return ''
     return [
         '[Change ledger: the latest recorded value of each item, newest first. It comes from event records and outranks older wording in this canon.]',
         ...entries.map((entry) => {
-            const stamp = storyTimeStamp(eventTimes.get(entry.sequence))
+            const stamp = storyTimeStamp(eventTimes.get(entry.sequence), presentTime)
             return `- ${entry.item}: ${entry.after} (#${entry.sequence}${stamp ? `, ${stamp}` : ''})`
         }),
     ].join('\n')

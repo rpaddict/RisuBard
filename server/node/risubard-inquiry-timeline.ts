@@ -1,5 +1,10 @@
 import { createEventOrder, type EventOrderMessage } from '../../src/ts/risubard/eventOrder'
 import type { MarkdownWikiDocument } from './risubard-markdown-wiki'
+import {
+    describePresentStoryTimeForModel,
+    storyTimeStamp,
+    type PresentStoryTime,
+} from './risubard-memory-metadata'
 
 export const INQUIRY_TIMELINE_MESSAGE_LIMIT = 96
 export const RECENT_FLOW_EVENT_LIMIT = 8
@@ -9,7 +14,7 @@ export interface InquiryTimelineInput {
     messages: readonly EventOrderMessage[]
 }
 
-type TimedDocument = Pick<MarkdownWikiDocument, 'id' | 'type' | 'title' | 'status' | 'sourceMessageIds'>
+type TimedDocument = Pick<MarkdownWikiDocument, 'id' | 'type' | 'title' | 'status' | 'sourceMessageIds' | 'retrievalMetadata'>
 
 const FLOW_HEADER = 'Story flow before the recent transcript (oldest first; the recent transcript continues after the last item):'
 
@@ -40,8 +45,10 @@ export function createInquiryTimeline(input?: InquiryTimelineInput) {
             documents: readonly TimedDocument[],
             countTokens: (value: string) => number,
             tokenLimit: number,
+            presentTime?: PresentStoryTime,
         ): { content: string; tokens: number } | undefined {
             const limit = Math.min(RECENT_FLOW_TOKEN_LIMIT, tokenLimit)
+            const presentHeader = describePresentStoryTimeForModel(presentTime)
             const lines = documents
                 .filter((document) => document.type === 'event' && document.status === 'active')
                 .flatMap((document) => {
@@ -51,10 +58,17 @@ export function createInquiryTimeline(input?: InquiryTimelineInput) {
                 .sort((left, right) => right.turns - left.turns
                     || order.compare(left.document, right.document))
                 .slice(-RECENT_FLOW_EVENT_LIMIT)
-                .map(({ document, turns }) => `- [${turnsLabel(turns)}] ${document.title}`)
-            while (lines.length > 0 && countTokens([FLOW_HEADER, ...lines].join('\n')) > limit) lines.shift()
-            if (lines.length === 0) return undefined
-            const content = [FLOW_HEADER, ...lines].join('\n')
+                .map(({ document, turns }) => {
+                    const stamp = storyTimeStamp(document.retrievalMetadata?.storyTime, presentTime)
+                    return `- [${turnsLabel(turns)}${stamp ? `, ${stamp}` : ''}] ${document.title}`
+                })
+            const prefix = presentHeader ? [presentHeader, FLOW_HEADER] : [FLOW_HEADER]
+            while (lines.length > 0 && countTokens([...prefix, ...lines].join('\n')) > limit) lines.shift()
+            if (lines.length === 0) {
+                if (!presentHeader || countTokens(presentHeader) > limit) return undefined
+                return { content: presentHeader, tokens: countTokens(presentHeader) }
+            }
+            const content = [...prefix, ...lines].join('\n')
             return { content, tokens: countTokens(content) }
         },
     }

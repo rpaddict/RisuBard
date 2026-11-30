@@ -8,7 +8,12 @@ import { selectMarkdownExcerpt } from './risubard-markdown-excerpt'
 import { isStoryArcChapterTitle, isStoryArcTitle } from '../../src/ts/risubard/wikiWritingLanguage'
 import { normalizeWikiRetrievalLimits, wikiPageTokenCap, type WikiRetrievalLimits } from '../../src/ts/risubard/wikiRetrievalLimits'
 import { RESOLVED_SOURCE_SCORE } from '../../src/ts/risubard/historicalSourceRecall'
-import { describeStoryTimeForModel, storyTimeStamp, type MemoryStoryTime } from './risubard-memory-metadata'
+import {
+    describeStoryTimeForModel,
+    latestPresentStoryTime,
+    storyTimeStamp,
+    type MemoryStoryTime,
+} from './risubard-memory-metadata'
 import { buildCharacterLedgers, formatCharacterLedger, type LedgerEntry } from './risubard-change-ledger'
 
 const MAX_LEDGER_TOKENS = 400
@@ -569,11 +574,18 @@ export function inquireMarkdownDocuments(
     const sequences = eventSequences(input.documents)
     const latestSequence = Math.max(0, ...sequences.values())
     const eventTimes = new Map<number, MemoryStoryTime>()
+    const sourceMessageTimes = new Map<string, MemoryStoryTime>()
     for (const document of input.documents) {
         const sequence = sequences.get(document.id)
         const time = document.retrievalMetadata?.storyTime
         if (sequence !== undefined && time) eventTimes.set(sequence, time)
+        if (document.type === 'event' && time) {
+            for (const messageId of document.sourceMessageIds) {
+                if (!sourceMessageTimes.has(messageId)) sourceMessageTimes.set(messageId, time)
+            }
+        }
     }
+    const presentTime = latestPresentStoryTime(eventTimes)
     // Hub pages link to many events; expand toward relevant, then recent ones.
     const neighborRank = new Map<string, number>()
     const rankNeighbor = (id: string): number => {
@@ -888,7 +900,7 @@ export function inquireMarkdownDocuments(
         const ledgerEntries = candidate.document.type === 'character'
             ? characterLedgers().get(candidate.document.id) : undefined
         const ledgerBlock = ledgerEntries?.length
-            ? truncateToTokenBudget(formatCharacterLedger(ledgerEntries, eventTimes),
+            ? truncateToTokenBudget(formatCharacterLedger(ledgerEntries, eventTimes, presentTime),
                 Math.min(MAX_LEDGER_TOKENS, Math.floor(sourceBudget / 4)))
             : ''
         const perSource = ledgerBlock
@@ -931,7 +943,7 @@ export function inquireMarkdownDocuments(
         // A canon line's (#N) names the event that set it; its story day says when.
         if (candidate.document.type !== 'event' && eventTimes.size > 0) {
             content = content.replace(/\(#(\d{1,6})\)/gu, (match, value: string) => {
-                const stamp = storyTimeStamp(eventTimes.get(Number(value)))
+                const stamp = storyTimeStamp(eventTimes.get(Number(value)), presentTime)
                 return stamp ? `(#${value}, ${stamp})` : match
             })
         }
@@ -942,7 +954,7 @@ export function inquireMarkdownDocuments(
                 timeline.sourceLabel(candidate.document),
                 sequence === undefined ? undefined
                     : `[Story order: event #${sequence} of ${latestSequence}${sequence === latestSequence ? ', the latest' : ''}]`,
-                describeStoryTimeForModel(candidate.document.retrievalMetadata?.storyTime),
+                describeStoryTimeForModel(candidate.document.retrievalMetadata?.storyTime, presentTime),
             ].filter((label): label is string => label !== undefined)
             : []
         const boundedContent = truncateToTokenBudget(
@@ -971,7 +983,7 @@ export function inquireMarkdownDocuments(
     const selectedIds = new Set<string>()
     // The flow is structural context, not a relevance pick; it never takes more than a quarter of the cap.
     const recentFlow = input.timeline
-        ? timeline.recentFlow(eligibleDocuments, countInquiryTokens, Math.floor(tokenBudget.maximum / 4))
+        ? timeline.recentFlow(eligibleDocuments, countInquiryTokens, Math.floor(tokenBudget.maximum / 4), presentTime)
         : undefined
     let selectedTokens = recentFlow?.tokens ?? 0
     let selectedMapTokens = 0
@@ -1064,7 +1076,8 @@ export function inquireMarkdownDocuments(
         eventTitle = selectedEventSources.get(match.messageId),
     ) => {
         const routed = eventTitle !== undefined
-        const heading = `Original historical chat evidence (${match.role}, order ${match.occurredAt}):`
+        const sourceTimeStamp = storyTimeStamp(sourceMessageTimes.get(match.messageId), presentTime)
+        const heading = `Original historical chat evidence (${match.role}, order ${match.occurredAt}${sourceTimeStamp ? `, ${sourceTimeStamp}` : ''}):`
         const bodyTokenBudget = Math.max(
             1,
             tokenBudget.perSource - countInquiryTokens(`${heading}\n`),

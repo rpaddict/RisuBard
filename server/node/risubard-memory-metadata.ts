@@ -283,18 +283,86 @@ export function formatStoryTimeLabel(time: MemoryStoryTime | undefined): string 
     return time.calendar ? `${label}, ${time.calendar}` : label
 }
 
-/** Compact day for a canon line's (#N) mark, such as "day +2" or "day +5 or later". */
-export function storyTimeStamp(time: MemoryStoryTime | undefined): string | undefined {
+export interface PresentStoryTime {
+    day: number
+    precision: 'origin' | 'explicit' | 'after'
+    calendar?: string
+}
+
+/** Latest non-flashback dated event in story order, used to compute elapsed days for older memories. */
+export function latestPresentStoryTime(
+    eventTimes: ReadonlyMap<number, MemoryStoryTime>,
+): PresentStoryTime | undefined {
+    let latestSequence = -1
+    let latest: PresentStoryTime | undefined
+    for (const [sequence, time] of eventTimes) {
+        if (time.day === null) continue
+        if (time.precision !== 'origin' && time.precision !== 'explicit' && time.precision !== 'after') continue
+        if (sequence > latestSequence) {
+            latestSequence = sequence
+            latest = {
+                day: time.day,
+                precision: time.precision,
+                ...(time.calendar ? { calendar: time.calendar } : {}),
+            }
+        }
+    }
+    if (!latest) return undefined
+    if (!latest.calendar) {
+        let bestCalendarSeq = -1
+        for (const [sequence, time] of eventTimes) {
+            if (time.day === latest.day && time.calendar && sequence > bestCalendarSeq) {
+                bestCalendarSeq = sequence
+                latest = { ...latest, calendar: time.calendar }
+            }
+        }
+    }
+    return latest
+}
+
+function formatElapsedFromPresent(
+    time: MemoryStoryTime | undefined,
+    present: PresentStoryTime | undefined,
+): string | undefined {
+    if (!time || !present || time.day === null) return undefined
+    if (time.precision !== 'origin' && time.precision !== 'explicit') return undefined
+    const delta = present.day - time.day
+    if (!Number.isSafeInteger(delta) || delta <= 0) return undefined
+    const unit = delta === 1 ? 'day' : 'days'
+    return present.precision === 'after' ? `at least ${delta} ${unit} ago` : `${delta} ${unit} ago`
+}
+
+/** Header line naming the current story day so models can anchor older timestamps without guessing. */
+export function describePresentStoryTimeForModel(present: PresentStoryTime | undefined): string | undefined {
+    if (!present) return undefined
+    const when = present.precision === 'origin' ? 'day 0, the start of the recorded story'
+        : present.precision === 'explicit' ? `day ${signed(present.day)} from the story start`
+        : `day ${signed(present.day)} or later from the story start`
+    return `[Current story time: ${when}${present.calendar ? `; in-story date as written: ${present.calendar}` : ''}]`
+}
+
+/** Compact day for a canon line's (#N) mark, such as "day +2" or "day 0, 16 days ago, 5월 12일". */
+export function storyTimeStamp(
+    time: MemoryStoryTime | undefined,
+    present?: PresentStoryTime,
+): string | undefined {
     if (!time) return undefined
-    if (time.precision === 'origin') return 'day 0'
-    if (time.precision === 'explicit' && time.day !== null) return `day ${signed(time.day)}`
-    if (time.precision === 'after' && time.day !== null) return `day ${signed(time.day)} or later`
-    if (time.precision === 'flashback') return 'flashback'
-    return undefined
+    const base = time.precision === 'origin' ? 'day 0'
+        : time.precision === 'explicit' && time.day !== null ? `day ${signed(time.day)}`
+        : time.precision === 'after' && time.day !== null ? `day ${signed(time.day)} or later`
+        : time.precision === 'flashback' ? 'flashback'
+        : undefined
+    if (!base) return undefined
+    if (!present) return base
+    const elapsed = formatElapsedFromPresent(time, present)
+    return [base, elapsed, time.calendar].filter(Boolean).join(', ')
 }
 
 /** The time line an injected event carries, so a model reading events out of order can place each one. */
-export function describeStoryTimeForModel(time: MemoryStoryTime | undefined): string | undefined {
+export function describeStoryTimeForModel(
+    time: MemoryStoryTime | undefined,
+    present?: PresentStoryTime,
+): string | undefined {
     if (!time) return undefined
     const when = time.precision === 'origin' ? 'day 0, the start of the recorded story'
         : time.precision === 'explicit' && time.day !== null ? `day ${signed(time.day)} from the story start`
@@ -303,5 +371,6 @@ export function describeStoryTimeForModel(time: MemoryStoryTime | undefined): st
             ? !time.offset || time.offset.amount === null ? 'a flashback before the present scene, distance unstated'
             : `a flashback set ${signed(time.offset.amount)} ${time.offset.unit}${Math.abs(time.offset.amount) === 1 ? '' : 's'} from the story start`
         : 'unknown'
-    return `[Story time: ${when}${time.calendar ? `; in-story date as written: ${time.calendar}` : ''}]`
+    const elapsed = formatElapsedFromPresent(time, present)
+    return `[Story time: ${when}${elapsed ? ` (${elapsed})` : ''}${time.calendar ? `; in-story date as written: ${time.calendar}` : ''}]`
 }

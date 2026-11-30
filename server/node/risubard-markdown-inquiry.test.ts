@@ -1579,4 +1579,71 @@ describe('inquiry timeline', () => {
             expect(tiny.content).not.toContain('오므라이스 식사')
         }
     })
+
+    test('anchors current story time and computes elapsed days across recent-flow, canon, events, and source evidence', () => {
+        const timedDocs = [
+            document({
+                id: 'event.early', type: 'event', title: '감염체 변화 언급',
+                relativePath: 'events/early.md', sequence: 3, sourceMessageIds: ['msg-early'],
+                content: '## 감염체 변화 언급\n\n### 이야기 요약\n\n- 쇼지가 감염체의 행동이 달라졌다고 말했다.',
+                retrievalMetadata: {
+                    keywords: ['감염체', '변화'],
+                    storyTime: { day: 0, precision: 'origin', evidence: 'first recorded event', calendar: '5월 12일' },
+                },
+            }),
+            document({
+                id: 'event.mid', type: 'event', title: '요새 잠입',
+                relativePath: 'events/mid.md', sequence: 43, sourceMessageIds: ['msg-mid'],
+                content: '## 요새 잠입\n\n### 이야기 요약\n\n- 쇼지가 하수도로 요새에 잠입했다.',
+                retrievalMetadata: {
+                    keywords: ['요새', '잠입'],
+                    storyTime: { day: 2, precision: 'explicit', evidence: '이틀 뒤', calendar: '5월 14일' },
+                },
+            }),
+            document({
+                id: 'event.now', type: 'event', title: '요새 안정화',
+                relativePath: 'events/now.md', sequence: 51, sourceMessageIds: ['msg-now'],
+                content: '## 요새 안정화\n\n### 이야기 요약\n\n- 2주 뒤 요새에서 평온하게 지낸다.',
+                retrievalMetadata: {
+                    keywords: ['요새', '안정화'],
+                    storyTime: { day: 16, precision: 'explicit', evidence: '2주 뒤', calendar: '5월 28일' },
+                },
+            }),
+            document({
+                id: 'character.yuuri', type: 'character', title: '유리',
+                relativePath: 'characters/yuuri.md',
+                content: '## 유리\n\n### 지식과 비밀\n\n- 쇼지가 감염체의 행동이 달라졌다고 주장했다. (#3)',
+            }),
+        ]
+        const timedTimeline = {
+            messages: [
+                { chatId: 'msg-early', role: 'char' as const },
+                { chatId: 'msg-mid', role: 'char' as const },
+                { chatId: 'msg-now', role: 'char' as const },
+            ],
+        }
+        const result = inquireMarkdownDocuments({
+            contextSelection: 'auto',
+            currentInput: '유리가 쇼지의 감염체 변화 발언을 떠올린다.',
+            documents: timedDocs,
+            timeline: timedTimeline,
+            sourceMatches: [{
+                messageId: 'msg-early',
+                role: 'assistant',
+                occurredAt: 5,
+                content: '쇼지는 감염체의 행동이 달라졌다고 말했다.',
+                score: 90,
+                retrieval: 'semantic',
+            }],
+        })
+        const flow = flowOf(result)
+        expect(flow?.content).toContain('[Current story time: day +16 from the story start; in-story date as written: 5월 28일]')
+        expect(flow?.content).toContain('[2 turns before, day +2, 14 days ago, 5월 14일] 요새 잠입')
+        const card = result.sources.find((source) => source.id.includes('characters/yuuri.md'))
+        expect(card?.content).toContain('(#3, day 0, 16 days ago, 5월 12일)')
+        const earlyEvent = result.sources.find((source) => source.id.includes('events/early.md'))
+        expect(earlyEvent?.content).toContain('[Story time: day 0, the start of the recorded story (16 days ago); in-story date as written: 5월 12일]')
+        const original = result.sources.find((source) => source.id.startsWith('narrative-memory:source:msg-early:'))
+        expect(original?.content).toContain('Original historical chat evidence (assistant, order 5, day 0, 16 days ago, 5월 12일):')
+    })
 })

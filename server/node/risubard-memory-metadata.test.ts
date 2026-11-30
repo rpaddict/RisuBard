@@ -1,10 +1,13 @@
 import { describe, expect, test } from 'vitest'
 import {
+    describePresentStoryTimeForModel,
     describeStoryTimeForModel,
     formatStoryTimeLabel,
+    latestPresentStoryTime,
     normalizeMemoryRetrievalMetadata,
     resolveMemoryRetrievalMetadata,
     storyTimeStamp,
+    type MemoryStoryTime,
     type SemanticTemporalHint,
 } from './risubard-memory-metadata'
 
@@ -153,5 +156,26 @@ describe('memory retrieval metadata', () => {
         expect(() => normalizeMemoryRetrievalMetadata({
             keywords: [], storyTime: { day: 2, evidence: 'x', precision: 'explicit', offset: { amount: 1, unit: 'day' } },
         })).toThrow()
+    })
+
+    test('computes elapsed days and current story time header from the latest non-flashback event', () => {
+        const eventTimes = new Map<number, MemoryStoryTime>([
+            [3, { day: 0, evidence: 'first recorded event', precision: 'origin', calendar: '5월 12일' }],
+            [43, { day: 2, evidence: '이틀 뒤', precision: 'explicit', calendar: '5월 14일' }],
+            [51, { day: 16, evidence: '2주 뒤', precision: 'explicit', calendar: '5월 28일' }],
+            [52, { day: null, evidence: '반년 전', precision: 'flashback', offset: { amount: -6, unit: 'month' } }],
+        ])
+        const present = latestPresentStoryTime(eventTimes)
+        expect(present).toEqual({ day: 16, precision: 'explicit', calendar: '5월 28일' })
+        expect(describePresentStoryTimeForModel(present))
+            .toBe('[Current story time: day +16 from the story start; in-story date as written: 5월 28일]')
+        expect(storyTimeStamp(eventTimes.get(3), present)).toBe('day 0, 16 days ago, 5월 12일')
+        expect(storyTimeStamp(eventTimes.get(43), present)).toBe('day +2, 14 days ago, 5월 14일')
+        expect(storyTimeStamp(eventTimes.get(51), present)).toBe('day +16, 5월 28일')
+        expect(storyTimeStamp(eventTimes.get(52), present)).toBe('flashback')
+        expect(describeStoryTimeForModel(eventTimes.get(3), present))
+            .toBe('[Story time: day 0, the start of the recorded story (16 days ago); in-story date as written: 5월 12일]')
+        expect(describeStoryTimeForModel(eventTimes.get(51), present))
+            .toBe('[Story time: day +16 from the story start; in-story date as written: 5월 28일]')
     })
 })
