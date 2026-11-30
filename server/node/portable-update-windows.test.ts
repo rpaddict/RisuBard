@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
@@ -6,7 +7,7 @@ import path from 'node:path'
 import { expect, test, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
-const { stageWindowsUpdate, waitForExit } = require('./portable-update.cjs')
+const { stageWindowsUpdate, startAndVerify, waitForExit } = require('./portable-update.cjs')
 
 function write(root: string, name: string, content: string) {
     const file = path.join(root, name)
@@ -108,5 +109,26 @@ test.skipIf(process.platform !== 'win32')('detached Windows helper waits for shu
             }
             await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
         }
+    }
+}, 30000)
+
+test.skipIf(process.platform !== 'win32')('startAndVerify returns an EventEmitter handle compatible with portable-smoke', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'risubard-smoke-handle-'))
+    try {
+        write(root, 'server/node/server.cjs', `
+            const server = require('node:http').createServer((req, res) => res.end('ok'));
+            server.listen(0, '127.0.0.1', () => console.log('[Server] HTTP server is running.'));
+        `)
+        fs.mkdirSync(path.join(root, 'bin'))
+        fs.copyFileSync(process.execPath, path.join(root, 'bin/node.exe'))
+        const child = await startAndVerify(root, { ...process.env, RISUBARD_UPDATE_HIDE_CONSOLE: '1' }, 15000)
+        expect(child.pid).toBeTypeOf('number')
+        expect(child.detachedConsole).toBe(true)
+        const closed = once(child, 'close')
+        child.kill()
+        await closed
+        await waitForExit(child.pid, 5000)
+    } finally {
+        await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
 }, 30000)

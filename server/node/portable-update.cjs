@@ -4,6 +4,7 @@
 // executable so neither the running server nor the helper locks bin/node.exe.
 const fs = require('node:fs');
 const path = require('node:path');
+const { EventEmitter } = require('node:events');
 const { spawn, execFileSync } = require('node:child_process');
 
 function validatePackage(root, node = process.execPath) {
@@ -132,6 +133,27 @@ function isProcessAlive(pid) {
     catch (error) { if (error.code === 'ESRCH') return false; throw error; }
 }
 
+function createDetachedServerHandle(pid) {
+    const handle = new EventEmitter();
+    handle.pid = pid;
+    handle.detachedConsole = true;
+    handle.exitCode = null;
+    let closing = false;
+    handle.kill = (signal) => {
+        if (closing) return true;
+        closing = true;
+        try { process.kill(pid, signal); }
+        catch (error) { if (error.code !== 'ESRCH') throw error; }
+        waitForExit(pid, 15000).catch(() => {}).finally(() => {
+            handle.exitCode = 0;
+            handle.emit('exit', 0, signal || null);
+            handle.emit('close', 0, signal || null);
+        });
+        return true;
+    };
+    return handle;
+}
+
 async function startAndVerifyWindows(root, env = process.env, timeoutMs = 60000, log = () => {}) {
     const node = path.join(root, 'bin', 'node.exe');
     const readyFile = path.join(require('node:os').tmpdir(), `risubard-ready-${process.pid}-${Date.now()}.json`);
@@ -162,14 +184,14 @@ async function startAndVerifyWindows(root, env = process.env, timeoutMs = 60000,
         const deadline = Date.now() + timeoutMs;
         while (true) {
             const state = readReadyFile(readyFile);
-            if (state?.ready === true) return { pid: state.pid || pid };
+            if (state?.ready === true) return createDetachedServerHandle(state.pid || pid);
             if (state?.ready === false) {
                 if (state.output) log(String(state.output).trim());
                 throw new Error(`Updated server exited (${state.exitCode}) before readiness`);
             }
             if (!isProcessAlive(pid)) {
                 const finalState = readReadyFile(readyFile);
-                if (finalState?.ready === true) return { pid: finalState.pid || pid };
+                if (finalState?.ready === true) return createDetachedServerHandle(finalState.pid || pid);
                 if (finalState?.output) log(String(finalState.output).trim());
                 throw new Error(`Updated server exited (${finalState?.exitCode ?? 'unknown'}) before readiness`);
             }
@@ -344,7 +366,7 @@ async function runHelper(root, pid, download) {
         // Non-Windows pipe mode keeps the helper alive as stdout/stderr reader.
         // Windows launches the replacement server in its own console window, so
         // this helper exits as soon as cleanup finishes.
-        if (child && typeof child.once === 'function') {
+        if (child && !child.detachedConsole && typeof child.once === 'function') {
             child.once('exit', code => process.exit(code || 0));
         }
     } catch (error) {
