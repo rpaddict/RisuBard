@@ -51,4 +51,19 @@ describe('isStableAlwaysActiveLore', () => {
     it('rejects child entries, whose always-active flag only mirrors the parent', () => {
         expect(isStableAlwaysActiveLore(lore({}, { alwaysActive: true, mode: 'child' }))).toBe(false)
     })
+
+    it('accepts Grimoire required entries and rejects per-turn retrieved Grimoire entries', () => {
+        expect(isStableAlwaysActiveLore(lore(
+            { requestStatusKind: 'grimoireRequired' },
+            { alwaysActive: false, mode: 'normal', bard: { activation: 'required' } },
+        ))).toBe(true)
+        expect(isStableAlwaysActiveLore(lore(
+            { requestStatusKind: 'grimoire' },
+            { alwaysActive: false, mode: 'normal', bard: { activation: 'retrieve' } },
+        ))).toBe(false)
+        expect(isStableAlwaysActiveLore(lore(
+            { requestStatusKind: 'grimoire' },
+            { alwaysActive: true, mode: 'normal', bard: { activation: 'keyed' } },
+        ))).toBe(false)
+    })
 })

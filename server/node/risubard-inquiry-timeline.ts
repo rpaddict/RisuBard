@@ -4,7 +4,7 @@ import {
     describePresentStoryTimeForModel,
     storyTimeStamp,
     type PresentStoryTime,
-} from './risubard-memory-metadata'
+} from '../../packages/risubard-core/src/memoryMetadata'
 
 export const INQUIRY_TIMELINE_MESSAGE_LIMIT = 96
 export const RECENT_FLOW_EVENT_LIMIT = 8

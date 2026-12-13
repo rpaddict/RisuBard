@@ -959,6 +959,8 @@ export function setDatabase(data:Database){
             ? data.risuBardWikiMarkdownPreview
             : false
     data.showRisuBardSaveLoadShortcuts ??= true
+    data.risuBardStoryTreeEnabled = data.risuBardStoryTreeEnabled === true
+    data.risuBardStoryTreeConfirmDelete = data.risuBardStoryTreeConfirmDelete !== false
     data.chatUploadChunkMiB = normalizeChatUploadChunkMiB(data.chatUploadChunkMiB)
     data.chatUploadChunkEnabled = data.chatUploadChunkEnabled === true
     data.externalChangeReview = data.externalChangeReview === true
@@ -1978,6 +1980,8 @@ export interface Database{
     risuBardMemoryCommandExpanded?: boolean
     risuBardMemoryEditorFieldsExpanded?: boolean
     showRisuBardSaveLoadShortcuts?: boolean
+    risuBardStoryTreeEnabled?: boolean
+    risuBardStoryTreeConfirmDelete?: boolean
     risuBardAutosaveInterval?: number
     chatUploadChunkMiB?: number
     chatUploadChunkEnabled?: boolean
@@ -2484,6 +2488,7 @@ export interface character{
     bardLore?: BardLoreState
     risuBardWikiGuide?: string
     risuBardPinnedSettings?: import('../risubard/risuBardSettings').RisuBardChatSettings
+    risuBardStoryTreeEnabled?: boolean
     chaId: string
     sdData: [string, string][]
     newGenData?: {
@@ -3004,6 +3009,9 @@ export interface Chat{
     risuBardSettings?: import('../risubard/risuBardSettings').RisuBardChatSettings
     risuBardWikiReboot?: import('../risubard/wikiReboot').WikiRebootJob
     risuBardLastAutosaveTurn?: number
+    risuBardActiveSaveId?: string
+    risuBardActiveSaveFingerprint?: string
+    risuBardActiveSaveEphemeral?: boolean
     sdData?:string
     suggestMessages?:string[]
     isStreaming?:boolean
@@ -3110,6 +3118,8 @@ export interface Message{
     isComment?:boolean
     swipes?: string[]
     swipeId?: number
+    /** Generation metadata aligned with `swipes`; null marks a legacy or unknown candidate. */
+    swipeGenerationInfos?: Array<MessageGenerationInfo | null>
     /** Script state before and after this assistant response was applied. */
     scriptstateCheckpoint?: ChatScriptstateCheckpoint
     /** State checkpoints aligned with `swipes`; null marks a legacy candidate. */

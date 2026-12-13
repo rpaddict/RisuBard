@@ -15,7 +15,7 @@ import {
     parseRebootBatchDraft,
     serializeMemoryWriterDraft,
     buildMemoryWriterSystemPrompt,
-} from './risubard-memory-writer'
+} from '../../src/ts/risubard/analysis/memoryWriter'
 
 describe('BardWiki memory writer skill', () => {
     test('isolates invalid and missing entries while retaining validated batch entries', () => {

@@ -245,12 +245,12 @@
     }
 
     .settings-page:has(> :global(.settings-standard-page--resizable)) {
+        padding-top: 0;
         padding-bottom: 0;
     }
 
     /* Short landscape tablets: trim the page chrome so module and plugin lists keep their height. */
     @media (min-width: 768px) and (max-height: 640px) {
-        .settings-page:has(> :global(.settings-standard-page--resizable)) { padding-top: 1rem; }
         .settings-page:has(> :global(.settings-standard-page--resizable)) :global(.settings-standard-page__header) { margin-bottom: .75rem; }
     }
 
@@ -424,6 +424,7 @@
             height: 100%;
             min-height: 0;
             max-height: none;
+            padding-top: 0;
             padding-bottom: 0;
         }
 

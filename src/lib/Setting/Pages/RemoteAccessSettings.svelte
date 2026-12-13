@@ -23,11 +23,15 @@
         return { 'risu-auth': auth };
     }
 
+    let destroyed = false;
+
     async function fetchStatus() {
         try {
             const res = await fetch('/api/tunnel/status', { headers: await authHeaders() });
+            if (destroyed) return;
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
+            if (destroyed) return;
 
             platform = data.platform ?? null;
             if (data.disabled) {
@@ -40,14 +44,16 @@
 
                 if (data.status === 'running' && data.url) {
                     if (urlChanged || !qrDataUrl) {
-                        qrDataUrl = await QRCode.toDataURL(data.url, { width: 200, margin: 2 });
+                        const nextQr = await QRCode.toDataURL(data.url, { width: 200, margin: 2 });
+                        if (destroyed) return;
+                        qrDataUrl = nextQr;
                     }
                 } else {
                     qrDataUrl = null;
                 }
 
                 const shouldPoll = data.status === 'starting' || data.status === 'downloading' || data.status === 'running';
-                if (shouldPoll && !pollTimer) {
+                if (shouldPoll && !pollTimer && !destroyed) {
                     pollTimer = setInterval(fetchStatus, 2000);
                 } else if (!shouldPoll && pollTimer) {
                     clearInterval(pollTimer);
@@ -55,6 +61,7 @@
                 }
             }
         } catch {
+            if (destroyed) return;
             status = 'error';
             tunnelUrl = null;
             qrDataUrl = null;
@@ -75,7 +82,9 @@
                 const data = await res.json().catch(() => ({ error: 'Unknown error' }));
                 throw new Error(data.error);
             }
+            if (destroyed) return;
             const data = await res.json();
+            if (destroyed) return;
             if (data.status === 'downloading') status = 'downloading';
             if (pollTimer) clearInterval(pollTimer);
             pollTimer = setInterval(fetchStatus, 2000);
@@ -110,8 +119,10 @@
     }
 
     $effect(() => {
+        destroyed = false;
         fetchStatus();
         return () => {
+            destroyed = true;
             if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
         };
     });

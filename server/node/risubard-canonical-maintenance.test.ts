@@ -7,7 +7,7 @@ import {
     maintainCharacterCanon,
     maintenanceCoverDocuments,
     restingBaseline,
-} from './risubard-canonical-maintenance'
+} from '../../src/ts/risubard/analysis/canonicalMaintenance'
 
 const knowledgeUnits = Array.from({ length: 14 }, (_, index) => `마을 규칙 ${index + 1}을 [[하루]]에게 들었다.`)
 const markdown = [

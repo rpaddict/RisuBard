@@ -43,7 +43,7 @@
     import SidebarResizeHandle from './SidebarResizeHandle.svelte';
     import { normalizeChatListHeight } from 'src/ts/gui/sidebarLayout';
     import { rebindPainterChatScope } from 'src/ts/bardPainter/chatScope';
-    import { deleteCharacterChats, exportCharacterChats } from 'src/ts/risubard/chatListActions';
+    import { deleteCharacterChats, exportCharacterChats, syncRenamedChatSaveSlots } from 'src/ts/risubard/chatListActions';
     import { chatIdRange, chatSection, gatherSelectionAfterDrag, shiftSelectedChats } from 'src/ts/risubard/chatListOrder';
     import { loadChatPreview } from 'src/ts/risubard/chatPreview';
     import { formatPreviewTime, toChatPreviewText } from 'src/ts/risubard/chatPreviewText';
@@ -161,14 +161,17 @@
 
     async function renameCurrentChat(): Promise<void> {
         if(!activeChat) return
+        const previousName = activeChat.name
         const nextName = await alertInput(
             `${language.edit} ${language.Chat}`,
             [],
             activeChat.name,
         )
         if(!nextName?.trim()) return
-        activeChat.name = createUniqueDisplayName(nextName, chara.chats, activeChat.id)
+        const resolvedName = createUniqueDisplayName(nextName, chara.chats, activeChat.id)
+        activeChat.name = resolvedName
         chara.chats = chara.chats
+        syncRenamedChatSaveSlots(chara.chaId, activeChat.id, previousName, resolvedName)
         void requestImmediateSave()
     }
 

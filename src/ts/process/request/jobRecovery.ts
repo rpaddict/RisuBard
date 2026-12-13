@@ -16,6 +16,7 @@ import { parseGeminiResponse, parseGeminiStreamDelta } from 'src/ts/preset/adapt
 import { extractErrorMessage } from 'src/ts/preset/adapter/error'
 import { formatReasoningParts } from 'src/ts/preset/adapter/reasoning'
 import type { AdapterChatStreamDelta, AdapterUsage } from 'src/ts/preset/adapter/types'
+import { syncSelectedSwipeGenerationInfo } from 'src/ts/chatSwipeGenerationInfo'
 
 // Bootstrap recovery for server-side model jobs (Stage 4 of
 // .agent/notes/model-preset-server-side-requests.md, §3 "복귀" / §5 row 4).
@@ -424,6 +425,7 @@ function fillPartialMessage(loc: LocatedChat, index: number, text: string, job: 
         generationId: job.generationId ?? message.generationInfo?.generationId,
         model: job.model ?? message.generationInfo?.model,
     }
+    syncSelectedSwipeGenerationInfo(message)
     bumpReload(loc)
     return true
 }

@@ -9,7 +9,7 @@ import {
     storyTimeStamp,
     type MemoryStoryTime,
     type SemanticTemporalHint,
-} from './risubard-memory-metadata'
+} from '../../packages/risubard-core/src/memoryMetadata'
 
 describe('memory retrieval metadata', () => {
     test('normalizes bounded keywords and establishes day zero only for the first event', () => {

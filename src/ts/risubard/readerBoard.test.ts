@@ -14,6 +14,7 @@ import {
     banReader,
     buildGenerationRequest,
     canDeleteEpisode,
+    canRetractEpisode,
     closePoll,
     deletePost,
     pollTally,
@@ -23,6 +24,7 @@ import {
     createReaderBoard,
     findMatchingBoards,
     forkReaderBoard,
+    formatTurnList,
     normalizeReaderBoard,
     normalizeReaderBoardIndex,
     orderComments,
@@ -31,9 +33,11 @@ import {
     pickActiveReaders,
     prepareGeneration,
     renderReaderBoardHtml,
+    retractEpisode,
     simulateAudience,
     splitRange,
     stripEpisodeNumber,
+    syncEditedEpisodes,
     totalSubscribers,
     startNewWork,
     summarizeReaderBoard,
@@ -84,18 +88,101 @@ describe('analyzeChat', () => {
         expect(analysis.pending).toBe(1)
     })
 
-    it('retracts the rewound episode and every later one of the same chat', () => {
+    it('retracts the rewound episode and every later one when the turn count drops', () => {
         const chat = views(9)
         let board = publish(boardWithReaders(), chat, 0, 2)
         board = publish(board, chat, 3, 5)
         board = publish(board, chat, 6, 8)
-        // Rewind to message 4 and write something new.
-        const rewound = [...chat.slice(0, 4), ...views(3, 'n')]
+        // Rewind to message 4 without replacing episode 2's second story turn: only m1 and m3 remain.
+        const rewound = chat.slice(0, 4)
         const analysis = analyzeChat(board, CHAT, rewound)
         expect(analysis.lineage.map((episode) => episode.no)).toEqual([1])
         expect(analysis.removed.map((episode) => episode.no)).toEqual([2, 3])
         // Episode 1 holds only m1; the user turn m2 waits for the next one.
         expect(analysis.nextStart).toBe(2)
+    })
+
+    it('treats a rerolled turn as edited instead of removed when turn count is maintained', () => {
+        // 10 character turns (views 0..19): ep1 = turns 1~2, ep2 = turns 3~7, plus turns 8~10 unpublished.
+        const chat = views(20)
+        let board = publish(boardWithReaders(), chat, 0, 3)
+        board = publish(board, chat, 4, 13)
+        // Reroll turn 7 (index 13, last turn of ep2) with a brand-new chatId.
+        const rerolled = chat.map((view, i) => i === 13 ? toMessageView({ role: 'char', data: '리롤한 7턴 본문', chatId: 'reroll-13' }, '앨리스') : view)
+        const analysis = analyzeChat(board, CHAT, rerolled)
+        expect(analysis.removed).toHaveLength(0)
+        expect(analysis.lineage.map((episode) => episode.no)).toEqual([1, 2])
+        expect(analysis.edited.map((episode) => episode.no)).toEqual([2])
+        expect(analysis.editDetails[board.episodes[1].id]?.changedTurns).toEqual([7])
+        expect(analysis.editDetails[board.episodes[1].id]?.messageKeys.at(-1)).toBe('reroll-13')
+        expect(analysis.nextStart).toBe(14)
+        expect(analysis.pending).toBe(3)
+    })
+
+    it('treats a rerolled single-turn episode as edited when the turn slot still exists', () => {
+        const chat = views(6)
+        let board = publish(boardWithReaders(), chat, 0, 1)
+        board = publish(board, chat, 2, 3)
+        const rerolled = chat.map((view, i) => i === 3 ? toMessageView({ role: 'char', data: '새 2턴', chatId: 'reroll-3' }, '앨리스') : view)
+        const analysis = analyzeChat(board, CHAT, rerolled)
+        expect(analysis.removed).toHaveLength(0)
+        expect(analysis.edited.map((episode) => episode.no)).toEqual([2])
+        expect(analysis.editDetails[board.episodes[1].id]?.changedTurns).toEqual([2])
+        expect(analysis.nextStart).toBe(4)
+        expect(analysis.pending).toBe(1)
+    })
+
+    it('keeps edited episodes synced and includes turn info and author note in generation', () => {
+        const chat = views(8)
+        const board = publish(boardWithReaders(), chat, 0, 5)
+        const rerolled = chat.map((view, i) => i === 5 ? toMessageView({ role: 'char', data: '고친 결말 대사', chatId: 'reroll-5' }, '앨리스') : view)
+        const plan = prepareGeneration({ board, chatKey: CHAT, views: rerolled, range: { start: 6, end: 7 }, editNote: '결말 대사를 고쳤습니다', random: () => 0 })!
+        const noticePost = plan.board.posts.find((post) => post.no === plan.eventPostNo)!
+        expect(noticePost.body).toContain('1화 (턴 3)')
+        expect(noticePost.body).toContain('결말 대사를 고쳤습니다')
+        const request = buildGenerationRequest(plan, '이상한 나라')
+        expect(request[1].content).toContain('<edited>')
+        expect(request[1].content).toContain('고친 결말 대사')
+        expect(plan.board.episodes[0].messageKeys).toContain('reroll-5')
+        // After syncing during generation, re-analyzing shows no pending edits or removals.
+        const after = analyzeChat(plan.board, CHAT, rerolled)
+        expect(after.edited).toHaveLength(0)
+        expect(after.removed).toHaveLength(0)
+    })
+
+    it('quietly syncs edited episodes without posting an event notice', () => {
+        const chat = views(6)
+        const board = publish(boardWithReaders(), chat, 0, 3)
+        const postCount = board.posts.length
+        const rerolled = chat.map((view, i) => i === 3 ? toMessageView({ role: 'char', data: '오타 수정', chatId: 'reroll-3' }, '앨리스') : view)
+        const synced = syncEditedEpisodes(board, CHAT, rerolled, 5000)
+        expect(synced).toHaveLength(1)
+        expect(board.posts).toHaveLength(postCount)
+        expect(board.episodes[0].messageKeys).toContain('reroll-3')
+        expect(analyzeChat(board, CHAT, rerolled).edited).toHaveLength(0)
+    })
+
+    it('allows manually retracting only the newest published episode for a revised edition', () => {
+        const chat = views(6)
+        let board = publish(boardWithReaders(), chat, 0, 1)
+        board = publish(board, chat, 2, 3)
+        expect(canRetractEpisode(board, board.episodes[0].id)).toBe(false)
+        expect(canRetractEpisode(board, board.episodes[1].id)).toBe(true)
+        const noticePost = retractEpisode(board, board.episodes[1].id, 6000)
+        expect(noticePost?.title).toBe('2화가 내려갔습니다')
+        expect(board.episodes[1].status).toBe('retracted')
+        expect(board.pendingAuthor.some((item) => item.postNo === noticePost!.no)).toBe(true)
+        const analysis = analyzeChat(board, CHAT, chat)
+        expect(analysis.nextStart).toBe(2)
+        const plan = prepareGeneration({ board, chatKey: CHAT, views: chat, range: { start: 2, end: 3 }, random: () => 0 })!
+        expect(plan.episode).toMatchObject({ no: 2, revision: 1 })
+    })
+
+    it('formats changed turn lists concisely', () => {
+        expect(formatTurnList([])).toBe('')
+        expect(formatTurnList([57])).toBe('턴 57')
+        expect(formatTurnList([55, 56, 57])).toBe('턴 55~57')
+        expect(formatTurnList([50, 52, 53, 57])).toBe('턴 50, 52~53, 57')
     })
 
     it('reports an edited message without retracting the episode', () => {

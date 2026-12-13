@@ -1,5 +1,6 @@
 import { writable } from 'svelte/store'
 import { describe, expect, it, vi } from 'vitest'
+import { isStableAlwaysActiveLore } from './lorebookStablePrefix'
 
 const { mockDBState, mockModuleSources, mockDownloadFile, mockSelectSingleFile } = vi.hoisted(() => ({
     mockDBState: { db: {} as any },
@@ -339,6 +340,101 @@ describe('lorebook recursion steps', () => {
         expect(prompts.join('\n')).not.toContain('LEGACY')
     })
 
+    it('skips local and module lorebook entries duplicated by active Grimoire entries while preserving distinct entries', async () => {
+        mockModuleSources.length = 0
+        mockModuleSources.push(
+            {
+                scopeId: 'module:beyond',
+                entry: { ...lore('최우선주의사항', '', 'TOP PRIORITY RULES\r\nLINE 2'), alwaysActive: true },
+            },
+            {
+                scopeId: 'module:beyond',
+                entry: { ...lore('모듈 고유 규칙', '', 'MODULE ONLY RULE'), alwaysActive: true },
+            },
+        )
+        mockDBState.db = {
+            username: 'user',
+            loreBookToken: 2000,
+            loreBookDepth: 3,
+            characters: [{
+                chaId: 'char-grimoire-dedup',
+                name: '비욘드',
+                chatPage: 0,
+                globalLore: [
+                    { ...lore('최우선주의사항', '', 'TOP PRIORITY RULES\nLINE 2'), id: 'top-rule', alwaysActive: true },
+                    { ...lore('New Lore 56', '', 'SYSTEM RULE 56'), id: 'lore-56', alwaysActive: true },
+                ],
+                bardLore: {
+                    mode: 'bard',
+                    schemaVersion: 2,
+                    settings: {
+                        targetTokens: 200,
+                        maximumTokens: 500,
+                        maxEntries: 5,
+                        contextMessages: 4,
+                        maxExpansionHops: 1,
+                        maxExpansionEntries: 1,
+                    },
+                    metadata: [
+                        {
+                            sourceLegacyId: 'top-rule',
+                            sourceHash: 'top-rule',
+                            kind: 'system',
+                            activation: 'required',
+                            aliases: [],
+                            tags: [],
+                            summary: '',
+                            facets: [],
+                            injection: 'full',
+                            links: [],
+                        },
+                        {
+                            sourceLegacyId: 'lore-56',
+                            sourceHash: 'lore-56',
+                            kind: 'system',
+                            activation: 'required',
+                            aliases: [],
+                            tags: [],
+                            summary: '',
+                            facets: [],
+                            injection: 'full',
+                            links: [],
+                        },
+                    ],
+                    derivedEntries: [],
+                },
+                chats: [{
+                    id: 'chat-dedup',
+                    localLore: [
+                        { ...lore('New Lore 56', '', '  SYSTEM RULE 56  '), alwaysActive: true },
+                        { ...lore('채팅 메모', '', 'CHAT ONLY FACT'), alwaysActive: true },
+                    ],
+                    message: [
+                        { role: 'user', data: '안녕' },
+                    ],
+                }],
+                loreSettings: {
+                    tokenBudget: 2000,
+                    scanDepth: 3,
+                    recursiveScanning: true,
+                    maxRecursionSteps: 1,
+                    matchingMode: 'partial',
+                },
+            }],
+        }
+
+        const result = await loadLoreBookV3Prompt()
+
+        const summary = result.actives.map((entry) => [entry.source, entry.requestStatusKind, entry.prompt])
+        expect(summary).toHaveLength(4)
+        expect(summary).toEqual(expect.arrayContaining([
+            ['최우선주의사항', 'grimoireRequired', 'TOP PRIORITY RULES\nLINE 2'],
+            ['New Lore 56', 'grimoireRequired', 'SYSTEM RULE 56'],
+            ['채팅 메모', 'lorebook', 'CHAT ONLY FACT'],
+            ['모듈 고유 규칙', 'lorebook', 'MODULE ONLY RULE'],
+        ]))
+    })
+
     it('gives the latest user input priority when selecting bounded Grimoire entries', async () => {
         mockModuleSources.length = 0
         const sources = [
@@ -399,6 +495,80 @@ describe('lorebook recursion steps', () => {
             source: 'Game Over',
             requestStatusKind: 'grimoire',
         }))
+    })
+
+    it('keeps alwaysActive false on retrieved Grimoire entries and only treats required entries as stable prefix lore', async () => {
+        mockModuleSources.length = 0
+        const sources = [
+            { ...lore('World Rule', '', 'WORLD RULE'), id: 'world-rule', alwaysActive: true },
+            { ...lore('Haania', 'Haania', 'HAANIA FACT'), id: 'haania', alwaysActive: false },
+        ]
+        mockDBState.db = {
+            username: 'user',
+            loreBookDepth: 5,
+            loreBookToken: 8_000,
+            characters: [{
+                chaId: 'bard-character',
+                name: 'storywriter',
+                chatPage: 0,
+                globalLore: sources,
+                bardLore: {
+                    schemaVersion: 2,
+                    mode: 'bard',
+                    settings: { targetTokens: 100, maximumTokens: 200, maxEntries: 5, contextMessages: 3 },
+                    metadata: [
+                        {
+                            sourceLegacyId: 'world-rule',
+                            sourceHash: 'world-rule',
+                            kind: 'rule',
+                            activation: 'required',
+                            aliases: [],
+                            tags: [],
+                            summary: '',
+                            facets: [],
+                            injection: 'full',
+                            links: [],
+                        },
+                        {
+                            sourceLegacyId: 'haania',
+                            sourceHash: 'haania',
+                            kind: 'character',
+                            activation: 'retrieve',
+                            aliases: [],
+                            tags: [],
+                            summary: '',
+                            facets: [],
+                            injection: 'full',
+                            links: [],
+                        },
+                    ],
+                    derivedEntries: [],
+                },
+                chats: [{
+                    localLore: [],
+                    message: [{ role: 'user', data: 'Haania가 나타났다.' }],
+                }],
+                loreSettings: {
+                    tokenBudget: 8_000,
+                    scanDepth: 3,
+                    recursiveScanning: false,
+                    maxRecursionSteps: 1,
+                    matchingMode: 'partial',
+                },
+            }],
+        }
+
+        const result = await loadLoreBookV3Prompt()
+        const requiredActive = result.actives.find((entry) => entry.source === 'World Rule')
+        const retrievedActive = result.actives.find((entry) => entry.source === 'Haania')
+
+        expect(requiredActive).toBeDefined()
+        expect(retrievedActive).toBeDefined()
+        expect(requiredActive?.requestStatusKind).toBe('grimoireRequired')
+        expect(retrievedActive?.requestStatusKind).toBe('grimoire')
+        expect(retrievedActive?.sourceIdentity.entry.alwaysActive).toBe(false)
+        expect(isStableAlwaysActiveLore(requiredActive!)).toBe(true)
+        expect(isStableAlwaysActiveLore(retrievedActive!)).toBe(false)
     })
 
     it('returns BardWiki character hints for model-visible Grimoire lore', async () => {
@@ -889,6 +1059,18 @@ describe('lorebook regex keys and activation flags', () => {
         expect(prompts).not.toContain('NOT REGEX FACT')
         expect(flagged.key).toBe('/dragon\\s+king/i')
         expect(multiKey.key).toBe('/nomatch/,/castle/')
+    })
+
+    it('skips malformed regex keys instead of disabling the entry (legacy bots)', async () => {
+        const mixedPlain = { ...lore('Mixed plain', '/dragon\\s+king/i,용왕', 'MIXED PLAIN FACT'), useRegex: true }
+        const brokenFirst = { ...lore('Broken first', '/[unclosed/i,/castle/', 'BROKEN FIRST FACT'), useRegex: true }
+        const onlyBroken = { ...lore('Only broken', '/[unclosed/i,castle', 'ONLY BROKEN FACT'), useRegex: true }
+        prepare([mixedPlain, brokenFirst, onlyBroken], ['The DRAGON  King rests in the castle.'])
+
+        const prompts = (await loadLoreBookV3Prompt()).actives.map((entry) => entry.prompt)
+
+        expect(prompts).toEqual(expect.arrayContaining(['MIXED PLAIN FACT', 'BROKEN FIRST FACT']))
+        expect(prompts).not.toContain('ONLY BROKEN FACT')
     })
 
     it('records keep-activate flags only for the entry that declared them', async () => {

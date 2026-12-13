@@ -1,22 +1,39 @@
 <script lang="ts">
-    import { ArrowDownIcon, ArrowUpIcon, Clock3Icon, LoaderCircleIcon, PencilIcon, PlusIcon, SaveIcon, Trash2Icon, ZapIcon } from '@lucide/svelte'
+    import { onDestroy } from 'svelte'
+    import { ArrowDownIcon, ArrowUpIcon, Clock3Icon, GitBranchIcon, ListIcon, LoaderCircleIcon, Maximize2Icon, Minimize2Icon, PencilIcon, PlusIcon, SaveIcon, Trash2Icon, XIcon, ZapIcon } from '@lucide/svelte'
     import loadIcon from 'src/assets/solar-bold/undo-left-square-bold.svg'
     import { alertConfirm, alertInput } from 'src/ts/alert'
     import { forageStorage } from 'src/ts/globalApi.svelte'
     import { classifyMemorySaveId, quickSaveId } from 'src/ts/risubard/memorySavePolicy'
     import {
+        deleteMemorySaveNode,
         deleteMemorySaveSlot,
         listMemorySaveSlots,
         previewMemorySaveSlot,
         renameMemorySaveSlot,
         shouldConfirmMemorySaveLoad,
+        updateMemorySaveSlotMeta,
         type MemorySavePreviewMessage,
         type MemorySaveSlotSummary,
+        type StoryNodeRole,
+        type StoryNodeTag,
     } from 'src/ts/risubard/memorySaveSlots'
+    import { STORY_NODE_TAG_LABELS, defaultNodeTitle, explicitNodeName, findNodeDescendants, isTreeNodeSlot, resolveActiveSaveAfterDeletion } from 'src/ts/risubard/storyTreeState'
+    import { STORY_TREE_LIVE_NODE_ID } from 'src/ts/risubard/storyTreeLayout'
     import ShButton from '../UI/GUI/ShButton.svelte'
     import CheckInput from '../UI/GUI/CheckInput.svelte'
     import ShDialog from '../UI/GUI/ShDialog.svelte'
     import SolarAssetIcon from '../UI/Icons/SolarAssetIcon.svelte'
+    import RisuBardStoryTreeCanvas from './RisuBardStoryTreeCanvas.svelte'
+
+    export interface SaveCheckpointOptions {
+        name?: string
+        nodeRole?: StoryNodeRole
+        nodeTag?: StoryNodeTag
+        memo?: string
+        parentSaveId?: string
+        isMainPath?: boolean
+    }
 
     interface Props {
         open: boolean
@@ -26,9 +43,19 @@
         currentChatName?: string
         currentLatestMessageId?: string
         mode?: 'save' | 'load'
+        storyTreeEnabled?: boolean
+        confirmStoryTreeDelete?: boolean
+        onConfirmStoryTreeDeleteChange?: (enabled: boolean) => void
+        activeSaveId?: string
+        hasUnsavedProgress?: boolean
+        showLiveNode?: boolean
+        liveNodeIsEphemeral?: boolean
+        liveTurnCount?: number
+        onToggleStoryTreeForBot?: (enabled: boolean) => void
         onOpenChange(open: boolean): void
         onLoad(saveId: string, asNewChat: boolean): Promise<void>
-        onSave?(saveId?: string, overwrite?: boolean): Promise<MemorySaveSlotSummary>
+        onSave?(saveId?: string, overwrite?: boolean, options?: SaveCheckpointOptions): Promise<MemorySaveSlotSummary>
+        onActiveSaveInvalidated?(nextActiveSaveId?: string): void
     }
 
     let {
@@ -39,12 +66,86 @@
         currentChatName = '',
         currentLatestMessageId,
         mode = $bindable('load'),
+        storyTreeEnabled = false,
+        confirmStoryTreeDelete = true,
+        onConfirmStoryTreeDeleteChange,
+        activeSaveId,
+        hasUnsavedProgress = false,
+        showLiveNode,
+        liveNodeIsEphemeral = false,
+        liveTurnCount = 0,
+        onToggleStoryTreeForBot,
         onOpenChange,
         onLoad,
         onSave,
+        onActiveSaveInvalidated,
     }: Props = $props()
 
+    let activeView = $state<'tree' | 'list'>('tree')
+    let dialogMaximized = $state(false)
+    let customDialogSize = $state<{ width: number; height: number } | null>(null)
+    let pendingDeleteConfirm = $state<{ message: string; resolve: (confirmed: boolean) => void } | null>(null)
+    let dontAskDeleteAgain = $state(false)
+    const showingTree = $derived(activeView === 'tree')
+
+    function confirmStoryTreeDeletion(message: string): Promise<boolean> {
+        if (!confirmStoryTreeDelete) return Promise.resolve(true)
+        dontAskDeleteAgain = false
+        return new Promise<boolean>((resolve) => {
+            pendingDeleteConfirm = { message, resolve }
+        })
+    }
+
+    function finishDeleteConfirm(confirmed: boolean): void {
+        const current = pendingDeleteConfirm
+        pendingDeleteConfirm = null
+        if (confirmed && dontAskDeleteAgain) {
+            onConfirmStoryTreeDeleteChange?.(false)
+        }
+        dontAskDeleteAgain = false
+        current?.resolve(confirmed)
+    }
+
+    function startDialogResize(event: PointerEvent): void {
+        if (event.button !== 0 || dialogMaximized) return
+        const dialogEl = (event.currentTarget as HTMLElement | null)?.closest('.save-slot-dialog') as HTMLElement | null
+        if (!dialogEl) return
+        event.preventDefault()
+        const startX = event.clientX
+        const startY = event.clientY
+        const rect = dialogEl.getBoundingClientRect()
+        const startW = rect.width
+        const startH = rect.height
+        const onMove = (next: PointerEvent) => {
+            const maxW = Math.max(520, window.innerWidth - 16)
+            const maxH = Math.max(420, window.innerHeight - 16)
+            const width = Math.min(maxW, Math.max(520, Math.round(startW + (next.clientX - startX) * 2)))
+            const height = Math.min(maxH, Math.max(420, Math.round(startH + (next.clientY - startY) * 2)))
+            customDialogSize = { width, height }
+            dialogEl.style.width = `${width}px`
+            dialogEl.style.height = `${height}px`
+            dialogEl.style.maxHeight = `${maxH}px`
+        }
+        const onEnd = () => {
+            document.removeEventListener('pointermove', onMove)
+            document.removeEventListener('pointerup', onEnd)
+            document.removeEventListener('pointercancel', onEnd)
+            if (stopActiveDialogDrag === onEnd) stopActiveDialogDrag = null
+        }
+        stopActiveDialogDrag?.()
+        stopActiveDialogDrag = onEnd
+        document.addEventListener('pointermove', onMove)
+        document.addEventListener('pointerup', onEnd)
+        document.addEventListener('pointercancel', onEnd)
+    }
+
+    let stopActiveDialogDrag: (() => void) | null = null
+    onDestroy(() => {
+        stopActiveDialogDrag?.()
+    })
+
     let slots = $state<MemorySaveSlotSummary[]>([])
+    let slotsLoaded = $state(false)
     let selectedId = $state('')
     let sortAscending = $state(false)
     let loading = $state(false)
@@ -65,11 +166,28 @@
         return sortAscending ? comparison : -comparison
     }))
     const autosaveSlots = $derived(sortedSlots.filter((slot) => classifyMemorySaveId(slot.saveId).kind === 'auto'))
+    const treeAutosaveSlots = $derived.by(() => [...slots]
+        .filter((slot) => classifyMemorySaveId(slot.saveId).kind === 'auto')
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || right.saveId.localeCompare(left.saveId)))
     const quickSlot = $derived(slots.find((slot) => slot.saveId === reservedQuickId))
     const manualSlots = $derived(sortedSlots.filter((slot) => classifyMemorySaveId(slot.saveId).kind === 'manual'))
     const selectedSlot = $derived(slots.find((slot) => slot.saveId === selectedId))
+    const selectedAutosaveSlot = $derived(
+        showingTree && selectedSlot && classifyMemorySaveId(selectedSlot.saveId).kind === 'auto'
+            ? selectedSlot
+            : undefined
+    )
     const selectedPreview = $derived(previewCache[selectedId] ?? [])
     const selectedIsManual = $derived(selectedSlot && classifyMemorySaveId(selectedSlot.saveId).kind === 'manual')
+    const activeIsDangling = $derived(Boolean(
+        storyTreeEnabled
+        && slotsLoaded
+        && activeSaveId
+        && !slots.some((slot) => slot.saveId === activeSaveId && isTreeNodeSlot(slot))
+    ))
+    const effectiveActiveSaveId = $derived(activeIsDangling ? undefined : activeSaveId)
+    const effectiveHasUnsavedProgress = $derived(activeIsDangling ? liveTurnCount > 0 : hasUnsavedProgress)
+    const effectiveShowLiveNode = $derived(activeIsDangling ? liveTurnCount > 0 : (showLiveNode ?? hasUnsavedProgress))
     let checkedIds = $state<string[]>([])
     let browserElement = $state<HTMLElement | null>(null)
     let marquee = $state<{ left: number, top: number, width: number, height: number } | null>(null)
@@ -81,7 +199,8 @@
         const classification = classifyMemorySaveId(slot.saveId)
         if (classification.kind === 'quick') return 'QUICKSAVE'
         if (classification.kind === 'auto') return `AUTO ${classification.index + 1}`
-        if (slot.sourceChatName && slot.sourceChatName !== currentChatName) return slot.sourceChatName
+        const explicit = explicitNodeName(slot, currentChatName)
+        if (explicit) return explicit
         const index = manualSlots.findIndex((candidate) => candidate.saveId === slot.saveId)
         return `SAVE ${String(Math.max(0, index) + 1).padStart(2, '0')}`
     }
@@ -162,11 +281,15 @@
             else if (next.clientY < bounds.top + 24) browser.scrollTop -= 16
             update()
         }
-        const end = () => {
+        const detach = () => {
             document.removeEventListener('pointermove', move)
             document.removeEventListener('pointerup', end)
             document.removeEventListener('pointercancel', end)
             browser.removeEventListener('scroll', onScroll)
+            if (stopActiveDialogDrag === detach) stopActiveDialogDrag = null
+        }
+        const end = () => {
+            detach()
             marquee = null
             if (dragging) {
                 suppressNextClick = true
@@ -177,6 +300,8 @@
             }
         }
         const onScroll = () => { if (dragging) update() }
+        stopActiveDialogDrag?.()
+        stopActiveDialogDrag = detach
         document.addEventListener('pointermove', move)
         document.addEventListener('pointerup', end)
         document.addEventListener('pointercancel', end)
@@ -198,15 +323,219 @@
     }
 
     function firstSelectedId(next: MemorySaveSlotSummary[]): string {
+        if (storyTreeEnabled && activeSaveId && next.some((slot) => slot.saveId === activeSaveId)) {
+            return activeSaveId
+        }
         const quick = next.find((slot) => slot.saveId === reservedQuickId)
-        if (quick) return quick.saveId
+        if (!storyTreeEnabled && quick) return quick.saveId
+        const treeSlots = next.filter(isTreeNodeSlot)
+        if (storyTreeEnabled && treeSlots.length > 0) {
+            return [...treeSlots].sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0].saveId
+        }
         return [...next].sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0]?.saveId ?? ''
+    }
+
+    async function switchTreeNode(saveId: string, asNewChat = false): Promise<void> {
+        if (loadingId) return
+        const sequence = requestSequence
+        error = ''
+        try {
+            if (sequence !== requestSequence || !open) return
+            loadingId = saveId
+            await onLoad(saveId, asNewChat)
+        } catch (cause) {
+            error = cause instanceof Error ? cause.message : String(cause)
+        } finally {
+            loadingId = ''
+        }
+    }
+
+    async function updateTreeNodeMeta(
+        saveId: string,
+        patch: {
+            name?: string | null
+            nodeTag?: StoryNodeTag | null
+            memo?: string | null
+            nodeRole?: StoryNodeRole | null
+            parentSaveId?: string | null
+            isMainPath?: boolean
+        },
+    ): Promise<void> {
+        if (loadingId) return
+        const sequence = requestSequence
+        loadingId = saveId
+        error = ''
+        try {
+            const updated = await updateMemorySaveSlotMeta({
+                characterId,
+                saveId,
+                ...patch,
+                fetchImpl: fetch,
+                createAuth: () => forageStorage.createAuth(),
+            })
+            if (sequence !== requestSequence) return
+            slots = slots.map((slot) => {
+                if (slot.saveId === updated.saveId) return updated
+                if (patch.isMainPath === true && slot.isMainPath) {
+                    const { isMainPath: _removed, ...rest } = slot
+                    return rest
+                }
+                return slot
+            })
+        } catch (cause) {
+            if (sequence === requestSequence) error = cause instanceof Error ? cause.message : String(cause)
+        } finally {
+            if (sequence === requestSequence) loadingId = ''
+        }
+    }
+
+    async function deleteTreeNode(saveId: string, deleteMode: 'single' | 'subtree'): Promise<void> {
+        if (loadingId) return
+        const target = slots.find((slot) => slot.saveId === saveId)
+        if (!target) return
+        const descendants = findNodeDescendants(slots.filter(isTreeNodeSlot), saveId)
+        const label = defaultNodeTitle(target, currentChatName, slots)
+        const confirmMessage = deleteMode === 'subtree'
+            ? `'${label}' 노드와 하위 분기 ${descendants.size}개(총 ${descendants.size + 1}개)를 모두 삭제할까요?`
+            : descendants.size > 0
+                ? `'${label}' 노드만 삭제할까요? 연결된 자식 분기는 상위 노드에 자동으로 이어집니다.`
+                : `'${label}' 노드를 삭제할까요?`
+        if (!await confirmStoryTreeDeletion(confirmMessage)) return
+        const sequence = requestSequence
+        loadingId = saveId
+        error = ''
+        try {
+            const result = await deleteMemorySaveNode({
+                characterId,
+                saveId,
+                mode: deleteMode,
+                fetchImpl: fetch,
+                createAuth: () => forageStorage.createAuth(),
+            })
+            if (sequence !== requestSequence) return
+            const slotsBeforeDelete = slots
+            const deletedSet = new Set(result.deletedIds)
+            const reparentMap = new Map(result.reparented.map((item) => [item.saveId, item.parentSaveId]))
+            slots = slots
+                .filter((slot) => !deletedSet.has(slot.saveId))
+                .map((slot) => {
+                    if (!reparentMap.has(slot.saveId)) return slot
+                    const nextParent = reparentMap.get(slot.saveId)
+                    if (nextParent) return { ...slot, parentSaveId: nextParent }
+                    const { parentSaveId: _removed, ...rest } = slot
+                    return rest
+                })
+            for (const removedId of deletedSet) delete previewCache[removedId]
+            previewCache = { ...previewCache }
+            const activeUpdate = resolveActiveSaveAfterDeletion({
+                activeSaveId,
+                deletedIds: deletedSet,
+                slotsBeforeDelete,
+            })
+            if (activeUpdate.changed) {
+                onActiveSaveInvalidated?.(activeUpdate.nextActiveSaveId)
+            }
+            if (deletedSet.has(selectedId)) {
+                selectedId = firstSelectedId(slots)
+                if (selectedId) void ensurePreview(selectedId)
+            }
+        } catch (cause) {
+            if (sequence === requestSequence) error = cause instanceof Error ? cause.message : String(cause)
+        } finally {
+            if (sequence === requestSequence) loadingId = ''
+        }
+    }
+
+    async function deleteManyTreeNodes(saveIds: string[]): Promise<boolean> {
+        if (loadingId || saveIds.length === 0) return false
+        const targets = saveIds
+            .map((id) => slots.find((slot) => slot.saveId === id && isTreeNodeSlot(slot)))
+            .filter((slot): slot is MemorySaveSlotSummary => Boolean(slot))
+        if (targets.length === 0) return false
+        const previewNames = targets.slice(0, 6).map((slot) => `T${slot.turnCount} ${defaultNodeTitle(slot, currentChatName, slots)}`).join('\n')
+            + (targets.length > 6 ? `\n외 ${targets.length - 6}개` : '')
+        const confirmMessage = `선택한 노드 ${targets.length}개를 삭제할까요? 연결된 하위 분기는 상위 노드에 자동으로 이어집니다.\n${previewNames}`
+        if (!await confirmStoryTreeDeletion(confirmMessage)) return false
+        const sequence = requestSequence
+        loadingId = '#delete-many'
+        error = ''
+        const slotsBeforeDelete = slots
+        let currentSlots = [...slots]
+        const allDeletedIds = new Set<string>()
+        try {
+            for (const target of targets) {
+                if (!currentSlots.some((slot) => slot.saveId === target.saveId)) continue
+                const result = await deleteMemorySaveNode({
+                    characterId,
+                    saveId: target.saveId,
+                    mode: 'single',
+                    fetchImpl: fetch,
+                    createAuth: () => forageStorage.createAuth(),
+                })
+                if (sequence !== requestSequence) return false
+                const deletedSet = new Set(result.deletedIds)
+                for (const id of deletedSet) allDeletedIds.add(id)
+                const reparentMap = new Map(result.reparented.map((item) => [item.saveId, item.parentSaveId]))
+                currentSlots = currentSlots
+                    .filter((slot) => !deletedSet.has(slot.saveId))
+                    .map((slot) => {
+                        if (!reparentMap.has(slot.saveId)) return slot
+                        const nextParent = reparentMap.get(slot.saveId)
+                        if (nextParent) return { ...slot, parentSaveId: nextParent }
+                        const { parentSaveId: _removed, ...rest } = slot
+                        return rest
+                    })
+                for (const removedId of deletedSet) delete previewCache[removedId]
+            }
+            slots = currentSlots
+            previewCache = { ...previewCache }
+            const activeUpdate = resolveActiveSaveAfterDeletion({
+                activeSaveId,
+                deletedIds: allDeletedIds,
+                slotsBeforeDelete,
+            })
+            if (activeUpdate.changed) {
+                onActiveSaveInvalidated?.(activeUpdate.nextActiveSaveId)
+            }
+            if (selectedId && !currentSlots.some((slot) => slot.saveId === selectedId)) {
+                selectedId = ''
+            }
+            return true
+        } catch (cause) {
+            if (sequence === requestSequence) {
+                slots = currentSlots
+                previewCache = { ...previewCache }
+                const activeUpdate = resolveActiveSaveAfterDeletion({
+                    activeSaveId,
+                    deletedIds: allDeletedIds,
+                    slotsBeforeDelete,
+                })
+                if (activeUpdate.changed) {
+                    onActiveSaveInvalidated?.(activeUpdate.nextActiveSaveId)
+                }
+                error = cause instanceof Error ? cause.message : String(cause)
+            }
+            return false
+        } finally {
+            if (sequence === requestSequence) loadingId = ''
+        }
+    }
+
+    async function saveNewTreeCheckpoint(): Promise<void> {
+        if (loading || loadingId || !onSave) return
+        await save(undefined, false)
+    }
+
+    async function saveTreeCheckpointUnderParent(parentSaveId: string): Promise<void> {
+        if (loading || loadingId || !onSave) return
+        await save(undefined, false, { parentSaveId, nodeRole: 'checkpoint' })
     }
 
     async function refresh(): Promise<void> {
         const sequence = ++requestSequence
         ++previewSequence
         slots = []
+        slotsLoaded = false
         selectedId = ''
         previewCache = {}
         previewLoadingId = ''
@@ -216,6 +545,10 @@
             const next = await listMemorySaveSlots({ characterId, sourceChatId: currentChatId, fetchImpl: fetch, createAuth: () => forageStorage.createAuth() })
             if (sequence !== requestSequence) return
             slots = next
+            slotsLoaded = true
+            if (storyTreeEnabled && activeSaveId && !next.some((slot) => slot.saveId === activeSaveId && isTreeNodeSlot(slot))) {
+                onActiveSaveInvalidated?.(undefined)
+            }
             selectedId = firstSelectedId(next)
             if (selectedId) void ensurePreview(selectedId)
         } catch (cause) {
@@ -244,7 +577,7 @@
         }
     }
 
-    async function save(saveId?: string, overwrite = saveId !== undefined): Promise<void> {
+    async function save(saveId?: string, overwrite = saveId !== undefined, options?: SaveCheckpointOptions): Promise<void> {
         if (loading || loadingId || !onSave) return
         const target = slots.find((slot) => slot.saveId === saveId)
         const createsReservedQuickSlot = saveId === reservedQuickId && !target
@@ -255,7 +588,9 @@
         try {
             if (target && !await alertConfirm(`이 슬롯에 현재 채팅을 덮어쓸까요? 기존 저장 내용은 교체됩니다.\n${slotLabel(target)}`)) return
             if (sequence !== requestSequence || !open) return
-            const saved = await onSave(saveId, target ? overwrite : false)
+            const saved = options !== undefined
+                ? await onSave(saveId, target ? overwrite : false, options)
+                : await onSave(saveId, target ? overwrite : false)
             if (sequence !== requestSequence) return
             slots = [...slots.filter((slot) => slot.saveId !== saved.saveId), saved]
             selectedId = saved.saveId
@@ -276,7 +611,7 @@
         const sequence = requestSequence
         loadingId = target.saveId
         try {
-            const name = await alertInput('저장된 파일 이름 변경', [], target.sourceChatName)
+            const name = await alertInput('저장된 파일 이름 변경', [], explicitNodeName(target, currentChatName) || target.sourceChatName)
             if (!name?.trim() || sequence !== requestSequence || !open) return
             const renamed = await renameMemorySaveSlot({ characterId, saveId: target.saveId, name, fetchImpl: fetch, createAuth: () => forageStorage.createAuth() })
             if (sequence !== requestSequence) return
@@ -298,6 +633,7 @@
         loadingId = '#delete'
         error = ''
         const deleted = new Set<string>()
+        const slotsBeforeDelete = slots
         try {
             const names = targets.slice(0, 8).map(slotLabel).join('\n') + (targets.length > 8 ? `\n외 ${targets.length - 8}개` : '')
             const question = targets.length > 1 ? `저장된 파일 ${targets.length}개를 삭제할까요?` : '저장된 파일을 삭제할까요?'
@@ -315,6 +651,14 @@
                 slots = slots.filter((slot) => !deleted.has(slot.saveId))
                 for (const saveId of deleted) delete previewCache[saveId]
                 previewCache = { ...previewCache }
+                const activeUpdate = resolveActiveSaveAfterDeletion({
+                    activeSaveId,
+                    deletedIds: deleted,
+                    slotsBeforeDelete,
+                })
+                if (activeUpdate.changed) {
+                    onActiveSaveInvalidated?.(activeUpdate.nextActiveSaveId)
+                }
                 checkedIds = checkedIds.filter((saveId) => !deleted.has(saveId))
                 if (deleted.has(selectedId)) {
                     selectedId = checkedIds[0] ?? firstSelectedId(slots)
@@ -325,7 +669,36 @@
         }
     }
 
+    async function loadAutosaveFromTree(saveId: string): Promise<void> {
+        if (loadingId) return
+        const sequence = requestSequence
+        error = ''
+        try {
+            if (shouldConfirmMemorySaveLoad(currentLatestMessageId, slots) && !await alertConfirm(
+                '저장하지 않은 채팅은 사라집니다. 불러올까요?',
+                { tier: 'top' },
+            )) return
+            if (sequence !== requestSequence || !open) return
+            loadingId = saveId
+            await onLoad(saveId, false)
+        } catch (cause) {
+            error = cause instanceof Error ? cause.message : String(cause)
+        } finally {
+            loadingId = ''
+        }
+    }
+
     function savedAt(value: string): string { return new Date(value).toLocaleString() }
+    function shortSavedAt(value: string): string {
+        const date = new Date(value)
+        if (Number.isNaN(date.getTime())) return ''
+        const now = new Date()
+        const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+        const sameDay = date.getFullYear() === now.getFullYear()
+            && date.getMonth() === now.getMonth()
+            && date.getDate() === now.getDate()
+        return sameDay ? time : `${date.getMonth() + 1}/${date.getDate()} ${time}`
+    }
     function setPreviewShare(value: number): void { previewShare = Math.min(60, Math.max(25, Math.round(value))) }
     function startPreviewResize(event: PointerEvent): void {
         if (!workspaceElement || event.button !== 0) return
@@ -337,8 +710,11 @@
             document.removeEventListener('pointermove', move)
             document.removeEventListener('pointerup', end)
             document.removeEventListener('pointercancel', end)
+            if (stopActiveDialogDrag === end) stopActiveDialogDrag = null
         }
         update(event.clientY)
+        stopActiveDialogDrag?.()
+        stopActiveDialogDrag = end
         document.addEventListener('pointermove', move)
         document.addEventListener('pointerup', end)
         document.addEventListener('pointercancel', end)
@@ -350,6 +726,12 @@
     }
 
     $effect(() => {
+        if (open) {
+            activeView = storyTreeEnabled ? 'tree' : 'list'
+        }
+    })
+
+    $effect(() => {
         if (open && characterId && currentChatId) void refresh()
         return () => { ++requestSequence; ++previewSequence }
     })
@@ -359,7 +741,15 @@
     <li data-save-slot-kind={kind} data-save-id={slot.saveId} class:save-slot--selected={isMarked(slot.saveId)} class="save-slot">
         <button type="button" class="save-slot__select risu-button-lift" aria-pressed={isMarked(slot.saveId)} onclick={(event) => selectSlot(slot.saveId, event)}>
             <strong>{slotLabel(slot)}</strong>
-            <span class="save-slot__turn">TURN {slot.turnCount}</span>
+            <span class="save-slot__turn">
+                TURN {slot.turnCount}
+                {#if storyTreeEnabled && slot.nodeTag}
+                    <em class="save-slot__tag">{STORY_NODE_TAG_LABELS[slot.nodeTag]}</em>
+                {/if}
+                {#if storyTreeEnabled && activeSaveId === slot.saveId}
+                    <em class="save-slot__tag save-slot__tag--head">HEAD</em>
+                {/if}
+            </span>
             <span class="save-slot__time"><Clock3Icon size={12} />{savedAt(slot.createdAt)}</span>
         </button>
         {#if kind === 'manual'}
@@ -371,14 +761,37 @@
     </li>
 {/snippet}
 
-<ShDialog {open} onOpenChange={onOpenChange} size="xl" tier="base" contentClass="save-slot-dialog" bodyClass="save-slot-dialog__body" ariaLabel="채팅 저장 및 불러오기">
+<ShDialog {open} onOpenChange={onOpenChange} size="xl" tier="base" contentClass={`save-slot-dialog${showingTree ? ' save-slot-dialog--story-tree' : ''}${dialogMaximized ? ' save-slot-dialog--maximized' : ''}`} bodyClass="save-slot-dialog__body" ariaLabel={storyTreeEnabled ? '스토리 트리 및 채팅 저장' : '채팅 저장 및 불러오기'}>
     {#snippet headerActions()}
         <div class="save-dialog-header">
-            <div data-save-mode-switcher role="group" aria-label="저장 및 불러오기 전환" class="save-dialog-header__modes">
-                <ShButton data-save-mode="save" size="sm" variant={mode === 'save' ? 'primary' : 'outline'} aria-pressed={mode === 'save'} disabled={Boolean(loadingId) || !onSave} onclick={() => { mode = 'save' }}>저장하기</ShButton>
-                <ShButton data-save-mode="load" size="sm" variant={mode === 'load' ? 'primary' : 'outline'} aria-pressed={mode === 'load'} disabled={Boolean(loadingId)} onclick={() => { mode = 'load' }}>불러오기</ShButton>
+            <div class="save-dialog-header__left">
+                <div data-story-tree-view-switcher role="group" aria-label="목록 및 트리 전환" class="save-dialog-header__modes">
+                    <ShButton data-story-view="list" size="sm" variant={activeView === 'list' ? 'primary' : 'outline'} aria-pressed={activeView === 'list'} disabled={Boolean(loadingId)} onclick={() => { activeView = 'list' }}><ListIcon size={14} />목록</ShButton>
+                    <ShButton data-story-view="tree" size="sm" variant={activeView === 'tree' ? 'primary' : 'outline'} aria-pressed={activeView === 'tree'} disabled={Boolean(loadingId)} onclick={() => { activeView = 'tree' }}><GitBranchIcon size={14} />트리</ShButton>
+                </div>
+                {#if activeView === 'list'}
+                    <div data-save-mode-switcher role="group" aria-label="저장 및 불러오기 전환" class="save-dialog-header__modes">
+                        <ShButton data-save-mode="save" size="sm" variant={mode === 'save' ? 'primary' : 'outline'} aria-pressed={mode === 'save'} disabled={Boolean(loadingId) || !onSave} onclick={() => { mode = 'save' }}>저장하기</ShButton>
+                        <ShButton data-save-mode="load" size="sm" variant={mode === 'load' ? 'primary' : 'outline'} aria-pressed={mode === 'load'} disabled={Boolean(loadingId)} onclick={() => { mode = 'load' }}>불러오기</ShButton>
+                    </div>
+                {/if}
             </div>
-            <strong data-save-dialog-context>{characterName || characterId}<span>/</span>{currentChatName || currentChatId}</strong>
+            <div class="save-dialog-header__right">
+                <button
+                    type="button"
+                    data-save-dialog-maximize
+                    class="dialog-size-btn"
+                    aria-label={dialogMaximized ? '창 크기 복원' : '창 최대화'}
+                    title={dialogMaximized ? '창 크기 복원' : '창 최대화'}
+                    onclick={() => {
+                        dialogMaximized = !dialogMaximized
+                        if (dialogMaximized) customDialogSize = null
+                    }}
+                >
+                    {#if dialogMaximized}<Minimize2Icon size={14} />{:else}<Maximize2Icon size={14} />{/if}
+                </button>
+                <strong data-save-dialog-context>{characterName || characterId}<span>/</span>{currentChatName || currentChatId}</strong>
+            </div>
         </div>
     {/snippet}
 
@@ -386,6 +799,134 @@
         {#if error}<p class="save-ledger__error">{error}</p>{/if}
         {#if loading && slots.length === 0}
             <div class="save-ledger__empty"><LoaderCircleIcon size={20} class="animate-spin" />저장된 파일을 읽는 중…</div>
+        {:else if showingTree}
+            <div class="story-tree-workspace" data-story-tree-workspace>
+                <section class="tree-autosave-bar" data-story-tree-autosave-bar aria-label="자동저장">
+                    <div class="tree-autosave-bar__head">
+                        <div class="tree-autosave-bar__label">
+                            <Clock3Icon size={12} />
+                            <span>AUTOSAVE</span>
+                        </div>
+                        <span class="tree-autosave-bar__count">{treeAutosaveSlots.length}</span>
+                    </div>
+                    {#if treeAutosaveSlots.length === 0}
+                        <div class="tree-autosave-bar__empty">자동저장 대기 중</div>
+                    {:else}
+                        <ol class="tree-autosave-bar__list" data-story-tree-autosave-list>
+                            {#each treeAutosaveSlots as slot (slot.saveId)}
+                                {@const isSelected = selectedId === slot.saveId}
+                                <li
+                                    class="tree-autosave-chip"
+                                    class:tree-autosave-chip--selected={isSelected}
+                                    data-story-tree-autosave-slot={slot.saveId}
+                                >
+                                    <button
+                                        type="button"
+                                        class="tree-autosave-chip__select"
+                                        aria-pressed={isSelected}
+                                        title={`${slotLabel(slot)} (${slot.turnCount}턴, ${savedAt(slot.createdAt)}) — 클릭: 미리보기 / 더블클릭: 불러오기`}
+                                        disabled={Boolean(loadingId)}
+                                        onclick={() => {
+                                            if (isSelected) selectedId = ''
+                                            else selectSlot(slot.saveId)
+                                        }}
+                                        ondblclick={() => void loadAutosaveFromTree(slot.saveId)}
+                                    >
+                                        <strong>{slotLabel(slot)}</strong>
+                                        <span class="tree-autosave-chip__turn">T{slot.turnCount}</span>
+                                        <span class="tree-autosave-chip__time">{shortSavedAt(slot.createdAt)}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="tree-autosave-chip__load"
+                                        data-story-tree-autosave-load={slot.saveId}
+                                        aria-label={`${slotLabel(slot)} 불러오기`}
+                                        title={`${slotLabel(slot)} 불러오기`}
+                                        disabled={Boolean(loadingId)}
+                                        onclick={() => void loadAutosaveFromTree(slot.saveId)}
+                                    >
+                                        {#if loadingId === slot.saveId}
+                                            <LoaderCircleIcon size={13} class="animate-spin" />
+                                        {:else}
+                                            <SolarAssetIcon src={loadIcon} name="undo-left-square-bold" size={14} />
+                                        {/if}
+                                    </button>
+                                </li>
+                            {/each}
+                        </ol>
+                    {/if}
+                </section>
+                {#if selectedAutosaveSlot}
+                    <div class="tree-autosave-preview" data-story-tree-autosave-preview>
+                        <div class="tree-autosave-preview__meta">
+                            <strong>{slotLabel(selectedAutosaveSlot)}</strong>
+                            <span>{selectedAutosaveSlot.turnCount}턴</span>
+                            <span class="tree-autosave-preview__time">{savedAt(selectedAutosaveSlot.createdAt)}</span>
+                        </div>
+                        <div class="tree-autosave-preview__body">
+                            {#if previewLoadingId === selectedAutosaveSlot.saveId}
+                                <span class="tree-autosave-preview__empty"><LoaderCircleIcon size={12} class="animate-spin" />미리보기 읽는 중…</span>
+                            {:else if selectedPreview.length === 0}
+                                <span class="tree-autosave-preview__empty">표시할 최근 대화가 없습니다.</span>
+                            {:else}
+                                {@const lastMessage = selectedPreview[selectedPreview.length - 1]}
+                                <span class="tree-autosave-preview__role">{lastMessage.role === 'user' ? 'USER' : 'CHAR'}</span>
+                                <p class="tree-autosave-preview__text">{lastMessage.data}</p>
+                            {/if}
+                        </div>
+                        <div class="tree-autosave-preview__actions">
+                            <ShButton
+                                data-story-tree-autosave-preview-load
+                                size="xs"
+                                variant="primary"
+                                disabled={Boolean(loadingId)}
+                                onclick={() => void loadAutosaveFromTree(selectedAutosaveSlot.saveId)}
+                            >
+                                {#if loadingId === selectedAutosaveSlot.saveId}<LoaderCircleIcon size={12} class="animate-spin" />{/if}불러오기
+                            </ShButton>
+                            <button
+                                type="button"
+                                class="tree-autosave-preview__close"
+                                aria-label="자동저장 미리보기 닫기"
+                                onclick={() => { selectedId = '' }}
+                            >
+                                <XIcon size={13} />
+                            </button>
+                        </div>
+                    </div>
+                {/if}
+                <div class="story-tree-workspace__canvas">
+                    <RisuBardStoryTreeCanvas
+                    {slots}
+                    {selectedId}
+                    activeSaveId={effectiveActiveSaveId}
+                    hasUnsavedProgress={effectiveHasUnsavedProgress}
+                    showLiveNode={effectiveShowLiveNode}
+                    {liveNodeIsEphemeral}
+                    {liveTurnCount}
+                    {currentChatName}
+                    previewMessages={selectedPreview}
+                    previewLoading={previewLoadingId === selectedId}
+                    busy={Boolean(loadingId)}
+                    onSelect={(saveId) => {
+                        if (saveId === STORY_TREE_LIVE_NODE_ID) {
+                            selectedId = STORY_TREE_LIVE_NODE_ID
+                        } else {
+                            selectSlot(saveId)
+                        }
+                    }}
+                    onClearSelection={() => { selectedId = '' }}
+                    onSaveLive={onSave ? () => void saveNewTreeCheckpoint() : undefined}
+                    onSaveUnderNode={onSave ? (parentSaveId) => void saveTreeCheckpointUnderParent(parentSaveId) : undefined}
+                    onSwitch={(saveId) => void switchTreeNode(saveId, false)}
+                    onDetach={(saveId) => void switchTreeNode(saveId, true)}
+                    onOverwrite={(saveId) => void save(saveId, true)}
+                    onUpdateMeta={updateTreeNodeMeta}
+                    onDeleteNode={(saveId, deleteMode) => void deleteTreeNode(saveId, deleteMode)}
+                    onDeleteManyNodes={deleteManyTreeNodes}
+                />
+                </div>
+            </div>
         {:else}
             <div data-save-file-workspace class="save-workspace" style={workspaceStyle} bind:this={workspaceElement}>
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -457,15 +998,99 @@
             </div>
         {/if}
     </div>
+    {#if !dialogMaximized}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+            data-save-dialog-resize-handle
+            class="dialog-resize-grip"
+            title="드래그하여 창 크기 조절"
+            onpointerdown={startDialogResize}
+        ></div>
+    {/if}
+</ShDialog>
+
+<ShDialog
+    open={Boolean(pendingDeleteConfirm)}
+    onOpenChange={(nextOpen) => { if (!nextOpen) finishDeleteConfirm(false) }}
+    size="sm"
+    tier="top"
+    contentClass="story-delete-confirm-dialog"
+    ariaLabel="노드 삭제 확인"
+>
+    {#if pendingDeleteConfirm}
+        <div class="delete-confirm" data-story-delete-confirm-dialog>
+            <strong class="delete-confirm__title">노드 삭제 확인</strong>
+            <p class="delete-confirm__message">{pendingDeleteConfirm.message}</p>
+            <label class="delete-confirm__checkbox">
+                <input
+                    type="checkbox"
+                    data-story-delete-dont-ask
+                    bind:checked={dontAskDeleteAgain}
+                />
+                <span>앞으로 묻지 않기 <em>(RisuBard 공통 설정에서 다시 켤 수 있습니다)</em></span>
+            </label>
+            <div class="delete-confirm__actions">
+                <ShButton variant="outline" size="sm" onclick={() => finishDeleteConfirm(false)}>취소</ShButton>
+                <ShButton data-story-delete-confirm-submit variant="destructive" size="sm" onclick={() => finishDeleteConfirm(true)}>삭제</ShButton>
+            </div>
+        </div>
+    {/if}
 </ShDialog>
 
 <style>
-    :global(.save-slot-dialog) { width: min(70.4rem, calc(100vw - 2rem)); max-width: none; min-width: min(44rem, calc(100vw - 2rem)); height: 91vh; max-height: 91vh; overflow: hidden; background: var(--color-darkbg); }
-    :global(.save-slot-dialog__body) { flex: 1; min-height: 0; }
-    .save-dialog-header { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 1rem; }
-    .save-dialog-header__modes { display: flex; gap: .5rem; }
-    .save-dialog-header > strong { display: flex; min-width: 0; align-items: center; gap: .5rem; overflow: hidden; color: var(--color-textcolor); font-size: 1.125rem; line-height: 1.25; white-space: nowrap; text-overflow: ellipsis; }
-    .save-dialog-header > strong span { color: var(--color-textcolor2); font-weight: 400; }
+    :global(.save-slot-dialog) { position: fixed; width: min(70.4rem, calc(100vw - 2rem)); max-width: calc(100vw - 1rem); min-width: min(36rem, calc(100vw - 2rem)); height: 91vh; max-height: calc(100vh - 1rem); overflow: hidden; background: var(--color-darkbg); }
+    :global(.save-slot-dialog--story-tree) { width: min(86rem, calc(100vw - 2rem)); height: 92vh; }
+    :global(.save-slot-dialog--maximized) { width: calc(100vw - 1rem) !important; height: calc(100vh - 1rem) !important; max-height: calc(100vh - 1rem) !important; }
+    :global(.story-delete-confirm-dialog) { background: var(--color-darkbg); }
+    .delete-confirm { display: flex; flex-direction: column; gap: .75rem; }
+    .delete-confirm__title { color: var(--color-textcolor); font-size: .95rem; font-weight: 700; }
+    .delete-confirm__message { margin: 0; color: var(--color-textcolor); font-size: .78rem; line-height: 1.5; white-space: pre-wrap; }
+    .delete-confirm__checkbox { display: flex; align-items: flex-start; gap: .45rem; color: var(--color-textcolor); font-size: .74rem; cursor: pointer; }
+    .delete-confirm__checkbox input { margin-top: .16rem; accent-color: var(--color-primary); }
+    .delete-confirm__checkbox em { display: block; font-style: normal; color: var(--color-textcolor2); font-size: .66rem; margin-top: .1rem; }
+    .delete-confirm__actions { display: flex; justify-content: flex-end; gap: .45rem; margin-top: .25rem; }
+    :global(.save-slot-dialog__body) { position: relative; flex: 1; min-height: 0; }
+    .dialog-size-btn { display: grid; width: 1.75rem; height: 1.75rem; place-items: center; border: 1px solid var(--color-darkborderc); border-radius: 999px; background: var(--color-bgcolor); color: var(--color-textcolor2); }
+    .dialog-size-btn:hover { border-color: var(--color-borderc); color: var(--color-textcolor); }
+    .dialog-resize-grip { position: absolute; right: 0; bottom: 0; z-index: 30; width: 1.1rem; height: 1.1rem; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, transparent 50%, var(--color-borderc) 50%, var(--color-borderc) 62%, transparent 62%, transparent 74%, var(--color-borderc) 74%, var(--color-borderc) 86%, transparent 86%); opacity: .65; }
+    .dialog-resize-grip:hover { opacity: 1; }
+    .save-dialog-header { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+    .save-dialog-header__left, .save-dialog-header__right { display: flex; min-width: 0; align-items: center; gap: .5rem; flex-wrap: wrap; }
+    .save-dialog-header__modes { display: flex; gap: .4rem; }
+    .save-dialog-header__right > strong { display: flex; min-width: 0; align-items: center; gap: .4rem; overflow: hidden; color: var(--color-textcolor); font-size: 1rem; line-height: 1.25; white-space: nowrap; text-overflow: ellipsis; }
+    .save-dialog-header__right > strong span { color: var(--color-textcolor2); font-weight: 400; }
+    .story-tree-workspace { position: relative; display: flex; flex: 1; flex-direction: column; gap: .45rem; min-height: 0; min-width: 0; }
+    .story-tree-workspace__canvas { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; }
+    .tree-autosave-bar { display: flex; flex-direction: column; gap: .38rem; padding: .45rem .6rem; border: 1px solid var(--color-darkborderc); border-radius: var(--risu-radius-lg); background: color-mix(in srgb, var(--color-darkbg) 88%, var(--color-selected) 12%); }
+    .tree-autosave-bar__head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 1rem; }
+    .tree-autosave-bar__label { display: inline-flex; align-items: center; gap: .32rem; flex-shrink: 0; color: var(--color-textcolor2); font: 700 .66rem ui-monospace, monospace; letter-spacing: .11em; }
+    .tree-autosave-bar__count { color: var(--color-textcolor2); font: 600 .64rem ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+    .tree-autosave-bar__empty { display: flex; align-items: center; justify-content: center; min-height: 4.35rem; border: 1px dashed var(--color-darkborderc); border-radius: calc(var(--risu-radius-lg) * .85); color: var(--color-textcolor2); font-size: .72rem; }
+    .tree-autosave-bar__list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 12.25rem), 1fr)); align-content: start; gap: .38rem; min-height: 4.35rem; max-height: 6.75rem; margin: 0; padding: 0 .15rem 0 0; list-style: none; overflow-y: auto; overflow-x: hidden; scrollbar-color: var(--color-borderc) transparent; scrollbar-width: thin; }
+    .tree-autosave-chip { display: flex; min-width: 0; min-height: 1.95rem; align-items: stretch; overflow: hidden; border: 1px solid var(--color-darkborderc); border-radius: calc(var(--risu-radius-lg) * .85); background: var(--color-darkbg); transition: border-color 140ms ease, background 140ms ease; }
+    .tree-autosave-chip:hover, .tree-autosave-chip:focus-within { border-color: var(--color-borderc); }
+    .tree-autosave-chip--selected { border-color: var(--color-primary); background: color-mix(in srgb, var(--color-primary) 18%, var(--color-darkbg)); }
+    .tree-autosave-chip__select { display: flex; flex: 1; min-width: 0; align-items: center; gap: .38rem; padding: .28rem .5rem; color: var(--color-textcolor); font-size: .71rem; line-height: 1.2; white-space: nowrap; }
+    .tree-autosave-chip__select strong { flex-shrink: 0; font: 700 .71rem ui-monospace, monospace; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+    .tree-autosave-chip__turn { flex-shrink: 0; color: var(--color-primary); font: 700 .67rem ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+    .tree-autosave-chip__time { margin-left: auto; overflow: hidden; color: var(--color-textcolor2); font-size: .65rem; font-variant-numeric: tabular-nums; text-overflow: ellipsis; }
+    .tree-autosave-chip__load { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 1.85rem; border-left: 1px solid var(--color-darkborderc); color: var(--color-textcolor2); transition: background 120ms ease, color 120ms ease; }
+    .tree-autosave-chip__load:hover:not(:disabled), .tree-autosave-chip__load:focus-visible:not(:disabled) { background: color-mix(in srgb, var(--color-primary) 22%, transparent); color: var(--color-primary); }
+    .tree-autosave-chip__select:disabled, .tree-autosave-chip__load:disabled { opacity: .55; cursor: not-allowed; }
+    .tree-autosave-preview { display: flex; align-items: center; gap: .6rem; padding: .35rem .55rem; border: 1px solid color-mix(in srgb, var(--color-primary) 42%, var(--color-darkborderc)); border-radius: var(--risu-radius-lg); background: color-mix(in srgb, var(--color-darkbg) 86%, var(--color-primary) 14%); font-size: .72rem; }
+    .tree-autosave-preview__meta { display: inline-flex; align-items: center; gap: .38rem; flex-shrink: 0; color: var(--color-textcolor2); font-size: .66rem; }
+    .tree-autosave-preview__meta strong { color: var(--color-textcolor); font: 700 .7rem ui-monospace, monospace; }
+    .tree-autosave-preview__time { display: none; }
+    @media (min-width: 900px) { .tree-autosave-preview__time { display: inline; } }
+    .tree-autosave-preview__body { display: flex; flex: 1; min-width: 0; align-items: center; gap: .38rem; }
+    .tree-autosave-preview__role { flex-shrink: 0; padding: .04rem .28rem; border-radius: 999px; background: var(--color-darkbg); color: var(--color-textcolor2); font: 700 .58rem ui-monospace, monospace; letter-spacing: .06em; }
+    .tree-autosave-preview__text { margin: 0; min-width: 0; overflow: hidden; color: var(--color-textcolor); text-overflow: ellipsis; white-space: nowrap; }
+    .tree-autosave-preview__empty { display: inline-flex; align-items: center; gap: .3rem; color: var(--color-textcolor2); font-size: .68rem; }
+    .tree-autosave-preview__actions { display: inline-flex; flex-shrink: 0; align-items: center; gap: .3rem; }
+    .tree-autosave-preview__close { display: grid; width: 1.5rem; height: 1.5rem; place-items: center; border-radius: 999px; color: var(--color-textcolor2); }
+    .tree-autosave-preview__close:hover, .tree-autosave-preview__close:focus-visible { background: color-mix(in srgb, var(--color-textcolor) 12%, transparent); color: var(--color-textcolor); }
+    .save-slot__tag { display: inline-block; margin-left: .28rem; padding: .04rem .3rem; border-radius: 999px; background: color-mix(in srgb, var(--color-selected) 60%, var(--color-darkbg)); color: var(--color-textcolor); font-style: normal; font-size: .56rem; vertical-align: middle; }
+    .save-slot__tag--head { background: color-mix(in srgb, var(--color-primary) 26%, var(--color-darkbg)); color: var(--color-primary); }
     .save-ledger { display: flex; height: 100%; min-height: 0; flex-direction: column; padding-top: .75rem; border-top: 1px solid var(--color-darkborderc); }
     .save-ledger__error { margin: 0 0 .5rem; color: var(--color-danger); font-size: .76rem; }
     .save-ledger__empty, .save-preview__empty { display: flex; min-height: 8rem; align-items: center; justify-content: center; gap: .45rem; color: var(--color-textcolor2); font-size: .78rem; }
@@ -518,7 +1143,7 @@
         /* Keep a distinct selector: Oxc incorrectly folds independent translate/transform properties. */
         :global(.save-slot-dialog.save-slot-dialog) { translate: none; }
         .save-dialog-header { align-items: flex-start; flex-direction: column-reverse; gap: .55rem; }
-        .save-dialog-header > strong { width: 100%; font-size: 1rem; }
+        .save-dialog-header__right > strong { width: 100%; font-size: 1rem; }
         .manual-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .autosave-strip { grid-auto-columns: 7.25rem; }
         .autosave-strip .save-slot { width: 7.25rem; }

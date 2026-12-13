@@ -19,7 +19,6 @@ const SOURCES = ['main', 'translate', 'memory', 'emotion', 'sub', 'wiki-admin', 
 const PURPOSES = [
     'chat-response',
     'bardwiki-analysis',
-    'bardwiki-bard-chan-rerank',
     'bardwiki-canonical-update',
     'bardwiki-canonical-maintenance',
     'bardwiki-source-rerank',
@@ -106,8 +105,10 @@ function forEachJsonl(file, onRow) {
         const text = bytes.toString('utf8').replace(/\r$/, '');
         if (text) {
             let row;
-            try { row = JSON.parse(text); } catch { throw new Error(`Invalid JSONL at ${file}:${lineNumber}`); }
-            onRow(row, lineStart, end - lineStart);
+            try { row = JSON.parse(text); } catch { lineStart = end; return; }
+            if (row && typeof row === 'object') {
+                onRow(row, lineStart, end - lineStart);
+            }
         }
         lineStart = end;
     };

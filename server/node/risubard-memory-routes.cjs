@@ -1,7 +1,8 @@
 const wikiWritingLocales = require('../../src/ts/risubard/wikiWritingLocales.json')
 require('sucrase/register/ts')
-const { normalizeMemoryRetrievalMetadata } = require('./risubard-memory-metadata.ts')
+const { normalizeMemoryRetrievalMetadata } = require('../../packages/risubard-core/src/memoryMetadata.ts')
 const { parseCanonicalTurnReceipt } = require('../../src/ts/risubard/canonicalTurnReceipt.ts')
+const { validateWikiPackage } = require('../../src/ts/risubard/wikiTransferPackage.ts')
 
 function validRetrievalMetadata(value) {
     try {
@@ -191,13 +192,16 @@ function requestHeader(req, name) {
     return typeof value === 'string' ? value : undefined
 }
 
-function decodeBoundedHeaderText(value) {
+const STORY_NODE_ROLES = new Set(['checkpoint', 'auto_tip'])
+const STORY_NODE_TAGS = new Set(['main', 'branch', 'side', 'ending', 'bad_ending'])
+
+function decodeBoundedHeaderText(value, maxLength = 512) {
     if (typeof value !== 'string'
         || value.length === 0
-        || value.length > 2_048
+        || value.length > maxLength * 4
         || !/^[A-Za-z0-9_-]+$/.test(value)) return undefined
     const decoded = Buffer.from(value, 'base64url').toString('utf8')
-    return decoded.length > 0 && decoded.length <= 512 ? decoded : undefined
+    return decoded.length > 0 && decoded.length <= maxLength ? decoded : undefined
 }
 
 function registerRisuBardMemoryRoutes(app, options) {
@@ -212,24 +216,59 @@ function registerRisuBardMemoryRoutes(app, options) {
             )
             const saveId = requestHeader(req, 'x-risubard-save-id')
             const overwrite = requestHeader(req, 'x-risubard-save-overwrite')
+            const saveSchemaHeader = requestHeader(req, 'x-risubard-save-schema')
             const sourceChatName = decodeBoundedHeaderText(requestHeader(
                 req, 'x-risubard-chat-name'
             ))
+            const nodeNameHeader = requestHeader(req, 'x-risubard-node-name')
+            const nodeNameUnsetHeader = requestHeader(req, 'x-risubard-node-name-unset')
+            const decodedNodeName = nodeNameHeader !== undefined
+                ? decodeBoundedHeaderText(nodeNameHeader, 512)
+                : undefined
+            const nodeName = nodeNameHeader !== undefined
+                ? decodedNodeName
+                : nodeNameUnsetHeader === 'true'
+                    ? ''
+                    : undefined
             const turnCount = Number(requestHeader(
                 req, 'x-risubard-turn-count'
             ))
             const latestMessageId = requestHeader(
                 req, 'x-risubard-latest-message-id'
             )
+            const parentSaveId = requestHeader(req, 'x-risubard-parent-save-id')
+            const nodeRole = requestHeader(req, 'x-risubard-node-role')
+            const nodeTag = requestHeader(req, 'x-risubard-node-tag')
+            const memoHeader = requestHeader(req, 'x-risubard-node-memo')
+            const memo = memoHeader !== undefined
+                ? decodeBoundedHeaderText(memoHeader, 500)
+                : undefined
+            const mainPathHeader = requestHeader(req, 'x-risubard-main-path')
+            const storageSchema = saveSchemaHeader === undefined
+                ? undefined
+                : saveSchemaHeader === '2'
+                    ? 2
+                    : saveSchemaHeader === '3'
+                        ? 3
+                        : null
             if (!hasBoundedId(characterId)
                 || !hasBoundedId(sourceChatId)
                 || !hasBoundedId(saveId)
                 || (overwrite !== undefined && overwrite !== 'true')
+                || storageSchema === null
                 || !sourceChatName
+                || (nodeNameHeader !== undefined && decodedNodeName === undefined)
+                || (nodeNameUnsetHeader !== undefined && nodeNameUnsetHeader !== 'true')
+                || (nodeNameHeader !== undefined && nodeNameUnsetHeader !== undefined)
                 || !Number.isSafeInteger(turnCount)
                 || turnCount < 0
                 || (latestMessageId !== undefined
                     && !hasBoundedId(latestMessageId))
+                || (parentSaveId !== undefined && !hasBoundedId(parentSaveId))
+                || (nodeRole !== undefined && !STORY_NODE_ROLES.has(nodeRole))
+                || (nodeTag !== undefined && !STORY_NODE_TAGS.has(nodeTag))
+                || (memoHeader !== undefined && memo === undefined)
+                || (mainPathHeader !== undefined && mainPathHeader !== 'true' && mainPathHeader !== 'false')
                 || !Buffer.isBuffer(req.body)
                 || req.body.byteLength === 0
                 || req.body.byteLength > 100 * 1024 * 1024) {
@@ -241,9 +280,16 @@ function registerRisuBardMemoryRoutes(app, options) {
                 sourceChatId,
                 saveId,
                 ...(overwrite === 'true' ? { overwrite: true } : {}),
+                ...(storageSchema ? { storageSchema } : {}),
                 sourceChatName,
+                ...(nodeName !== undefined ? { nodeName } : {}),
                 turnCount,
                 ...(latestMessageId ? { latestMessageId } : {}),
+                ...(parentSaveId ? { parentSaveId } : {}),
+                ...(nodeRole ? { nodeRole } : {}),
+                ...(nodeTag ? { nodeTag } : {}),
+                ...(memo !== undefined ? { memo } : {}),
+                ...(mainPathHeader !== undefined ? { isMainPath: mainPathHeader === 'true' } : {}),
                 chatBytes: req.body,
             }))
         }
@@ -311,6 +357,83 @@ function registerRisuBardMemoryRoutes(app, options) {
         }
     })
 
+    app.post('/api/risubard/memory/save-slot/update', async (req, res, next) => {
+        try {
+            if (!await options.auth(req, res)) return
+            const body = req.body
+            const allowedKeys = new Set([
+                'characterId', 'saveId', 'name', 'nodeRole',
+                'nodeTag', 'memo', 'parentSaveId', 'isMainPath',
+            ])
+            const keys = body && typeof body === 'object' && !Array.isArray(body)
+                ? Object.keys(body)
+                : []
+            if (!body || typeof body !== 'object' || Array.isArray(body)
+                || !hasBoundedId(body.characterId)
+                || !hasBoundedId(body.saveId)
+                || keys.some((key) => !allowedKeys.has(key))
+                || (body.name !== undefined
+                    && body.name !== null
+                    && !(typeof body.name === 'string' && body.name.trim().length === 0)
+                    && !hasBoundedName(body.name))
+                || (body.nodeRole !== undefined && body.nodeRole !== null && !STORY_NODE_ROLES.has(body.nodeRole))
+                || (body.nodeTag !== undefined && body.nodeTag !== null && !STORY_NODE_TAGS.has(body.nodeTag))
+                || (body.memo !== undefined && body.memo !== null && (typeof body.memo !== 'string' || body.memo.length > 500))
+                || (body.parentSaveId !== undefined && body.parentSaveId !== null && !hasBoundedId(body.parentSaveId))
+                || (body.isMainPath !== undefined && typeof body.isMainPath !== 'boolean')) {
+                res.status(400).send({ error: 'Invalid memory save update request' })
+                return
+            }
+            res.send(await options.service.updateMemorySaveMeta({
+                characterId: body.characterId,
+                saveId: body.saveId,
+                ...(body.name !== undefined
+                    ? { name: body.name === null ? null : body.name.trim() }
+                    : {}),
+                ...(body.nodeRole !== undefined ? { nodeRole: body.nodeRole } : {}),
+                ...(body.nodeTag !== undefined ? { nodeTag: body.nodeTag } : {}),
+                ...(body.memo !== undefined ? { memo: body.memo } : {}),
+                ...(body.parentSaveId !== undefined ? { parentSaveId: body.parentSaveId } : {}),
+                ...(body.isMainPath !== undefined ? { isMainPath: body.isMainPath } : {}),
+            }))
+        }
+        catch (error) {
+            if (error instanceof Error && (
+                error.message.includes('cycle')
+                || error.message.includes('same chat')
+                || error.message.includes('own parent')
+            )) {
+                res.status(400).send({ error: error.message })
+                return
+            }
+            next(error)
+        }
+    })
+
+    app.post('/api/risubard/memory/save-slot/sync-chat-name', async (req, res, next) => {
+        try {
+            if (!await options.auth(req, res)) return
+            const body = req.body
+            if (!hasExactKeys(body, ['characterId', 'sourceChatId', 'previousChatName', 'nextChatName'])
+                || !hasBoundedId(body.characterId)
+                || !hasBoundedId(body.sourceChatId)
+                || !hasBoundedName(body.previousChatName)
+                || !hasBoundedName(body.nextChatName)) {
+                res.status(400).send({ error: 'Invalid memory save chat-name sync request' })
+                return
+            }
+            res.send(await options.service.syncMemorySaveChatName({
+                characterId: body.characterId,
+                sourceChatId: body.sourceChatId,
+                previousChatName: body.previousChatName.trim(),
+                nextChatName: body.nextChatName.trim(),
+            }))
+        }
+        catch (error) {
+            next(error)
+        }
+    })
+
     app.post('/api/risubard/memory/save-slot/delete', async (req, res, next) => {
         try {
             if (!await options.auth(req, res)) return
@@ -322,6 +445,24 @@ function registerRisuBardMemoryRoutes(app, options) {
             }
             await options.service.deleteMemorySave(req.body)
             res.status(204).send()
+        }
+        catch (error) {
+            next(error)
+        }
+    })
+
+    app.post('/api/risubard/memory/save-slot/delete-node', async (req, res, next) => {
+        try {
+            if (!await options.auth(req, res)) return
+            const body = req.body
+            if (!hasExactKeys(body, ['characterId', 'saveId', 'mode'])
+                || !hasBoundedId(body.characterId)
+                || !hasBoundedId(body.saveId)
+                || (body.mode !== 'single' && body.mode !== 'subtree')) {
+                res.status(400).send({ error: 'Invalid memory save delete-node request' })
+                return
+            }
+            res.send(await options.service.deleteMemorySaveNode(body))
         }
         catch (error) {
             next(error)
@@ -381,7 +522,6 @@ function registerRisuBardMemoryRoutes(app, options) {
                 res.status(400).send({ error: 'Invalid wiki import request' }); return
             }
             try {
-                const { validateWikiPackage } = require('../../src/ts/risubard/wikiTransferPackage.ts')
                 validateWikiPackage(req.body.package)
             }
             catch (error) { res.status(400).send({ error: error.message }); return }
@@ -493,7 +633,6 @@ function registerRisuBardMemoryRoutes(app, options) {
     app.post('/api/risubard/memory/wiki/reboot/recover', async (req, res, next) => {
         try {
             if (!await options.auth(req, res)) return
-            const groups = req.body?.eventSourceGroups
             if (!hasExactKeys(req.body, [
                 'characterId', 'chatId', 'sourceMessageIds',
                 'eventSourceGroups',
@@ -501,14 +640,7 @@ function registerRisuBardMemoryRoutes(app, options) {
                 || !hasBoundedId(req.body.characterId)
                 || !hasBoundedId(req.body.chatId)
                 || !req.body.chatId.startsWith('reboot-')
-                || !Array.isArray(req.body.sourceMessageIds)
-                || req.body.sourceMessageIds.length < 1
-                || req.body.sourceMessageIds.length > 12
-                || !req.body.sourceMessageIds.every(hasBoundedId)
-                || !Array.isArray(groups) || groups.length < 1 || groups.length > 2
-                || !groups.every((group) => Array.isArray(group)
-                    && group.length >= 1 && group.length <= 2
-                    && group.every(hasBoundedId))) {
+                || !validRebootSources(req.body, true)) {
                 res.status(400).send({ error: 'Invalid memory reboot recovery' })
                 return
             }
@@ -654,45 +786,6 @@ function registerRisuBardMemoryRoutes(app, options) {
             res.status(500).send({ error: 'BardWiki inquiry failed', code })
         }
     })
-
-    app.post(
-        '/api/risubard/memory/analysis/observe',
-        async (req, res, next) => {
-            try {
-                if (!await options.auth(req, res)) return
-                if (!hasExactKeys(req.body, [
-                    'characterId',
-                    'chatId',
-                    'status',
-                    'appliedCount',
-                ])
-                    || !hasBoundedId(req.body.characterId)
-                    || !hasBoundedId(req.body.chatId)
-                    || (req.body.status !== 'success'
-                        && req.body.status !== 'failed')
-                    || !Number.isSafeInteger(req.body.appliedCount)
-                    || req.body.appliedCount < 0
-                    || req.body.appliedCount > 128) {
-                    res.status(400).send({
-                        error: 'Invalid memory analysis observation',
-                    })
-                    return
-                }
-                await options.service.recordGraphAnalysis(
-                    req.body.characterId,
-                    req.body.chatId,
-                    {
-                        status: req.body.status,
-                        appliedCount: req.body.appliedCount,
-                    }
-                )
-                res.send({ ok: true })
-            }
-            catch (error) {
-                next(error)
-            }
-        }
-    )
 
     app.post('/api/risubard/memory/view', async (req, res, next) => {
         try {
@@ -1268,237 +1361,6 @@ function registerRisuBardMemoryRoutes(app, options) {
             }
         }
     )
-
-    app.post('/api/risubard/memory/state', async (req, res, next) => {
-        try {
-            if (!await options.auth(req, res)) return
-            if (!hasExactKeys(req.body, ['characterId', 'chatId'])
-                || !hasBoundedId(req.body.characterId)
-                || !hasBoundedId(req.body.chatId)) {
-                res.status(400).send({ error: 'Invalid memory state request' })
-                return
-            }
-            res.send(await options.service.loadState(
-                req.body.characterId,
-                req.body.chatId
-            ))
-        }
-        catch (error) {
-            next(error)
-        }
-    })
-
-    app.post('/api/risubard/memory/apply', async (req, res, next) => {
-        try {
-            if (!await options.auth(req, res)) return
-            if (!hasExactKeys(
-                req.body,
-                [
-                    'characterId',
-                    'chatId',
-                    'delta',
-                    'availableEvidence',
-                ]
-            )
-                || !hasBoundedId(req.body.characterId)
-                || !hasBoundedId(req.body.chatId)
-                || !isRecord(req.body.delta)
-                || !Array.isArray(req.body.delta.operations)
-                || req.body.delta.operations.length > 128
-                || !validEvidence(
-                    req.body.availableEvidence,
-                    req.body.chatId
-                )
-                || Buffer.byteLength(
-                    JSON.stringify(req.body),
-                    'utf8'
-                ) > 512_000) {
-                res.status(400).send({ error: 'Invalid memory update request' })
-                return
-            }
-            res.send(await options.service.applyDelta(req.body))
-        }
-        catch (error) {
-            next(error)
-        }
-    })
-
-    app.post('/api/risubard/memory/graph/state', async (req, res, next) => {
-        try {
-            if (!await options.auth(req, res)) return
-            if (!hasExactKeys(req.body, ['characterId', 'chatId'])
-                || !hasBoundedId(req.body.characterId)
-                || !hasBoundedId(req.body.chatId)) {
-                res.status(400).send({
-                    error: 'Invalid narrative graph state request',
-                })
-                return
-            }
-            res.send(await options.service.loadGraphState(
-                req.body.characterId,
-                req.body.chatId
-            ))
-        }
-        catch (error) {
-            next(error)
-        }
-    })
-
-    app.post('/api/risubard/memory/graph/apply', async (req, res, next) => {
-        try {
-            if (!await options.auth(req, res)) return
-            if (!hasExactKeys(
-                req.body,
-                [
-                    'characterId',
-                    'chatId',
-                    'delta',
-                    'availableEvidence',
-                ]
-            )
-                || !hasBoundedId(req.body.characterId)
-                || !hasBoundedId(req.body.chatId)
-                || !isRecord(req.body.delta)
-                || req.body.delta.schemaVersion !== 2
-                || req.body.delta.storyId !== req.body.characterId
-                || req.body.delta.branchId !== req.body.chatId
-                || !Array.isArray(req.body.delta.operations)
-                || req.body.delta.operations.length > 128
-                || !validEvidence(
-                    req.body.availableEvidence,
-                    req.body.chatId
-                )
-                || Buffer.byteLength(
-                    JSON.stringify(req.body),
-                    'utf8'
-                ) > 512_000) {
-                res.status(400).send({
-                    error: 'Invalid narrative graph update request',
-                })
-                return
-            }
-            const state = await options.service.applyGraphDelta(req.body)
-            res.send({ revision: state.revision })
-        }
-        catch (error) {
-            next(error)
-        }
-    })
-
-    app.post('/api/risubard/memory/writer/apply', async (req, res, next) => {
-        try {
-            if (!await options.auth(req, res)) return
-            if (!hasExactKeys(
-                req.body,
-                [
-                    'characterId',
-                    'chatId',
-                    'expectedRevision',
-                    'command',
-                ]
-            )
-                || !hasBoundedId(req.body.characterId)
-                || !hasBoundedId(req.body.chatId)
-                || !Number.isSafeInteger(req.body.expectedRevision)
-                || req.body.expectedRevision < 0
-                || !isRecord(req.body.command)
-                || Buffer.byteLength(JSON.stringify(req.body), 'utf8')
-                    > 64 * 1_024) {
-                res.status(400).send({
-                    error: 'Invalid RisuBard writer command request',
-                })
-                return
-            }
-            const receipt = await options.service.applyWriterCommand(req.body)
-            res.send({ revision: receipt.revision })
-        }
-        catch (error) {
-            if (error instanceof Error
-                && error.message === 'Writer graph revision is stale') {
-                res.status(409).send({
-                    error: 'Writer graph revision is stale',
-                })
-                return
-            }
-            next(error)
-        }
-    })
-
-    app.post(
-        '/api/risubard/memory/graph/reconcile',
-        async (req, res, next) => {
-            try {
-                if (!await options.auth(req, res)) return
-                if (!hasExactKeys(req.body, ['characterId', 'chatId'])
-                    || !hasBoundedId(req.body.characterId)
-                    || !hasBoundedId(req.body.chatId)) {
-                    res.status(400).send({
-                        error: 'Invalid narrative graph reconciliation request',
-                    })
-                    return
-                }
-                const state = await options.service.reconcileGraphV1(
-                    req.body.characterId,
-                    req.body.chatId
-                )
-                res.send({ revision: state.revision })
-            }
-            catch (error) {
-                next(error)
-            }
-        }
-    )
-
-    app.post('/api/risubard/memory/source', async (req, res, next) => {
-        try {
-            if (!await options.auth(req, res)) return
-            if (!hasExactKeys(
-                req.body,
-                ['characterId', 'chatId', 'snapshot']
-            )
-                || !hasBoundedId(req.body.characterId)
-                || !hasBoundedId(req.body.chatId)
-                || !isRecord(req.body.snapshot)
-                || Buffer.byteLength(JSON.stringify(req.body), 'utf8')
-                    > 512_000) {
-                res.status(400).send({ error: 'Invalid source snapshot request' })
-                return
-            }
-            res.send(await options.service.ensureSourceSnapshot(
-                req.body.characterId,
-                req.body.chatId,
-                req.body.snapshot
-            ))
-        }
-        catch (error) {
-            next(error)
-        }
-    })
-
-    app.post('/api/risubard/memory/baseline', async (req, res, next) => {
-        try {
-            if (!await options.auth(req, res)) return
-            if (!hasExactKeys(req.body, ['characterId', 'chatId', 'summary'])
-                || !hasBoundedId(req.body.characterId)
-                || !hasBoundedId(req.body.chatId)
-                || typeof req.body.summary !== 'string'
-                || req.body.summary.trim().length === 0
-                || req.body.summary.length > 12_000) {
-                res.status(400).send({ error: 'Invalid baseline request' })
-                return
-            }
-            res.send({
-                summary: await options.service.saveSourceBaseline(
-                    req.body.characterId,
-                    req.body.chatId,
-                    req.body.summary
-                ),
-            })
-        }
-        catch (error) {
-            next(error)
-        }
-    })
 }
 
 module.exports = {

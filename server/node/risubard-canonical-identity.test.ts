@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
-import { createMemoryAnalysisRunner } from './risubard-memory-analysis'
+import { createMemoryAnalysisRunner } from '../../src/ts/risubard/analysis/memoryAnalysis'
 import { createMarkdownNarrativeWiki } from './risubard-markdown-wiki'
 
 const roots: string[] = []

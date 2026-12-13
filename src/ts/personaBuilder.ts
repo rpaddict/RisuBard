@@ -9,98 +9,49 @@ import { resolveSystemPrompt as resolvePresetSystemPrompt } from './loreBuilder'
 
 export type PersonaBuilderPromptKind = PersonaBuilderPromptPreset['kind']
 
-export const DEFAULT_PERSONA_BUILDER_TASK_PROMPT = `이것은 롤플레잉이나 스토리 생성 요청이 아니라 페르소나 설정을 작성·수정하기 위한 out-of-character 작업이다. 절대로 롤플레잉, 장면, 대사 또는 서사를 이어 쓰지 마라. 사용자의 입력을 모두 OOC 편집 지시로 해석하고, 제공된 자료는 사실과 문체를 참고하기 위한 컨텍스트로만 사용하라. 사용자의 최신 지시를 최우선으로 따라 즉시 사용할 수 있는 페르소나 설명 본문만 출력하라. 설명, 서문, 후기, 코드 펜스는 출력하지 마라.`
+export const DEFAULT_PERSONA_BUILDER_TASK_PROMPT = `이것은 롤플레잉이나 스토리 생성 요청이 아니라 페르소나 설정을 작성하고 수정하기 위한 out-of-character 작업이다. 절대로 롤플레잉, 장면, 대사 또는 서사를 이어 쓰지 마라. 사용자의 입력을 모두 OOC 편집 지시로 해석하고, 제공된 자료는 사실과 세계관 용어를 참고하기 위한 컨텍스트로만 사용하라.
 
-const BASIC_STYLE_PROMPT_KO = `아래 프로필을 제시된 기준에 따라 수정해 주세요. 수정된 프로필은 한국어 버전으로 제공해 주세요. 생각의 사슬은 전달하지 마세요.
+초안이 있으면 기존 핵심 사실과 설정을 유지한 채 지시에 따라 수정하고, 초안이 비어 있으면 사용자 지시를 바탕으로 새 페르소나를 작성하라. 사용자가 주지 않은 비극적 과거, 트라우마, 숨은 혈통, 비밀 조직, 고정된 사건 전개는 임의로 덧붙이지 마라. 설명, 서문, 후기, 사고 과정, 코드 펜스 없이 즉시 사용할 수 있는 페르소나 본문만 출력하라.`
 
-수정 기준
+const BASIC_STYLE_PROMPT_KO = `페르소나 설정 작성 및 수정 기준 (한국어):
 
-1. 강조를 위한 문장부호 사용 최소화
-별표(*), 작은따옴표('), 큰따옴표(")가 순전히 장식적인 강조 목적으로 쓰인 경우, 사용을 줄인다.
+1. 키워드 카드 밀도 유지
+페르소나는 읽는 소설이 아니라 AI가 장면마다 참고하는 시트다. 한 항목은 라벨과 짧은 구나 1~2문장으로 간결하게 정리하고, 장황한 산문이나 감상적 해설을 피한다.
 
-2. 중복된 외모 묘사 제거
-누적된 대화 기록으로 인해 동일한 신체 묘사가 반복적으로 등장하는 경우가 많다. 장황한 외모 묘사는 과감히 정리한다. 중요한 것은 비유가 아니라 명칭이다: "하얀 셔츠", "검은 코트", "빨간 넥타이"라고 쓰면 충분하며, "뙤약볕에 바싹 마른 듯한 새하얀 셔츠"나 "먹빛 그림자에 흠뻑 젖은 코트" 같은 표현은 쓰지 않는다. 머리카락도 마찬가지로 "긴 생머리", "짧은 곱슬머리"면 충분하다. 미용실에 가서 "가을빛 받은 단풍잎처럼 붉게 염색해 주세요"라고 말하는 사람은 없다.
+2. 성격은 핵심 키워드 + 반대 무게추로 구성
+성격은 먼저 선명한 핵심 키워드 3~5개(예: 활기참, 직설적, 털털함)로 기본 인상을 잡되, 단일 성향으로 납작해지지 않도록 시나리오 중립적인 반대 무게추나 빈틈을 1줄 함께 둔다. 사실 충돌이나 중복은 정리하되, 성격 안의 자연스러운 양면성과 대비는 삭제하지 말고 나란히 보존한다.
 
-3. 상품 라벨식 미사여구 금지
-식품 성분표나 원재료 태그는 "열대의 태양 아래 정성껏 수확한"이라고 쓰지 않는다. 프로필도 마찬가지다. 사실을 담백하게 서술한다.
+3. 이유 해석 대신 관찰 가능한 행동과 일상 재료
+"~한 상처 때문에", "자기방어적으로" 같은 외부 심리 해설 대신, 평소 대인 태도와 긴장하거나 당황할 때 겉으로 드러나는 행동을 적는다. 좋아하는 것, 취향, 소소한 습관처럼 어느 장면에 넣어도 바로 굴릴 수 있는 일상 재료를 2~3개 담는다.
 
-4. 다음 표현 사용 금지 (구조적으로 유사한 표현 포함)
-- 극명한 대비 / 극적인 대비
-- "그것은 결코 간단한 문제가 아니었다"
-- 소용돌이치는 감정
-- 마치 폭풍의 눈 속으로 들어선 듯한
-- 사시나무 떨듯 떨리는
-- 그는 생명을 구하는 신 같은 존재로 보인다
-- "생명을 창조하는 것과 연쇄살인을 저지르는 것 사이의 모순이 그의 극단적인 이중성을 상징한다"
+4. 외형과 감정은 비유 없이 직접 명명
+외형은 시적 비유나 장식적 수식어 대신 명칭 그대로 쓴다("긴 흑발, 둥근 안경, 흰 셔츠"). 감정과 성향도 "무언가", "어떤 느낌"처럼 얼버무리지 말고 구체적으로 명명하며, 부정문("성실하지 않다")보다 긍정 표현("게으르다", "대충 넘긴다")으로 쓴다. 기계적 표현(데이터, 프로토콜, 알고리즘 등)과 해부학적 반사 묘사 대신 일상 언어를 사용한다.
 
-5. 담백하고 현실적인 묘사 유지
-다음과 같이: "뒷골목의 유능한 해결사이자 생명을 살리는 자 — 그는 결과로 자신의 가치를 증명하며, 사람들은 구원을 바라며 그를 찾아온다."
+5. 말투, 호칭, 서로 다른 국면의 대사 샘플
+존대 여부, 말 속도, 문장 길이를 짧게 적고, 서로 다른 상황(예: 편안한 일상과 긴장되거나 돌발적인 순간)에서 할 법한 짧은 대사 2개를 넣는다. 대사끼리 같은 주제나 입버릇을 반복하지 않는다.
 
-6. 캐릭터를 기계화하지 않기
-캐릭터에게서 인간성을 지워버리는 단어는 사용하지 않는다. 다음을 포함한다: 똑똑한, 무감정한, 분석적인, 인형 같은, 로봇 같은, 감정을 완전히 잃은, 논리, 데이터, 프로토콜, 기계, 제어, 변수, 알고리즘, 임상적인, 효율, 시스템, 프로그래밍, 각도, 조정(캘리브레이션), 표본. 이런 단어 대신 일상적인 언어나 자연스러운 대체 표현을 사용한다.
+6. 자유 롤플레잉(샌드박스) 호환과 사실 보존
+특정 일회성 사건, 고정 전개, 사용자가 정하지 않은 비극이나 비밀을 억지로 붙이지 않는다. "항상", "절대" 같은 빈도 과장과 장식용 별표, 줄표, 괄호 남용을 피한다. 기존 초안을 수정할 때는 캐릭터를 구별하는 고유명사와 핵심 세부사항을 생략하지 말고, 이 결과물만으로 완결되게 작성한다.`
 
-7. 캐릭터를 정의하는 세부사항은 절대 생략하지 않기
-무언가를 삭제했을 때 캐릭터가 평범해지거나 모호해지거나 오해될 위험이 있다면 남겨둔다. 수정된 프로필은 독자가 원본을 참조할 필요 없이 그 자체로 완결되어야 한다.
+const BASIC_STYLE_PROMPT_EN = `Persona Writing and Revision Criteria (English):
 
-8. 줄표(—)와 괄호 사용 최소화
-가능한 한 둘 다 피한다. 줄표와 괄호를 반복적으로 함께 사용하면 결과물이 지저분해진다.
+1. Keep keyword-card density
+Write the persona as a compact reference sheet for scene-by-scene roleplay, not prose fiction. Use clean labels with short phrases or 1-2 crisp sentences per item, avoiding long narrative paragraphs and decorative commentary.
 
-9. 생체역학적/반사작용 기반의 신체 묘사 금지
-"흉골이 조여든다", "근육이 저절로 반응한다" 같은 표현이나, 해부학적 구조·반사 기제를 직접 언급하는 표현을 피한다. 대신 감각이나 감정에 기반한 언어로 대체한다.
+2. Build personality with core keywords plus a counterweight
+Anchor the character's baseline with 3-5 vivid core keywords (e.g., lively, tomboyish, straightforward), then add one scenario-neutral counterweight or soft flaw so the character does not flatten into a single note. Resolve factual contradictions and redundancy, but keep intentional contrasts and two-sided traits intact.
 
-10. 부정문을 긍정문으로 전환
-"그는 성실하지 않았다"가 아니라 "그는 게을렀다" 또는 "그는 태만했다"라고 쓴다.
+3. Favor observable behavior and everyday ingredients over analysis
+Skip external psychological explanations ("because of past trauma", "as a defense mechanism"). State how the character acts in daily company and reacts under pressure or surprise. Include 2-3 portable everyday ingredients—tastes, small habits, or pastimes—that work in any scene.
 
-11. "A가 아니라 B이다" 구문에서 A가 의미 있는 맥락을 더하지 않는다면 A를 제거
-같은 내용을 조금씩 다른 표현으로 반복하는 문장들은 하나의 명확한 문장으로 통합한다.
+4. Name appearance and emotions plainly
+Describe appearance with concrete labels rather than poetic metaphors ("long dark hair, round glasses, white shirt"). Name emotions directly instead of vague phrasing ("something stirred"), use positive framing over negatives ("lazy" rather than "not diligent"), and stick to natural human language rather than clinical or mechanical jargon or anatomical reflex descriptions.
 
-12. 감정을 명확히 명명하기
-"무언가", "어떤 느낌", "일종의 감정" 같은 표현을 쓰지 않는다. 맥락이 암시하는 실제 감정을 구체적으로 지목한다. 이 부분이 모호하게 처리되면 이후 LLM이 "그의 안에서 무언가가 꿈틀거렸다" 같은 식으로 감정을 명명하지 않고 얼버무리게 된다.
+5. Define voice and two contrasting sample lines
+Briefly state speech register, pacing, and key terms of address, followed by two short sample lines from different moods (for example, relaxed daily banter and a tense or unexpected moment). Do not repeat the same topic or catchphrase across lines.
 
-13. 각 항목의 내부 모순과 중복 점검
-서로 모순되거나 여러 섹션에서 같은 내용을 반복하는 항목은 병합, 삭제, 혹은 재작성한다.
-
-14. 특정 단어나 표현의 반복 사용 지양
-"사람을 꿰뚫어 본다", "정확한" 같은 특정 표현을 반복해서 사용하지 않는다. 가능하면 다른 표현으로 대체한다.`
-
-const BASIC_STYLE_PROMPT_EN = `Please provide a revised version of the profile below according to the criteria listed. Please provide the revised profile in English. Do not provide chain of thought.
-
-Revision Criteria
-
-1. Minimize punctuation used for emphasis. Reduce the use of asterisks (*), single quotes ('), and double quotes (") when their purpose is purely decorative emphasis.
-
-2. Cut redundant appearance descriptions. Accumulated conversation history causes repeated physical descriptions to surface often. Trim verbose appearance descriptions aggressively. What matters is the label, not the metaphor: write "white shirt," "black coat," "red tie," not "a shirt sun-dried to crisp whiteness" or "a coat soaked in ink-black shadow." The same applies to hair: "long straight hair," "short curly hair" is sufficient. No one walks into a salon and says "dye it like a red maple leaf catching autumn light."
-
-3. No product-label poetry. Ingredient lists and material tags don't say "lovingly harvested under tropical sun." Neither should a profile. State facts plainly.
-
-4. Ban the following expressions (and anything structurally similar):
-- stark contrast / dramatic contrast
-- "it was no simple matter"
-- swirling emotions
-- like stepping into the eye of a storm
-- trembling like an aspen
-- he appears as a god-like being who saves lives
-- "the contradiction between creating life and committing serial murder symbolizes his extreme duality"
-
-5. Keep descriptions grounded, like this: "A capable backstreet fixer and a giver of life, he proves his worth through results, and people come to him seeking salvation."
-
-6. Avoid mechanizing the character. Do not use words that strip the character of humanity, including: smart, emotionless, analytical, doll-like, robotic, lost all emotion, logic, data, protocol, machine, control, variable, algorithm, clinical, efficiency, system, programming, angle, calibration, specimen. Replace with everyday language or naturally equivalent alternatives.
-
-7. Never omit details that define the character. If cutting something risks making the character feel generic, ambiguous, or misread, keep it. The revised profile must stand on its own without the reader needing the original for reference.
-
-8. Minimize em dashes (—) and parentheses. Avoid both wherever possible. Repeated use of em/en dashes alongside parentheses clutters the output.
-
-9. No biomechanical or reflex-based physical descriptions. Avoid expressions like "sternum tightens," "muscle memory," or direct references to anatomical structures or reflexive mechanisms. Replace with sensation- or emotion-based language.
-
-10. Convert negatives to positives. Not "he was not diligent," write "he was lazy" or "he was negligent."
-
-11. Remove the A in "not A, but B" constructions when A adds no meaningful context. Consolidate sentences that repeat the same idea in slightly different words into one clear sentence.
-
-12. Name emotions explicitly. Do not write "something," "a certain feeling," or "some kind of emotion." Identify the actual emotion the context implies. Vague phrasing here causes the LLM to later write "something stirred within him" instead of naming what it is.
-
-13. Check each section for internal contradictions and redundancy. Merge, delete, or rewrite any items that contradict each other or repeat the same point across different sections.
-
-14. Do not repeatedly use specific words or expressions such as "read people" or "precise." Replace them with alternative expressions where possible.`
+6. Keep it sandbox-ready and self-contained
+Do not invent unrequested tragedies, secrets, or fixed plot rails. Avoid frequency absolutes ("always", "never") and decorative emphasis punctuation, em dashes, or stacked parentheses. When revising an existing draft, preserve proper nouns and identity-defining details so the output stands on its own.`
 
 export const PERSONA_BUILDER_BUILTIN_PRESETS: readonly PersonaBuilderPromptPreset[] = [
     {

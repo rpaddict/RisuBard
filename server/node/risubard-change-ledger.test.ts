@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import type { MarkdownWikiDocument } from './risubard-markdown-wiki'
 import { buildCharacterLedgers, eventLedgerChanges, parseLedgerLine } from './risubard-change-ledger'
 import { inquireMarkdownDocuments } from './risubard-markdown-inquiry'
-import { parseMemoryWriterDraft, serializeMemoryWriterDraft } from './risubard-memory-writer'
+import { parseMemoryWriterDraft, serializeMemoryWriterDraft } from '../../src/ts/risubard/analysis/memoryWriter'
 
 function document(
     input: Partial<MarkdownWikiDocument> & Pick<MarkdownWikiDocument, 'id' | 'type' | 'title' | 'content'>

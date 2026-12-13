@@ -32,21 +32,28 @@ describe('lore builder prompt contract', () => {
 
         expect(resolveLoreBuilderPromptPreset([], 'style', 'builtin:lore-style-en')?.content)
             .toContain('English lorebook writing rules')
+        expect(resolveLoreBuilderPromptPreset([], 'style', 'builtin:lore-style-character-ko')?.content)
+            .toContain('핵심 키워드 3~5개')
+        expect(resolveLoreBuilderPromptPreset([], 'style', 'builtin:lore-style-character-en')?.content)
+            .toContain('3-5 clear core keywords plus one scenario-neutral counterweight')
         expect(resolveLoreBuilderPromptPreset([userPreset], 'style', 'saved-style')).toEqual(userPreset)
         expect(resolveLoreBuilderPromptPreset([userPreset], 'style', 'missing')).toBeUndefined()
         expect(resolveLoreBuilderPromptPreset([userPreset], 'task', 'saved-style')).toBeUndefined()
     })
 
-    it('ships a structured, factual, output-only lorebook prompt', () => {
+    it('ships a structured, factual, output-only lorebook prompt with general and character styles', () => {
         expect(DEFAULT_LORE_BUILDER_TASK_PROMPT).toContain('롤플레잉')
         expect(DEFAULT_LORE_BUILDER_TASK_PROMPT).toContain('Markdown')
         expect(DEFAULT_LORE_BUILDER_TASK_PROMPT).toContain('공개')
         expect(DEFAULT_LORE_BUILDER_TASK_PROMPT).toContain('비공개')
+        expect(DEFAULT_LORE_BUILDER_TASK_PROMPT).toContain('서사의 재료')
         expect(DEFAULT_LORE_BUILDER_TASK_PROMPT).toContain('본문만 출력')
         expect(LORE_BUILDER_BUILTIN_PRESETS.map((preset) => preset.id)).toEqual([
             'builtin:lore-task-default',
             'builtin:lore-style-ko',
             'builtin:lore-style-en',
+            'builtin:lore-style-character-ko',
+            'builtin:lore-style-character-en',
         ])
     })
 

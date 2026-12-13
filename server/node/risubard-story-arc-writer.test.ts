@@ -10,7 +10,7 @@ import {
     storyArcLengthError,
     storyArcRewriteInstruction,
     validateStoryArcCheckpointEventLink,
-} from './risubard-story-arc-writer'
+} from '../../src/ts/risubard/analysis/storyArcWriter'
 import { wikiWritingLocales } from '../../src/ts/risubard/wikiWritingLanguage'
 
 const event = (index: number) => ({

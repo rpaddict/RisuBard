@@ -28,13 +28,13 @@ const getVips = () => {
     }
     return _vipsPromise
 }
-const { kvGet, kvSet, kvSetMany, kvSetManyAsync, kvReplacePrefixesAsync, kvReplacePrefixesFromFilesAsync, preparePrefixReplacementFromFilesAsync, reloadManifest, kvReplaceAllAsync, kvDel, kvDelMany, kvList,
+const { kvGet, kvSet, kvSetMany, kvSetManyAsync, kvReplacePrefixesFromFilesAsync, preparePrefixReplacementFromFilesAsync, reloadManifest, kvReplaceAllAsync, kvDel, kvDelMany, kvList,
         kvDelPrefix, kvListWithSizes, kvSize, kvGetUpdatedAt, kvCopyValue,
-        gcChunks, reclaimableChunkBytes, objectStoreBytes, isDbBlobChunked, snapshotFootprint, repository: userDataRepository, compatibilityCache, characterAssets,
+        gcChunks, reclaimableChunkBytes, objectStoreBytes, snapshotFootprint, repository: userDataRepository, compatibilityCache, characterAssets,
         retireAssets, restoreRetiredAssets, retiredStatus, retiredSummary,
         removeAssetStoreKeys, assetStoreStatus, assetStoreShare, convertToAssetStore, revertAssetStore } = require('./db.cjs');
 const {
-    addLogBatch, queryLogs, clearLogs, countLogs,
+    addLogBatch, queryLogsWithTotal, clearLogs,
     logger, installProcessHandlers, expressErrorMiddleware,
 } = require('./logs.cjs');
 const { createRequestLogs } = require('./request-logs.cjs');
@@ -62,7 +62,6 @@ const { reclaimDeletedCharacterAssets } = require('./deleted-character-assets.cj
 const importProgress = require('./import-progress.cjs');
 const { reportImportProgress } = importProgress;
 const { kvDelManyAndCollect } = require('./db.cjs');
-const { createExternalEditSession } = require('./external-edit-session.cjs');
 const { metadataSnapshot, mergePendingLiveDatabase, createLiveFileRecovery } = require('./live-character-files.cjs');
 const { createExternalChangeReview } = require('./external-change-review.cjs');
 const { createLiveFileMonitoring } = require('./live-file-monitoring.cjs');
@@ -97,8 +96,6 @@ if (nodeMajor < 24) {
     logger.warn(`[Server] Node.js ${process.version} is below the recommended version (v24.x). Consider upgrading for best compatibility.`);
 }
 
-// Configuration flags for patch-based sync
-const enablePatchSync = true;
 const DEFAULT_PORT = 7777;
 
 // The start-menu launcher runs the server in its own console window.
@@ -1066,14 +1063,14 @@ app.use((req, res, next) => {
     const id = req.headers['x-import-id'];
     importProgress.withImportProgress(typeof id === 'string' && /^[a-f0-9-]{36}$/i.test(id) ? id : undefined, next);
 });
+const chatUploadRawParser = express.raw({ type: 'application/octet-stream', limit: CHAT_UPLOAD_MAX_CHUNK_BYTES });
+const defaultRawParser = express.raw({ type: 'application/octet-stream', limit: '2gb' });
 app.use((req, res, next) => {
     // Skip express.raw() for backup import — it must stream, not buffer into memory
     if (req.path === '/api/backup/import') return next();
     const isChatUpload = req.path.startsWith('/api/chat-content-upload/');
-    // Fixed ceiling admits older in-flight uploads after the app changes its setting.
-    // The staging store validates each request against that upload's chosen size.
-    const limit = isChatUpload ? CHAT_UPLOAD_MAX_CHUNK_BYTES : '2gb';
-    return express.raw({ type: 'application/octet-stream', limit })(req, res, error => {
+    const parser = isChatUpload ? chatUploadRawParser : defaultRawParser;
+    return parser(req, res, error => {
         if (isChatUpload && error?.status === 413) return res.status(413).json({ error: 'Chat upload chunk too large' });
         next(error);
     });
@@ -1114,7 +1111,6 @@ const canonicalProjectionSync = createCanonicalProjectionSync({
         },
     }),
 })
-let externalEditSession
 let canonicalProjectionReady = existsSync(path.join(savePath, 'index', 'sidebar.json'))
 const liveFileEvents = createLiveFileEvents({ getStatus: () => liveCharacterFiles.status() });
 const liveCharacterFiles = createLiveFileMonitoring({ repository: userDataRepository, writeAsset: kvSet, writeAssets: kvSetMany, reloadAssets: () => characterAssets.reload(), onChange: () => liveFileEvents.notify() });
@@ -1135,7 +1131,7 @@ function externalChangesAwaitingReview() {
 // in the same synchronous step (no await between) so it skips a second scan of
 // every character and chat file.
 function checkExternalChangesAwaitingReview() {
-    if (!canonicalProjectionReady || liveFilesAdoption || externalEditSession?.isActive()) return { pending: false };
+    if (!canonicalProjectionReady || liveFilesAdoption) return { pending: false };
     const { changed, revision } = canonicalProjectionSync.checkExternalChanges();
     return { pending: changed, revision };
 }
@@ -1178,11 +1174,6 @@ function persistCanonicalProjection(databaseObject, observationContext = {}) {
     let save = null
     try {
         reportImportProgress('check-files');
-        if (externalEditSession?.isActive()) {
-            const error = new Error('Canonical projection is paused for external editing')
-            error.code = 'EXTERNAL_EDIT_MODE'
-            throw error
-        }
         save = canonicalProjectionSync.beginSave()
         if (observationContext.externalRevision
             ? save.revision !== observationContext.externalRevision
@@ -1384,12 +1375,6 @@ async function adoptSettledExternalProjection(liveOnly = false, checkedRevision 
         }
     }
 }
-
-externalEditSession = createExternalEditSession({
-    flush: flushPendingDbWithinQueue,
-    getRevision: () => userDataRepository.getProjectionRevision(),
-    adopt: adoptSettledExternalProjection,
-})
 
 // Server-side backup directory (outside save/ to avoid bloating updater copies).
 // Configurable at runtime via the kv key `config/server-backup-path`. When the
@@ -1957,12 +1942,15 @@ async function fetchLatestRelease() {
     if (UPDATE_CHECK_DISABLED) return null;
     try {
         const currentVersion = getCurrentVersion();
-        const res = await fetch(UPDATE_CHECK_URL, {
-            headers: {
-                Accept: 'application/vnd.github+json',
-                'User-Agent': 'RisuBard-Updater',
-            },
-        });
+        const githubToken = (process.env.RISUBARD_GITHUB_TOKEN || process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+        const headers = {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'RisuBard-Updater',
+        };
+        if (githubToken) {
+            headers.Authorization = `Bearer ${githubToken}`;
+        }
+        const res = await fetch(UPDATE_CHECK_URL, { headers });
         if (res.status === 404) return null;
         if (!res.ok) return null;
         const data = releaseToUpdateInfo(await res.json(), currentVersion);
@@ -3209,17 +3197,35 @@ async function checkAuth(req, res, returnOnlyStatus = false, {allowExpired = fal
 
 
         //jwt token
+        const parts = typeof authHeader === 'string' ? authHeader.split('.') : [];
+        if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+            if (returnOnlyStatus) return false;
+            res.status(400).send({ error: 'Invalid auth header' });
+            return false;
+        }
         const [
             jsonHeaderB64,
             jsonPayloadB64,
             signatureB64,
-        ] = authHeader.split('.');
+        ] = parts;
 
-        //alg, typ
-        const jsonHeader = JSON.parse(Buffer.from(jsonHeaderB64, 'base64url').toString('utf-8'));
-
-        //iat, exp
-        const jsonPayload = JSON.parse(Buffer.from(jsonPayloadB64, 'base64url').toString('utf-8'));
+        let jsonHeader;
+        let jsonPayload;
+        try {
+            //alg, typ
+            jsonHeader = JSON.parse(Buffer.from(jsonHeaderB64, 'base64url').toString('utf-8'));
+            //iat, exp
+            jsonPayload = JSON.parse(Buffer.from(jsonPayloadB64, 'base64url').toString('utf-8'));
+        } catch {
+            if (returnOnlyStatus) return false;
+            res.status(400).send({ error: 'Invalid auth header' });
+            return false;
+        }
+        if (!jsonHeader || typeof jsonHeader !== 'object' || !jsonPayload || typeof jsonPayload !== 'object') {
+            if (returnOnlyStatus) return false;
+            res.status(400).send({ error: 'Invalid auth header' });
+            return false;
+        }
 
         
         //check expiration
@@ -3298,7 +3304,10 @@ const reverseProxyFunc = async (req, res, next) => {
     });
     let originalResponse;
     try {
-    const header = req.headers['risu-header'] ? JSON.parse(decodeURIComponent(req.headers['risu-header'])) : req.headers;
+    const rawHeader = req.headers['risu-header']
+        ? JSON.parse(decodeURIComponent(req.headers['risu-header']))
+        : req.headers;
+    const header = normalizeForwardHeaders(rawHeader);
     if (req.headers['x-risu-tk'] && !header['x-risu-tk']) {
         header['x-risu-tk'] = req.headers['x-risu-tk'];
     }
@@ -3356,9 +3365,13 @@ const reverseProxyFunc = async (req, res, next) => {
         // send response status to client
         res.status(originalResponse.status);
         // send response body to client
-        const originalBody = Readable.fromWeb(originalResponse.body);
-        originalBody.once('error', proxyAbort.markUpstreamFailure);
-        await pipeline(originalBody, res, { signal: proxyAbort.signal });
+        if (originalResponse.body) {
+            const originalBody = Readable.fromWeb(originalResponse.body);
+            originalBody.once('error', proxyAbort.markUpstreamFailure);
+            await pipeline(originalBody, res, { signal: proxyAbort.signal });
+        } else {
+            res.end();
+        }
 
 
     }
@@ -3389,82 +3402,7 @@ const reverseProxyFunc = async (req, res, next) => {
     }
 }
 
-const reverseProxyFunc_get = async (req, res, next) => {
-    if(!await checkAuth(req, res)){
-        return;
-    }
-    
-    const urlParam = req.headers['risu-url'] ? decodeURIComponent(req.headers['risu-url']) : req.query.url;
-
-    if (!urlParam) {
-        res.status(400).send({
-            error:'URL has no param'
-        });
-        return;
-    }
-    const timeoutMs = getRequestTimeoutMs(req.headers['risu-timeout-ms']);
-    const timeout = createTimeoutController(timeoutMs);
-    let originalResponse;
-    try {
-    const header = req.headers['risu-header'] ? JSON.parse(decodeURIComponent(req.headers['risu-header'])) : req.headers;
-    if (req.headers['x-risu-tk'] && !header['x-risu-tk']) {
-        header['x-risu-tk'] = req.headers['x-risu-tk'];
-    }
-    if (req.headers['risu-location'] && !header['risu-location']) {
-        header['risu-location'] = req.headers['risu-location'];
-    }
-    if(!header['x-forwarded-for']){
-        header['x-forwarded-for'] = req.ip
-    }
-        // make request to original server
-        originalResponse = await fetch(urlParam, {
-            method: 'GET',
-            headers: header,
-            signal: timeout.signal
-        });
-        // get response body as stream
-        const originalBody = originalResponse.body;
-        // get response headers
-        const head = new Headers(originalResponse.headers);
-        head.delete('content-security-policy');
-        head.delete('content-security-policy-report-only');
-        head.delete('clear-site-data');
-        head.delete('Cache-Control');
-        head.delete('Content-Encoding');
-        // Node's fetch already decompressed the body, so the upstream
-        // (compressed) Content-Length no longer matches and would truncate the
-        // response. Drop it and let the body stream out chunked.
-        head.delete('Content-Length');
-        const headObj = {};
-        for (let [k, v] of head) {
-            headObj[k] = v;
-        }
-        // send response headers to client
-        res.header(headObj);
-        // send response status to client
-        res.status(originalResponse.status);
-        // send response body to client
-        await pipeline(originalResponse.body, res);
-    }
-    catch (err) {
-        if (err?.name === 'AbortError') {
-            if (!res.headersSent) {
-                res.status(504).send({
-                    error: timeoutMs
-                        ? `Proxy request timed out after ${timeoutMs}ms`
-                        : 'Proxy request aborted'
-                });
-            } else {
-                res.end();
-            }
-            return;
-        }
-        next(err);
-        return;
-    } finally {
-        timeout.cleanup();
-    }
-}
+const reverseProxyFunc_get = reverseProxyFunc;
 
 let accessTokenCache = {
     token: null,
@@ -3528,6 +3466,11 @@ async function getSionywAccessToken() {
 }
 
 
+const ALLOWED_HUB_ORIGINS = new Set([
+    new URL(hubURL).origin,
+    'https://nightly.sv.risuai.xyz',
+]);
+
 async function hubProxyFunc(req, res) {
     const excludedHeaders = [
         'content-encoding',
@@ -3536,37 +3479,39 @@ async function hubProxyFunc(req, res) {
     ];
 
     try {
+        const hubOrigin = new URL(hubURL).origin;
         let externalURL = '';
 
         const pathHeader = req.headers['x-risu-node-path'];
         if (pathHeader) {
             const decodedPath = decodeURIComponent(pathHeader);
-            externalURL = decodedPath;
+            let parsedTarget;
+            try {
+                parsedTarget = new URL(decodedPath);
+            } catch {
+                return res.status(400).send({ error: 'Invalid hub proxy target URL' });
+            }
+            if ((parsedTarget.protocol !== 'https:' && parsedTarget.protocol !== 'http:') || !ALLOWED_HUB_ORIGINS.has(parsedTarget.origin)) {
+                return res.status(403).send({ error: 'Disallowed hub proxy target origin' });
+            }
+            externalURL = parsedTarget.toString();
         } else {
             const pathAndQuery = req.originalUrl.replace(/^\/hub-proxy/, '');
             externalURL = hubURL + pathAndQuery;
         }
-        
-        const headersToSend = { ...req.headers };
-        delete headersToSend.host;
-        delete headersToSend.connection;
-        delete headersToSend['content-length'];
-        delete headersToSend['x-risu-node-path'];
 
-        const hubOrigin = new URL(hubURL).origin;
+        const headersToSend = normalizeForwardHeaders(req.headers);
+        delete headersToSend['x-risu-node-path'];
         headersToSend.origin = hubOrigin;
 
-        //if Authorization header is "Server-Auth, set the token to be Server-Auth
-        if(headersToSend['Authorization'] === 'X-Node-Server-Auth'){
-            //this requires password auth
-            if(!await checkAuth(req, res)){
+        const authVal = headersToSend['authorization'] || headersToSend['Authorization'];
+        if (authVal === 'X-Node-Server-Auth') {
+            if (!await checkAuth(req, res)) {
                 return;
             }
-
-            headersToSend['Authorization'] = "Bearer " + await getSionywAccessToken();
-            delete headersToSend['risu-auth'];
+            headersToSend['authorization'] = 'Bearer ' + await getSionywAccessToken();
+            delete headersToSend['Authorization'];
         }
-        
         
         const response = await fetch(externalURL, {
             method: req.method,
@@ -3586,9 +3531,16 @@ async function hubProxyFunc(req, res) {
         res.status(response.status);
 
         if (response.status >= 300 && response.status < 400 && response.headers.get('location')) {
-            const redirectUrl = response.headers.get('location');
+            const redirectUrl = new URL(response.headers.get('location'), externalURL);
+            if (redirectUrl.protocol !== 'https:' && redirectUrl.protocol !== 'http:') {
+                return res.status(502).send({ error: 'Invalid redirect protocol' });
+            }
             const newHeaders = { ...headersToSend };
-            const redirectResponse = await fetch(redirectUrl, {
+            if (redirectUrl.origin !== new URL(externalURL).origin) {
+                delete newHeaders['authorization'];
+                delete newHeaders['Authorization'];
+            }
+            const redirectResponse = await fetch(redirectUrl.toString(), {
                 method: req.method,
                 headers: newHeaders,
                 body: req.method !== 'GET' && req.method !== 'HEAD' ? req.body : undefined,
@@ -3628,7 +3580,7 @@ async function hubProxyFunc(req, res) {
 
 app.get('/proxy', reverseProxyFunc_get);
 app.get('/proxy2', reverseProxyFunc_get);
-app.get('/hub-proxy/*', hubProxyFunc);
+app.get('/hub-proxy/*', sessionAuthMiddleware, hubProxyFunc);
 
 app.post('/proxy', reverseProxyFunc);
 app.post('/proxy2', reverseProxyFunc);
@@ -3638,7 +3590,7 @@ app.patch('/proxy', reverseProxyFunc);
 app.patch('/proxy2', reverseProxyFunc);
 app.delete('/proxy', reverseProxyFunc);
 app.delete('/proxy2', reverseProxyFunc);
-app.post('/hub-proxy/*', hubProxyFunc);
+app.post('/hub-proxy/*', sessionAuthMiddleware, hubProxyFunc);
 
 // --- Proxy Stream Job endpoints ---
 app.post('/proxy-stream-jobs', async (req, res) => {
@@ -3750,7 +3702,14 @@ app.post('/api/login', loginRouteLimiter, async (req, res) => {
         res.status(400).send({error: 'Password not set'})
         return;
     }
-    if(req.body.password && req.body.password.trim() === password.trim()){
+    const candidate = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    const expected = password.trim();
+    const candidateBuf = Buffer.from(candidate, 'utf8');
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    const matches = candidate.length > 0
+        && candidateBuf.length === expectedBuf.length
+        && nodeCrypto.timingSafeEqual(candidateBuf, expectedBuf);
+    if(matches){
         res.send({status:'success', token: createServerJwt()})
     }
     else{
@@ -3779,11 +3738,6 @@ app.get('/api/session/lock-status', async (req, res) => {
     res.json({ state: sessionLock.peek(typeof id === 'string' ? id : '') })
 })
 
-app.get('/api/external-edit/status', async (req, res) => {
-    if (!await checkAuth(req, res)) return
-    res.json(externalEditSession.status())
-})
-
 app.get('/api/live-files/events', sessionAuthMiddleware, (req, res) => liveFileEvents.connect(req, res))
 
 // Reads one character's assets folder once (external monitoring is retired): files
@@ -3795,8 +3749,8 @@ app.post('/api/live-files/scan-assets', async (req, res, next) => {
     if (!checkActiveSession(req, res)) return
     try {
         await queueStorageOperation(async () => {
-            if (externalEditSession.isActive() || liveFilesAdoption) {
-                return res.status(409).json({ code: 'LIVE_FILES_BUSY', error: 'Finish external editing or pending recovery before scanning assets' })
+            if (liveFilesAdoption) {
+                return res.status(409).json({ code: 'LIVE_FILES_BUSY', error: 'Finish pending recovery before scanning assets' })
             }
             // Persist acknowledged writes first so the scan's baseline is the saved state.
             await flushPendingDbWithinQueue({ materialize: false })
@@ -3832,8 +3786,8 @@ app.post('/api/live-files/monitoring', async (req, res, next) => {
     if (!checkActiveSession(req, res)) return
     try {
         await queueStorageOperation(async () => {
-            if (externalEditSession.isActive() || liveFilesAdoption) {
-                return res.status(409).json({ error: 'Finish external editing or pending recovery before changing monitoring' })
+            if (liveFilesAdoption) {
+                return res.status(409).json({ error: 'Finish pending recovery before changing monitoring' })
             }
             if (req.body.enabled && !liveCharacterFiles.isEnabled()) {
                 // Do not merge pending acknowledged writes against a newly created
@@ -3868,7 +3822,6 @@ app.post('/api/live-files/sync', async (req, res, next) => {
             let errorMessage
             try {
                 await adoptSettledExternalProjection(true)
-                if (externalEditSession.isActive()) await externalEditSession.finish()
             } catch (error) { errorMessage = String(error?.message || error) }
             // Do not expose partial data or advance the client's acknowledgement
             // after a failed validation. The next poll retries the same files.
@@ -3967,33 +3920,6 @@ app.post('/api/external-changes/resolve', async (req, res, next) => {
     } catch (error) { next(error) }
 })
 
-app.post('/api/external-edit/start', async (req, res, next) => {
-    if (!await checkAuth(req, res)) return
-    if (!checkActiveSession(req, res)) return
-    try {
-        await queueStorageOperation(async () => {
-            if (!liveCharacterFiles.isEnabled()) {
-                return res.status(409).json({ error: 'Enable external file monitoring before starting external editing' })
-            }
-            res.json(await externalEditSession.start())
-        })
-    } catch (error) {
-        next(error)
-    }
-})
-
-app.post('/api/external-edit/finish', async (req, res, next) => {
-    if (!await checkAuth(req, res)) return
-    if (!checkActiveSession(req, res)) return
-    try {
-        await queueStorageOperation(async () => {
-            res.json(await externalEditSession.finish())
-        })
-    } catch (error) {
-        next(error)
-    }
-})
-
 // ── Session cookie issuance (F-0) ──────────────────────────────────────────
 // Called once after JWT auth succeeds. Issues a long-lived cookie so that
 // <img src="/api/asset/..."> requests can be authenticated without JS.
@@ -4078,9 +4004,18 @@ async function generateThumbnail(buffer) {
     }
 }
 
+const ALLOWED_ASSET_KEY_PREFIXES = ['assets/', 'inlay/', 'inlay_thumb/', 'bgm/'];
+const PRIVATE_IMMUTABLE_CACHE = 'private, max-age=31536000, immutable';
+
 app.get('/api/asset/:hexKey', sessionAuthMiddleware, async (req, res) => {
     try {
+        if (!isHex(req.params.hexKey)) {
+            return res.status(400).end();
+        }
         const key = Buffer.from(req.params.hexKey, 'hex').toString('utf-8')
+        if (!ALLOWED_ASSET_KEY_PREFIXES.some(prefix => key.startsWith(prefix))) {
+            return res.status(403).end();
+        }
 
         if (key.startsWith('inlay/')) {
             const id = key.slice('inlay/'.length)
@@ -4088,11 +4023,11 @@ app.get('/api/asset/:hexKey', sessionAuthMiddleware, async (req, res) => {
             if (file) {
                 const etag = `"${Math.floor(file.mtimeMs)}"`
                 if (req.headers['if-none-match'] === etag) {
-                    return res.status(304).set('Cache-Control', 'public, max-age=31536000, immutable').end()
+                    return res.status(304).set('Cache-Control', PRIVATE_IMMUTABLE_CACHE).end()
                 }
                 res.set({
                     'Content-Type': file.mime,
-                    'Cache-Control': 'public, max-age=31536000, immutable',
+                    'Cache-Control': PRIVATE_IMMUTABLE_CACHE,
                     'ETag': etag,
                 })
                 return res.send(file.buffer)
@@ -4110,12 +4045,12 @@ app.get('/api/asset/:hexKey', sessionAuthMiddleware, async (req, res) => {
             if (!file) return res.status(404).set('Cache-Control', 'no-store').end()
             const etag = `"thumb-${Math.floor(file.mtimeMs)}"`
             if (req.headers['if-none-match'] === etag) {
-                return res.status(304).set('Cache-Control', 'public, max-age=31536000, immutable').end()
+                return res.status(304).set('Cache-Control', PRIVATE_IMMUTABLE_CACHE).end()
             }
             const thumb = await generateThumbnail(file.buffer)
             res.set({
                 'Content-Type': 'image/webp',
-                'Cache-Control': 'public, max-age=31536000, immutable',
+                'Cache-Control': PRIVATE_IMMUTABLE_CACHE,
                 'ETag': etag,
             })
             return res.send(thumb)
@@ -4127,7 +4062,7 @@ app.get('/api/asset/:hexKey', sessionAuthMiddleware, async (req, res) => {
 
         const etag = `"${updatedAt}"`
         if (req.headers['if-none-match'] === etag) {
-            return res.status(304).set('Cache-Control', 'public, max-age=31536000, immutable').end()
+            return res.status(304).set('Cache-Control', PRIVATE_IMMUTABLE_CACHE).end()
         }
 
         const data = kvGet(key)
@@ -4136,7 +4071,7 @@ app.get('/api/asset/:hexKey', sessionAuthMiddleware, async (req, res) => {
         const { binary, contentType } = resolveAssetPayload(key, data)
         res.set({
             'Content-Type': contentType,
-            'Cache-Control': 'public, max-age=31536000, immutable',
+            'Cache-Control': PRIVATE_IMMUTABLE_CACHE,
             'ETag': etag,
         })
         res.send(binary)
@@ -4246,8 +4181,12 @@ app.post('/api/model-preset/google-service-account/token', async (req, res) => {
 
 app.post('/api/set_password', async (req, res) => {
     if(password === ''){
-        password = req.body.password
-        writeFileSync(passwordPath, password, 'utf-8')
+        const nextPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+        if (!nextPassword) {
+            return res.status(400).send({ error: 'Password must be a non-empty string' });
+        }
+        password = nextPassword;
+        writeFileSync(passwordPath, password, 'utf-8');
         res.send({status: 'success'})
     }
     else{
@@ -4269,7 +4208,7 @@ async function prepareDatabaseRead(filePath, key, options = {}) {
     if (options.flush === true) await flushPendingDbWithinQueue({ materialize: false, adoptExternal: true });
     // Preserve the legacy migration lane for imported or invalidated databases.
     // Writes still hydrate the complete chat store before any reassembly.
-    if (canonicalProjectionReady && isRemoteMigrationDone() && !externalEditSession.isActive()) {
+    if (canonicalProjectionReady && isRemoteMigrationDone()) {
         try {
             const stripped = normalizeJSON(userDataRepository.loadStartupDatabase());
             if (normalizeOrphanFolderIds(stripped)) throw new Error('Legacy folder migration required');
@@ -4320,14 +4259,6 @@ function sendCanonicalProjectionConflict(res, adopted) {
     });
 }
 
-function sendExternalEditModeLocked(res) {
-    res.status(409).send({
-        error: 'Browser saving is paused for external file editing',
-        code: 'EXTERNAL_EDIT_MODE',
-        externalEditMode: true,
-    });
-}
-
 app.get('/api/read', async (req, res, next) => {
     if(!await checkAuth(req, res)){
         return;
@@ -4349,9 +4280,8 @@ app.get('/api/read', async (req, res, next) => {
         // Adopt canonical edits and capture the matching compatibility bytes
         // and cache state under one writer queue operation.
         if (key === 'database/database.bin') {
-            const shouldFlush = !externalEditSession.isActive();
             prepared = await queueStorageOperation(async () => {
-                return await prepareDatabaseRead(filePath, key, { flush: shouldFlush });
+                return await prepareDatabaseRead(filePath, key, { flush: true });
             });
             value = prepared.value;
         } else {
@@ -4529,7 +4459,7 @@ app.get('/api/remove', async (req, res, next) => {
     if(!await checkAuth(req, res)){
         return;
     }
-    if (refuseDuringAccountImport(res)) return;
+    if (!checkActiveSession(req, res)) return;
     const filePath = req.headers['file-path'];
     if (!filePath) {
         res.status(400).send({ error:'File path required' });
@@ -4548,7 +4478,11 @@ app.get('/api/remove', async (req, res, next) => {
                 if (key === 'database/database.bin') {
                     currentEtag = dbEtag;
                     if (!currentEtag) {
-                        currentEtag = ifMatch;
+                        const existingDb = await readStorageItemPayload(key);
+                        if (existingDb && existingDb.length > 0) {
+                            currentEtag = computeBufferEtag(Buffer.from(existingDb));
+                            dbEtag = currentEtag;
+                        }
                     }
                 } else {
                     const currentValue = await readStorageItemPayload(key);
@@ -4574,6 +4508,9 @@ app.get('/api/remove', async (req, res, next) => {
                 await fs.unlink(getInlaySidecarPath(key.slice('inlay_info/'.length))).catch(() => {});
             }
             kvDel(key);
+            if (key === 'database/database.bin') {
+                invalidateDbCache();
+            }
             res.send({ success: true });
         });
     } catch (error) {
@@ -4649,13 +4586,13 @@ app.get('/api/logs', async (req, res, next) => {
             excludeOrigins: parseCsv(req.query.exclude_origins),
             excludeBackground: req.query.exclude_background === '1',
         };
-        const rows = queryLogs({
+        const { rows, total } = queryLogsWithTotal({
             ...filterArgs,
             beforeId: req.query.before_id ? Number(req.query.before_id) : undefined,
             limit: req.query.limit ? Number(req.query.limit) : undefined,
         });
         // total reflects rows matching the same filter — pagination math depends on it.
-        res.send({ success: true, content: rows, total: countLogs(filterArgs) });
+        res.send({ success: true, content: rows, total });
     } catch (error) {
         next(error);
     }
@@ -4686,18 +4623,21 @@ app.get('/api/storage-diagnostics/report', async (req, res, next) => {
     });
 }
 
+async function prepareStorageTransitionDatabase() {
+    if (!canonicalProjectionReady || canonicalProjectionSync.hasExternalChanges()) return null;
+    await flushPendingDbWithinQueue({ materialize: false });
+    if (!canonicalProjectionReady || canonicalProjectionSync.hasExternalChanges()) return null;
+    return userDataRepository.exportLegacyDatabase();
+}
+
 require('./character-asset-routes.cjs').registerCharacterAssetRoutes(app, {
     auth: checkAuth,
     activeSession: checkActiveSession,
     queue: queueStorageOperation,
     assets: characterAssets,
     readSource: kvGet,
-    prepare: async () => {
-        if (externalEditSession.isActive() || !canonicalProjectionReady || canonicalProjectionSync.hasExternalChanges()) return null;
-        await flushPendingDbWithinQueue({ materialize: false });
-        if (!canonicalProjectionReady || canonicalProjectionSync.hasExternalChanges()) return null;
-        return userDataRepository.exportLegacyDatabase();
-    },
+    kv: { restoreRetiredAssets },
+    prepare: prepareStorageTransitionDatabase,
 });
 
 require('./character-package-routes.cjs').registerCharacterPackageRoutes(app, {
@@ -4713,12 +4653,7 @@ require('./character-package-routes.cjs').registerCharacterPackageRoutes(app, {
     assets: characterAssets,
     readSource: kvGet,
     kv: { retireAssets, restoreRetiredAssets, retiredStatus, assetStoreShare },
-    prepare: async () => {
-        if (externalEditSession.isActive() || !canonicalProjectionReady || canonicalProjectionSync.hasExternalChanges()) return null;
-        await flushPendingDbWithinQueue({ materialize: false });
-        if (!canonicalProjectionReady || canonicalProjectionSync.hasExternalChanges()) return null;
-        return userDataRepository.exportLegacyDatabase();
-    },
+    prepare: prepareStorageTransitionDatabase,
 });
 
 require('./asset-store-routes.cjs').registerAssetStoreRoutes(app, {
@@ -4736,12 +4671,7 @@ require('./module-asset-routes.cjs').registerModuleAssetRoutes(app, {
     recordTransition: event => saveObservation.record(event),
     assets: characterAssets,
     kv: { retireAssets, restoreRetiredAssets, retiredStatus, retiredSummary, assetStoreShare },
-    prepare: async () => {
-        if (externalEditSession.isActive() || !canonicalProjectionReady || canonicalProjectionSync.hasExternalChanges()) return null;
-        await flushPendingDbWithinQueue({ materialize: false });
-        if (!canonicalProjectionReady || canonicalProjectionSync.hasExternalChanges()) return null;
-        return userDataRepository.exportLegacyDatabase();
-    },
+    prepare: prepareStorageTransitionDatabase,
 });
 
 app.delete('/api/logs', async (req, res, next) => {
@@ -4787,10 +4717,6 @@ app.post('/api/write', async (req, res, next) => {
             const key = Buffer.from(filePath, 'hex').toString('utf-8');
 
             if (key === 'database/database.bin') {
-                if (externalEditSession.isActive()) {
-                    sendExternalEditModeLocked(res);
-                    return;
-                }
                 const reviewCheck = checkExternalChangesAwaitingReview();
                 if (reviewCheck.pending) {
                     sendExternalChangesPending(res);
@@ -4809,7 +4735,11 @@ app.post('/api/write', async (req, res, next) => {
                 if (key === 'database/database.bin') {
                     currentEtag = dbEtag;
                     if (!currentEtag) {
-                        currentEtag = ifMatch;
+                        const existingDb = await readStorageItemPayload(key);
+                        if (existingDb && existingDb.length > 0) {
+                            currentEtag = computeBufferEtag(Buffer.from(existingDb));
+                            dbEtag = currentEtag;
+                        }
                     }
                 } else {
                     const currentValue = await readStorageItemPayload(key);
@@ -4904,11 +4834,6 @@ app.post('/api/write', async (req, res, next) => {
                     const mergedContent = encodeRisuSaveLegacyBuffer(fullDb);
                     metrics.encodeMs = elapsedMs(phaseStartedAt);
                     metrics.databaseBytes = mergedContent.length;
-                    // Re-init chat store from merged result
-                    errorStage = 'refresh-chat-store';
-                    phaseStartedAt = performance.now();
-                    initChatStore(fullDb);
-                    metrics.refreshMs = elapsedMs(phaseStartedAt);
                     errorStage = 'kv-write';
                     phaseStartedAt = performance.now();
                     kvSet(key, mergedContent);
@@ -4917,6 +4842,11 @@ app.post('/api/write', async (req, res, next) => {
                     phaseStartedAt = performance.now();
                     persistCanonicalProjection(fullDb, { operationId, trigger: 'full-write' });
                     metrics.canonicalSyncMs = elapsedMs(phaseStartedAt);
+                    // Re-init chat store only after disk persistence succeeds.
+                    errorStage = 'refresh-chat-store';
+                    phaseStartedAt = performance.now();
+                    initChatStore(fullDb);
+                    metrics.refreshMs = elapsedMs(phaseStartedAt);
                     saveObservation.record({
                         kind: 'compatibility-persist', trigger: 'full-write', outcome: 'success',
                         operationId, durationMs: elapsedMs(startedAt), overlappingPersists, ...metrics,
@@ -4984,10 +4914,6 @@ app.post('/api/db/flush', async (req, res, next) => {
 }, async (req, res, next) => {
     try {
         await queueStorageOperation(async () => {
-            if (externalEditSession.isActive()) {
-                res.send({ success: true, paused: true, etag: dbEtag ?? undefined });
-                return;
-            }
             // Nothing is written until the user reviews the external edits. Say
             // so instead of reporting a flush that did not happen.
             const reviewCheck = checkExternalChangesAwaitingReview();
@@ -5011,10 +4937,6 @@ app.post('/api/db/flush', async (req, res, next) => {
 
 // ─── Patch sync endpoint ──────────────────────────────────────────────────────
 app.post('/api/patch', async (req, res, next) => {
-    if (!enablePatchSync) {
-        res.status(404).send({ error: 'Patch sync is not enabled' });
-        return;
-    }
     if(!await checkAuth(req, res)){
         return;
     }
@@ -5037,10 +4959,6 @@ app.post('/api/patch', async (req, res, next) => {
             const decodedKey = Buffer.from(filePath, 'hex').toString('utf-8');
 
             if (decodedKey === 'database/database.bin') {
-                if (externalEditSession.isActive()) {
-                    sendExternalEditModeLocked(res);
-                    return;
-                }
                 const reviewCheck = checkExternalChangesAwaitingReview();
                 if (reviewCheck.pending) {
                     sendExternalChangesPending(res);
@@ -6239,7 +6157,7 @@ function restoreColdStorageChat(chat) {
 // GET /api/chat-content/:chaId/:chatIndex/page — retrieve a bounded chat page.
 function readCanonicalChatBeforeHydration(chaId, chatIndex) {
     if (fullChatStore || !canonicalProjectionReady || !isRemoteMigrationDone()
-        || externalEditSession.isActive() || canonicalProjectionSync.hasExternalChanges()) return null;
+        || canonicalProjectionSync.hasExternalChanges()) return null;
     try {
         return userDataRepository.loadIndexedChat(chaId, chatIndex);
     } catch (error) {
@@ -6296,7 +6214,7 @@ app.get('/api/chat-preview/:chaId/:chatIndex', async (req, res, next) => {
         const expectedChatId = req.headers['x-chat-id'];
         let preview = null;
         if (!fullChatStore && canonicalProjectionReady && isRemoteMigrationDone()
-            && !externalEditSession.isActive() && !canonicalProjectionSync.hasExternalChanges()) {
+            && !canonicalProjectionSync.hasExternalChanges()) {
             try {
                 preview = userDataRepository.loadIndexedChatPreview(chaId, chatIndex);
             } catch (error) {
@@ -6392,10 +6310,6 @@ async function saveChatContentHandler(req, res, next) {
     if (!checkActiveSession(req, res)) return;
     try {
         await queueStorageOperation(async () => {
-            if (externalEditSession.isActive()) {
-                sendExternalEditModeLocked(res);
-                return;
-            }
             const reviewCheck = checkExternalChangesAwaitingReview();
             if (reviewCheck.pending) {
                 sendExternalChangesPending(res);
@@ -7681,12 +7595,11 @@ app.post('/api/self-update', async (req, res) => {
             return;
         }
 
-        // 5. Replace files (Unix)
+        // 5. Replace files (Unix — Windows already returned above via stageWindowsUpdate)
         // Stop tunnel before replacing files to avoid file lock issues
         stopTunnel();
         send('replacing', null, 'Replacing files...');
         const appDir = process.cwd();
-        const isWin = process.platform === 'win32';
         const updateTmp = path.join(appDir, '.update-tmp');
 
         // Restore from a previous interrupted update if leftover exists
@@ -7709,7 +7622,6 @@ app.post('/api/self-update', async (req, res) => {
 
         // Keep set — matches updater.cjs + user data/config that must survive updates
         const keep = new Set(['save', 'backups', '.installed-version', '.update-tmp', 'scripts', '.env', '.npmrc', '.portable', 'update.log']);
-        if (isWin) keep.add('bin');
 
         // Phase 1: move old files to backup — rollback immediately on any failure
         const backupDir = path.join(updateTmp, 'backup');
@@ -7727,9 +7639,7 @@ app.post('/api/self-update', async (req, res) => {
                 logger.error(`[Update] Failed to back up ${e}: ${backupErr.message}`);
                 console.log('[Update] Restoring files already moved to backup...');
                 await restoreBackup(backupDir, appDir);
-                throw new Error(isWin
-                    ? 'Update failed: some files are in use. Close RisuAI first, then try again.'
-                    : 'Update failed: some files are in use. Stop the server first, then try again.');
+                throw new Error('Update failed: some files are in use. Stop the server first, then try again.');
             }
         }
 
@@ -7772,25 +7682,12 @@ app.post('/api/self-update', async (req, res) => {
             }
         } catch { /* no scripts in release */ }
 
-        // Phase 4 (Windows): stage bin/ for restart script to apply after exit
-        if (isWin) {
-            const newBin = path.join(sourceDir, 'bin');
-            const stagedBin = path.join(updateTmp, 'new-bin');
-            await fs.rm(stagedBin, { recursive: true, force: true }).catch(() => {});
-            await fs.cp(newBin, stagedBin, { recursive: true });
-            // Version marker — finalized after bin/ is applied
-            await fs.writeFile(path.join(updateTmp, 'latest-version'), `v${targetVersion}`);
-        } else {
-            await fs.writeFile(path.join(appDir, '.installed-version'), `v${targetVersion}`);
-        }
+        await fs.writeFile(path.join(appDir, '.installed-version'), `v${targetVersion}`);
 
-        // Cleanup temp download (not .update-tmp — that stays on Windows for bin/ post-step)
-        // Awaited so the restart exit cannot cut the deletion short.
+        // Cleanup temp download and update staging (awaited so exit cannot cut deletion short).
         await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
         tmpDir = null;
-        if (!isWin) {
-            fs.rm(updateTmp, { recursive: true, force: true }).catch(() => {});
-        }
+        fs.rm(updateTmp, { recursive: true, force: true }).catch(() => {});
 
         send('restarting', 100, 'Update complete. Restarting...');
         res.end();
@@ -7912,14 +7809,18 @@ app.post('/api/tunnel/start', async (req, res) => {
     res.json({ status: 'starting' });
 });
 
-function startTunnelProcess(cfPath) {
+function startTunnelProcess(cfPath, attempt = 0) {
     const port = process.env.PORT || DEFAULT_PORT;
     tunnelStatus = 'starting';
     tunnelError = null;
     tunnelUrl = null;
 
+    const args = attempt > 0
+        ? ['tunnel', '--edge-ip-version', '4', '--protocol', 'auto', '--url', 'http://localhost:' + port]
+        : ['tunnel', '--protocol', 'auto', '--url', 'http://localhost:' + port];
+
     try {
-        tunnelProcess = spawn(cfPath, ['tunnel', '--protocol', 'auto', '--url', 'http://localhost:' + port], {
+        tunnelProcess = spawn(cfPath, args, {
             stdio: ['ignore', 'pipe', 'pipe']
         });
 
@@ -7951,14 +7852,27 @@ function startTunnelProcess(cfPath) {
         });
 
         tunnelProcess.on('exit', (code) => {
+            if (tunnelStartTimeout) { clearTimeout(tunnelStartTimeout); tunnelStartTimeout = null; }
+            if (tunnelStatus === 'starting' && attempt === 0 && /status 429|Tunnelstore request failed/i.test(startupOutput)) {
+                console.log('[Tunnel] Quick tunnel provisioning returned 429, retrying with IPv4...');
+                tunnelProcess = null;
+                startTunnelProcess(cfPath, 1);
+                return;
+            }
             if (tunnelStatus === 'running' || tunnelStatus === 'starting') {
                 console.log(`[Tunnel] Process exited with code ${code}`);
+                const errorLine = startupOutput
+                    .split(/\r?\n/)
+                    .map((line) => line.trim())
+                    .filter((line) => line && !/^\d{4}-\d{2}-\d{2}T\S+\s+INF\b/.test(line))
+                    .pop();
                 tunnelStatus = 'error';
-                tunnelError = `cloudflared exited unexpectedly (code ${code})`;
+                tunnelError = errorLine
+                    ? `cloudflared exited unexpectedly (code ${code}): ${errorLine}`
+                    : `cloudflared exited unexpectedly (code ${code})`;
             }
             tunnelProcess = null;
             tunnelUrl = null;
-            if (tunnelStartTimeout) { clearTimeout(tunnelStartTimeout); tunnelStartTimeout = null; }
         });
 
         tunnelStartTimeout = setTimeout(() => {

@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
-import { createMemoryAnalysisRunner, type MemoryAnalysisModelRequest } from './risubard-memory-analysis'
+import { createMemoryAnalysisRunner, type MemoryAnalysisModelRequest } from '../../src/ts/risubard/analysis/memoryAnalysis'
 import { canonicalTurnFailureWarning, canonicalTurnNeedsRetry } from '../../src/ts/risubard/canonicalTurnReceipt'
 import type { ModelResponse } from '../../packages/risubard-core/src/modelResponse'
 
@@ -166,5 +166,185 @@ describe('canonical recovery boundaries', () => {
         })
         await expect(runner.run(input, controller.signal)).rejects.toThrow()
         expect(saved).toEqual([])
+    })
+
+    test('retries multiple omitted or failed targets from a partial batch together instead of one call each', async () => {
+        const titles = ['A', 'B', 'C', 'D', 'E', 'F']
+        const documents = titles.map((title) => ({
+            id: `character.${title.toLowerCase()}`, type: 'character' as const, title,
+            relativePath: `characters/${title}.md`, content: `## ${title}\n\n### Current State\n\nUnsafe.`,
+            contentHash: `${title}-original`, sourceMessageIds: [],
+        }))
+        const saved: string[] = []
+        const callTargets: string[][] = []
+        const runner = createMemoryAnalysisRunner({
+            nativeV2Analysis: true,
+            memoryService: { loadState: vi.fn(), applyDelta: vi.fn() },
+            markdownWikiService: {
+                inquire: vi.fn(async () => ({ graphRevision: 0, sources: [] })),
+                loadDocuments: vi.fn(async () => documents),
+                saveConfirmedTurn: vi.fn(async () => undefined),
+                saveCanonicalDocument: vi.fn(async (value: any) => {
+                    saved.push(value.title)
+                    return {
+                        ...documents.find((document) => document.id === value.documentId)!,
+                        content: value.markdown, contentHash: 'updated',
+                    }
+                }),
+            },
+            onError: vi.fn(),
+            analyze: async (request) => {
+                if (request.format === 'memory-draft') {
+                    return JSON.stringify({
+                        schemaVersion: 1, title: 'Safety', establishedEvents: ['Everyone is safe.'],
+                        stateChanges: [], characterKnowledge: [], persistentFacts: [], openContinuity: [],
+                        canonicalUpdateCandidates: documents.map((document) => ({
+                            type: document.type, title: document.title, reason: 'Now safe',
+                            action: 'update', targetDocumentId: document.id, confidence: 1,
+                        })),
+                    })
+                }
+                const current = JSON.parse(request.input).targets as Array<{ target: { title: string } }>
+                callTargets.push(current.map((entry) => entry.target.title))
+                // First batch returns only 2 valid entries, 1 invalid entry, and omits 3 targets.
+                if (current.length === 6) {
+                    return batch([
+                        { candidateIndex: 0, sections: statePatch('Safe A.') },
+                        { candidateIndex: 1, sections: statePatch('Safe B.') },
+                        { candidateIndex: 2, sections: [{ heading: 'Current State', operation: 'delete', content: 'Invalid' }] },
+                    ])
+                }
+                return batch(current.map((entry, candidateIndex) => ({
+                    candidateIndex, sections: statePatch(`Safe ${entry.target.title}.`),
+                })))
+            },
+        })
+
+        const result = await runner.run(input)
+        expect(callTargets).toEqual([
+            ['A', 'B', 'C', 'D', 'E', 'F'],
+            ['C', 'D', 'E', 'F'],
+        ])
+        expect(saved).toEqual(titles)
+        expect(result.canonicalReceipt?.warnings).toEqual([])
+    })
+
+    test('splits a grouped partial-failure retry in halves when the grouped retry yields no valid targets', async () => {
+        const titles = ['A', 'B', 'C', 'D', 'E', 'F']
+        const documents = titles.map((title) => ({
+            id: `character.${title.toLowerCase()}`, type: 'character' as const, title,
+            relativePath: `characters/${title}.md`, content: `## ${title}\n\n### Current State\n\nUnsafe.`,
+            contentHash: `${title}-original`, sourceMessageIds: [],
+        }))
+        const saved: string[] = []
+        const callTargets: string[][] = []
+        const runner = createMemoryAnalysisRunner({
+            nativeV2Analysis: true,
+            memoryService: { loadState: vi.fn(), applyDelta: vi.fn() },
+            markdownWikiService: {
+                inquire: vi.fn(async () => ({ graphRevision: 0, sources: [] })),
+                loadDocuments: vi.fn(async () => documents),
+                saveConfirmedTurn: vi.fn(async () => undefined),
+                saveCanonicalDocument: vi.fn(async (value: any) => {
+                    saved.push(value.title)
+                    return {
+                        ...documents.find((document) => document.id === value.documentId)!,
+                        content: value.markdown, contentHash: 'updated',
+                    }
+                }),
+            },
+            onError: vi.fn(),
+            analyze: async (request) => {
+                if (request.format === 'memory-draft') {
+                    return JSON.stringify({
+                        schemaVersion: 1, title: 'Safety', establishedEvents: ['Everyone is safe.'],
+                        stateChanges: [], characterKnowledge: [], persistentFacts: [], openContinuity: [],
+                        canonicalUpdateCandidates: documents.map((document) => ({
+                            type: document.type, title: document.title, reason: 'Now safe',
+                            action: 'update', targetDocumentId: document.id, confidence: 1,
+                        })),
+                    })
+                }
+                const current = JSON.parse(request.input).targets as Array<{ target: { title: string } }>
+                callTargets.push(current.map((entry) => entry.target.title))
+                if (current.length === 6) {
+                    return batch([
+                        { candidateIndex: 0, sections: statePatch('Safe A.') },
+                        { candidateIndex: 1, sections: statePatch('Safe B.') },
+                    ])
+                }
+                if (current.length === 4) {
+                    return batch([])
+                }
+                return batch(current.map((entry, candidateIndex) => ({
+                    candidateIndex, sections: statePatch(`Safe ${entry.target.title}.`),
+                })))
+            },
+        })
+
+        const result = await runner.run(input)
+        expect(callTargets).toEqual([
+            ['A', 'B', 'C', 'D', 'E', 'F'],
+            ['C', 'D', 'E', 'F'],
+            ['C', 'D'],
+            ['E', 'F'],
+        ])
+        expect(saved).toEqual(titles)
+        expect(result.canonicalReceipt?.warnings).toEqual([])
+    })
+
+    test('does not fan out provider errors from a grouped partial-failure retry while keeping already valid targets', async () => {
+        const titles = ['A', 'B', 'C', 'D']
+        const documents = titles.map((title) => ({
+            id: `character.${title.toLowerCase()}`, type: 'character' as const, title,
+            relativePath: `characters/${title}.md`, content: `## ${title}\n\n### Current State\n\nUnsafe.`,
+            contentHash: `${title}-original`, sourceMessageIds: [],
+        }))
+        const saved: string[] = []
+        const callTargets: string[][] = []
+        const runner = createMemoryAnalysisRunner({
+            nativeV2Analysis: true,
+            memoryService: { loadState: vi.fn(), applyDelta: vi.fn() },
+            markdownWikiService: {
+                inquire: vi.fn(async () => ({ graphRevision: 0, sources: [] })),
+                loadDocuments: vi.fn(async () => documents),
+                saveConfirmedTurn: vi.fn(async () => undefined),
+                saveCanonicalDocument: vi.fn(async (value: any) => {
+                    saved.push(value.title)
+                    return {
+                        ...documents.find((document) => document.id === value.documentId)!,
+                        content: value.markdown, contentHash: 'updated',
+                    }
+                }),
+            },
+            onError: vi.fn(),
+            analyze: async (request) => {
+                if (request.format === 'memory-draft') {
+                    return JSON.stringify({
+                        schemaVersion: 1, title: 'Safety', establishedEvents: ['Everyone is safe.'],
+                        stateChanges: [], characterKnowledge: [], persistentFacts: [], openContinuity: [],
+                        canonicalUpdateCandidates: documents.map((document) => ({
+                            type: document.type, title: document.title, reason: 'Now safe',
+                            action: 'update', targetDocumentId: document.id, confidence: 1,
+                        })),
+                    })
+                }
+                const current = JSON.parse(request.input).targets as Array<{ target: { title: string } }>
+                callTargets.push(current.map((entry) => entry.target.title))
+                if (current.length === 4) {
+                    return batch([{ candidateIndex: 0, sections: statePatch('Safe A.') }])
+                }
+                throw new Error('timeout')
+            },
+        })
+
+        const result = await runner.run(input)
+        expect(callTargets).toEqual([
+            ['A', 'B', 'C', 'D'],
+            ['B', 'C', 'D'],
+        ])
+        expect(saved).toEqual(['A'])
+        expect(canonicalTurnNeedsRetry(result.canonicalReceipt!)).toBe(true)
+        expect(result.canonicalReceipt?.warnings).toHaveLength(3)
     })
 })

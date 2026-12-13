@@ -2,7 +2,7 @@
     import { onDestroy, onMount, tick, untrack } from 'svelte'
     import Sortable from 'sortablejs/modular/sortable.core.esm.js'
     import { v4 } from 'uuid'
-    import { BrushIcon, Maximize2Icon, PlusIcon, SparklesIcon } from '@lucide/svelte'
+    import { BrushIcon, CheckIcon, HandIcon, Maximize2Icon, PlusIcon, SparklesIcon, Trash2Icon, XIcon } from '@lucide/svelte'
     import { language } from 'src/lang'
     import SettingPage from 'src/lib/UI/GUI/SettingPage.svelte'
     import Help from 'src/lib/Others/Help.svelte'
@@ -70,8 +70,24 @@
     let personaBuilderTarget = $state<RisuPersona | null>(null)
     let portraitOpen = $state(false)
     let portraitTarget = $state<RisuPersona | null>(null)
+    let selectionMode = $state(false)
+    let multiSelectedIndices = $state<Set<number>>(new Set())
+    let lastMultiSelectIndex = $state<number | null>(null)
+    let marqueeRect = $state<{ left: number; top: number; width: number; height: number } | null>(null)
+    let suppressNextTileClick = false
+    let stopMarqueeSelection: (() => void) | null = null
 
     const currentCharacter = $derived(DBState.db.characters[$selectedCharID])
+    const currentStore = $derived(activeStore())
+    const selectedCount = $derived(multiSelectedIndices.size)
+    const canEnterSelectionMode = $derived(
+        currentStore.length > 0 && (activeScope === 'character' || currentStore.length > 1),
+    )
+    const allSelected = $derived(currentStore.length > 0 && selectedCount === currentStore.length)
+    const globalWouldBeEmpty = $derived(
+        activeScope === 'global' && selectedCount >= currentStore.length && currentStore.length > 0,
+    )
+    const canBulkDelete = $derived(selectedCount > 0 && !globalWouldBeEmpty)
 
     function activeStore(scope: PersonaScope = activeScope): RisuPersona[] {
         if (scope === 'global') return DBState.db.personas
@@ -124,7 +140,15 @@
         void requestImmediateSave()
     }
 
-    function choosePersona(index: number): void {
+    function choosePersona(index: number, event?: MouseEvent): void {
+        if (selectionMode) {
+            if (suppressNextTileClick) {
+                suppressNextTileClick = false
+                return
+            }
+            toggleTileSelection(index, event)
+            return
+        }
         selectPersona(index, !onSelect)
         if (!onSelect) return
         const persona = activeStore()[index]
@@ -134,9 +158,172 @@
         void requestImmediateSave()
     }
 
+    function resetMultiSelectState(): void {
+        stopMarqueeSelection?.()
+        multiSelectedIndices = new Set()
+        lastMultiSelectIndex = null
+        marqueeRect = null
+        suppressNextTileClick = false
+    }
+
+    function toggleSelectionMode(): void {
+        if (!selectionMode && !canEnterSelectionMode) return
+        selectionMode = !selectionMode
+        resetMultiSelectState()
+        if (selectionMode) {
+            destroySortable()
+        } else {
+            void resetSortable()
+        }
+    }
+
+    function exitSelectionMode(): void {
+        if (!selectionMode) return
+        selectionMode = false
+        resetMultiSelectState()
+        void resetSortable()
+    }
+
+    function toggleTileSelection(index: number, event?: MouseEvent): void {
+        const store = activeStore()
+        if (index < 0 || index >= store.length) return
+        const next = new Set(multiSelectedIndices)
+        if (event?.shiftKey && lastMultiSelectIndex !== null && lastMultiSelectIndex < store.length) {
+            const start = Math.min(lastMultiSelectIndex, index)
+            const end = Math.max(lastMultiSelectIndex, index)
+            const shouldSelect = !next.has(index)
+            for (let idx = start; idx <= end; idx++) {
+                if (shouldSelect) next.add(idx)
+                else next.delete(idx)
+            }
+        } else if (next.has(index)) {
+            next.delete(index)
+        } else {
+            next.add(index)
+        }
+        lastMultiSelectIndex = index
+        multiSelectedIndices = next
+    }
+
+    function toggleSelectAll(): void {
+        const store = activeStore()
+        if (store.length === 0) return
+        if (multiSelectedIndices.size === store.length) {
+            multiSelectedIndices = new Set()
+            lastMultiSelectIndex = null
+        } else {
+            multiSelectedIndices = new Set(store.map((_, idx) => idx))
+            lastMultiSelectIndex = store.length - 1
+        }
+    }
+
+    function clearMultiSelection(): void {
+        multiSelectedIndices = new Set()
+        lastMultiSelectIndex = null
+    }
+
+    function startGridMarquee(event: PointerEvent): void {
+        if (!selectionMode || event.button !== 0 || !gridElement) return
+        const target = event.target as HTMLElement | null
+        if (target?.closest('[data-persona-create]')) return
+        const grid = gridElement
+        const startClientX = event.clientX
+        const startClientY = event.clientY
+        const subtractMode = event.altKey
+        let moved = false
+        let currentClientX = startClientX
+        let currentClientY = startClientY
+
+        const updateBox = (clientX: number, clientY: number) => {
+            currentClientX = clientX
+            currentClientY = clientY
+            const bounds = grid.getBoundingClientRect()
+            const startX = Math.min(bounds.width, Math.max(0, startClientX - bounds.left)) + grid.scrollLeft
+            const startY = Math.min(bounds.height, Math.max(0, startClientY - bounds.top)) + grid.scrollTop
+            const curX = Math.min(bounds.width, Math.max(0, clientX - bounds.left)) + grid.scrollLeft
+            const curY = Math.min(bounds.height, Math.max(0, clientY - bounds.top)) + grid.scrollTop
+            marqueeRect = {
+                left: Math.min(startX, curX),
+                top: Math.min(startY, curY),
+                width: Math.abs(curX - startX),
+                height: Math.abs(curY - startY),
+            }
+        }
+
+        const cleanup = () => {
+            window.removeEventListener('pointermove', onMove)
+            window.removeEventListener('pointerup', onEnd)
+            window.removeEventListener('pointercancel', onCancel)
+            stopMarqueeSelection = null
+        }
+
+        const onMove = (next: PointerEvent) => {
+            if (!moved && Math.hypot(next.clientX - startClientX, next.clientY - startClientY) > 4) {
+                moved = true
+            }
+            if (moved) {
+                next.preventDefault()
+                updateBox(next.clientX, next.clientY)
+            }
+        }
+
+        const onCancel = () => {
+            cleanup()
+            marqueeRect = null
+        }
+
+        const onEnd = () => {
+            cleanup()
+            const box = marqueeRect
+            marqueeRect = null
+            if (!moved || !box || (box.width < 4 && box.height < 4)) {
+                if (!target?.closest('[data-risu-idx]')) {
+                    clearMultiSelection()
+                }
+                return
+            }
+            suppressNextTileClick = true
+            setTimeout(() => { suppressNextTileClick = false }, 0)
+
+            const selLeft = Math.min(startClientX, currentClientX)
+            const selRight = Math.max(startClientX, currentClientX)
+            const selTop = Math.min(startClientY, currentClientY)
+            const selBottom = Math.max(startClientY, currentClientY)
+            const store = activeStore()
+            const hitIndices: number[] = []
+            for (const tile of grid.querySelectorAll<HTMLElement>('[data-risu-idx]')) {
+                const idx = Number(tile.dataset.risuIdx)
+                if (!Number.isInteger(idx) || idx < 0 || idx >= store.length) continue
+                const rect = tile.getBoundingClientRect()
+                const intersects = rect.left < selRight
+                    && rect.right > selLeft
+                    && rect.top < selBottom
+                    && rect.bottom > selTop
+                if (intersects) hitIndices.push(idx)
+            }
+            if (hitIndices.length === 0) return
+            const next = new Set(multiSelectedIndices)
+            const allAlreadySelected = hitIndices.every((idx) => next.has(idx))
+            if (subtractMode || allAlreadySelected) {
+                for (const idx of hitIndices) next.delete(idx)
+            } else {
+                for (const idx of hitIndices) next.add(idx)
+            }
+            multiSelectedIndices = next
+        }
+
+        stopMarqueeSelection?.()
+        stopMarqueeSelection = onCancel
+        window.addEventListener('pointermove', onMove)
+        window.addEventListener('pointerup', onEnd)
+        window.addEventListener('pointercancel', onCancel)
+    }
+
     function switchScope(scope: PersonaManagerScope): void {
         if (scope === activeScope) return
         syncGlobalLegacyFields()
+        selectionMode = false
+        resetMultiSelectState()
         activeScope = scope
         selectPersona(scope === 'global' ? (onSelect ? globalSelectedIndex : DBState.db.selectedPersona) : characterSelectedIndex, false)
         void resetSortable()
@@ -218,6 +405,73 @@
         void requestImmediateSave()
     }
 
+    async function removeSelectedPersonas(): Promise<void> {
+        const store = editableStore()
+        const selectedSet = new Set(
+            Array.from(multiSelectedIndices).filter((idx) => idx >= 0 && idx < store.length),
+        )
+        if (selectedSet.size === 0) return
+        if (activeScope === 'global' && store.length - selectedSet.size < 1) return
+        if (!await alertConfirm(language.settingsWorkspace.personaManager.deleteSelectedConfirm(selectedSet.size))) return
+
+        const removedIds = new Set<string>()
+        const remaining: RisuPersona[] = []
+        const previousGlobalIndex = DBState.db.selectedPersona
+        const previousEditingIndex = selectedIndex()
+        let nextGlobalIndex = -1
+        let nextEditingIndex = -1
+
+        for (let idx = 0; idx < store.length; idx++) {
+            const persona = store[idx]
+            if (selectedSet.has(idx)) {
+                if (persona.id) removedIds.add(persona.id)
+                continue
+            }
+            const keptIndex = remaining.length
+            if (idx === previousGlobalIndex) nextGlobalIndex = keptIndex
+            if (idx === previousEditingIndex) nextEditingIndex = keptIndex
+            remaining.push(persona)
+        }
+
+        store.splice(0, store.length, ...remaining)
+
+        if (activeScope === 'character') {
+            for (const chat of currentCharacter?.chats ?? []) {
+                if (chat.bindedPersona && removedIds.has(chat.bindedPersona)) chat.bindedPersona = ''
+            }
+            if (remaining.length === 0) {
+                characterSelectedIndex = 0
+                editingPersona = null
+            } else {
+                const nextIndex = nextEditingIndex >= 0
+                    ? nextEditingIndex
+                    : Math.min(characterSelectedIndex, remaining.length - 1)
+                selectPersona(nextIndex, false, false)
+            }
+        } else {
+            if (nextGlobalIndex >= 0) {
+                DBState.db.selectedPersona = nextGlobalIndex
+                syncGlobalLegacyFields()
+            } else {
+                changeUserPersona(0, 'noSave')
+            }
+            const nextIndex = nextEditingIndex >= 0 ? nextEditingIndex : 0
+            if (onSelect) {
+                globalSelectedIndex = nextIndex
+                editingPersona = remaining[nextIndex] ?? null
+            } else {
+                selectPersona(nextIndex, false, false)
+            }
+        }
+
+        multiSelectedIndices = new Set()
+        lastMultiSelectIndex = null
+        if (remaining.length === 0 || (activeScope === 'global' && remaining.length <= 1)) {
+            exitSelectionMode()
+        }
+        void requestImmediateSave()
+    }
+
     function destroySortable(): void {
         sortable?.destroy()
         sortable = null
@@ -225,7 +479,7 @@
 
     function initializeSortable(): void {
         destroySortable()
-        if (!gridElement) return
+        if (!gridElement || selectionMode) return
         sortable = Sortable.create(gridElement, {
             onEnd: () => {
                 const store = activeStore()
@@ -422,6 +676,7 @@
         if (popupEditorTimer) clearInterval(popupEditorTimer)
         stopPersonaGridResize?.()
         stopDescriptionResize?.()
+        stopMarqueeSelection?.()
     })
 </script>
 
@@ -441,9 +696,100 @@
         <div class="persona-empty">{language.settingsWorkspace.personaManager.noCharacter}</div>
     {:else}
         <div class="persona-grid-shell">
-            <div data-persona-grid class="persona-grid" style:height={`${personaGridHeight}px`} bind:this={gridElement}>
-                {#each activeStore() as persona, i (persona.id ?? i)}
-                    <button data-risu-idx={i} class="persona-tile" class:selected={i === selectedIndex()} aria-label={persona.name} title={persona.name} use:tooltip={persona.name} onclick={() => choosePersona(i)}>
+            <div class="persona-grid-toolbar" data-persona-selection-toolbar>
+                <div class="persona-toolbar-status">
+                    {#if selectionMode}
+                        {#if globalWouldBeEmpty}
+                            <span class="persona-toolbar-warning">{language.settingsWorkspace.personaManager.keepOneGlobal}</span>
+                        {:else if selectedCount > 0}
+                            <span class="persona-toolbar-count">{language.settingsWorkspace.personaManager.selectedCount(selectedCount)}</span>
+                        {:else}
+                            <span class="persona-toolbar-hint">{language.settingsWorkspace.personaManager.selectModeHint}</span>
+                        {/if}
+                    {/if}
+                </div>
+                <div class="persona-toolbar-actions">
+                    <ShButton
+                        data-persona-select-mode
+                        size="sm"
+                        variant={selectionMode ? 'primary' : 'outline'}
+                        disabled={!selectionMode && !canEnterSelectionMode}
+                        aria-pressed={selectionMode}
+                        aria-label={language.settingsWorkspace.personaManager.selectMode}
+                        title={language.settingsWorkspace.personaManager.selectModeTooltip}
+                        onclick={toggleSelectionMode}
+                    >
+                        <HandIcon size={15} />
+                        <span>{language.settingsWorkspace.personaManager.selectMode}</span>
+                    </ShButton>
+                    {#if selectionMode}
+                        <ShButton
+                            data-persona-select-all
+                            size="sm"
+                            variant="outline"
+                            disabled={currentStore.length === 0}
+                            aria-label={allSelected ? language.settingsWorkspace.personaManager.clearSelection : language.settingsWorkspace.personaManager.selectAll}
+                            title={allSelected ? language.settingsWorkspace.personaManager.clearSelection : language.settingsWorkspace.personaManager.selectAll}
+                            onclick={toggleSelectAll}
+                        >
+                            {#if allSelected}
+                                <XIcon size={15} />
+                                <span>{language.settingsWorkspace.personaManager.clearSelection}</span>
+                            {:else}
+                                <CheckIcon size={15} />
+                                <span>{language.settingsWorkspace.personaManager.selectAll}</span>
+                            {/if}
+                        </ShButton>
+                        {#if selectedCount > 0 && !allSelected}
+                            <ShButton
+                                data-persona-select-clear
+                                size="sm"
+                                variant="outline"
+                                aria-label={language.settingsWorkspace.personaManager.clearSelection}
+                                title={language.settingsWorkspace.personaManager.clearSelection}
+                                onclick={clearMultiSelection}
+                            >
+                                <XIcon size={15} />
+                            </ShButton>
+                        {/if}
+                        <ShButton
+                            data-persona-multi-delete
+                            size="sm"
+                            variant="destructive"
+                            disabled={!canBulkDelete}
+                            aria-label={language.settingsWorkspace.personaManager.deleteSelected}
+                            title={globalWouldBeEmpty ? language.settingsWorkspace.personaManager.keepOneGlobal : language.settingsWorkspace.personaManager.deleteSelected}
+                            onclick={() => void removeSelectedPersonas()}
+                        >
+                            <Trash2Icon size={15} />
+                            <span>{language.settingsWorkspace.personaManager.deleteSelected}{selectedCount > 0 ? ` (${selectedCount})` : ''}</span>
+                        </ShButton>
+                    {/if}
+                </div>
+            </div>
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+                data-persona-grid
+                class="persona-grid"
+                class:selecting={selectionMode}
+                style:height={`${personaGridHeight}px`}
+                bind:this={gridElement}
+                onpointerdown={startGridMarquee}
+            >
+                {#each currentStore as persona, i (persona.id ?? i)}
+                    {@const isMultiSelected = selectionMode && multiSelectedIndices.has(i)}
+                    <button
+                        data-risu-idx={i}
+                        data-persona-multi-selected={isMultiSelected ? 'true' : undefined}
+                        class="persona-tile"
+                        class:selected={selectionMode ? isMultiSelected : i === selectedIndex()}
+                        class:multi-selected={isMultiSelected}
+                        aria-label={persona.name}
+                        aria-pressed={selectionMode ? isMultiSelected : undefined}
+                        title={persona.name}
+                        use:tooltip={persona.name}
+                        onclick={(event) => choosePersona(i, event)}
+                    >
                         <span class="persona-thumb">
                             {#if persona.icon}
                                 {#await getCharImage(persona.icon, 'plain')}
@@ -454,18 +800,34 @@
                             {:else}
                                 <span class="persona-placeholder"></span>
                             {/if}
+                            {#if selectionMode}
+                                <span class="persona-check-badge" class:checked={isMultiSelected} aria-hidden="true">
+                                    {#if isMultiSelected}
+                                        <CheckIcon size={12} strokeWidth={3} />
+                                    {/if}
+                                </span>
+                            {/if}
                         </span>
                         <span data-persona-tile-name class="persona-name">{persona.name || 'User'}</span>
                     </button>
                 {/each}
-                <button
-                    data-persona-create
-                    class="persona-create"
-                    aria-label={language.settingsWorkspace.personaManager.create}
-                    title={language.settingsWorkspace.personaManager.create}
-                    use:tooltip={language.settingsWorkspace.personaManager.create}
-                    onclick={addPersona}
-                ><PlusIcon size={22} /></button>
+                {#if !selectionMode}
+                    <button
+                        data-persona-create
+                        class="persona-create"
+                        aria-label={language.settingsWorkspace.personaManager.create}
+                        title={language.settingsWorkspace.personaManager.create}
+                        use:tooltip={language.settingsWorkspace.personaManager.create}
+                        onclick={addPersona}
+                    ><PlusIcon size={22} /></button>
+                {/if}
+                {#if marqueeRect}
+                    <div
+                        data-persona-marquee
+                        class="persona-marquee-box"
+                        style={`left:${marqueeRect.left}px;top:${marqueeRect.top}px;width:${marqueeRect.width}px;height:${marqueeRect.height}px;`}
+                    ></div>
+                {/if}
             </div>
             <button
                 data-persona-grid-resizer
@@ -647,14 +1009,25 @@
     .persona-scope-tabs button { flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-width: 5.5rem; padding: .52rem .75rem; border-radius: calc(var(--risu-radius-lg) * 1.1); color: var(--color-textcolor2); font-size: .84rem; font-weight: 650; }
     .persona-scope-tabs button.active { color: var(--color-textcolor); background: var(--color-selected); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-borderc) 40%, transparent); }
     .persona-grid-shell { width: 100%; }
-    .persona-grid { display: flex; flex-wrap: wrap; align-content: flex-start; gap: .65rem; width: 100%; overflow-y: auto; padding: 1rem; border: 1px solid var(--color-darkborderc); border-radius: calc(var(--risu-radius-lg) * 1.3); background: var(--color-surface-raised); scrollbar-gutter: stable; }
+    .persona-grid-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .5rem; min-height: 2rem; }
+    .persona-toolbar-status { display: flex; align-items: center; min-width: 0; font-size: .8rem; line-height: 1.35; }
+    .persona-toolbar-hint { color: var(--color-textcolor2); }
+    .persona-toolbar-count { color: var(--color-primary); font-weight: 650; font-variant-numeric: tabular-nums; }
+    .persona-toolbar-warning { color: var(--color-draculared); font-weight: 600; }
+    .persona-toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .375rem; margin-left: auto; }
+    .persona-grid { position: relative; display: flex; flex-wrap: wrap; align-content: flex-start; gap: .65rem; width: 100%; overflow-y: auto; padding: 1rem; border: 1px solid var(--color-darkborderc); border-radius: calc(var(--risu-radius-lg) * 1.3); background: var(--color-surface-raised); scrollbar-gutter: stable; }
+    .persona-grid.selecting { user-select: none; cursor: crosshair; border-color: color-mix(in srgb, var(--color-primary) 42%, var(--color-darkborderc)); }
+    .persona-marquee-box { position: absolute; z-index: 4; pointer-events: none; border: 1px solid var(--color-primary); border-radius: var(--risu-radius-sm, .25rem); background: color-mix(in srgb, var(--color-primary) 16%, transparent); }
     .persona-grid-resizer { width: 100%; height: .75rem; display: grid; place-items: center; cursor: row-resize; touch-action: none; }
     .persona-grid-resizer span { width: 2.75rem; height: .2rem; border-radius: 999px; background: var(--color-darkborderc); transition: width .15s ease, background .15s ease; }
     .persona-grid-resizer:hover span, .persona-grid-resizer:focus-visible span { width: 3.5rem; background: var(--color-borderc); }
     .persona-tile { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: .3rem; width: 5rem; min-width: 0; transition: transform .16s ease; }
-    .persona-thumb, .persona-create { flex: 0 0 auto; width: 5rem; height: 5rem; overflow: hidden; border: 2px solid transparent; border-radius: calc(var(--risu-radius-lg) * 1.1); background: var(--color-textcolor2); box-shadow: var(--risu-shadow-floating, 0 .4rem 1rem color-mix(in srgb, var(--color-shadow) 12%, transparent)); transition: border-color .16s ease, transform .16s ease, background .16s ease; }
+    .persona-thumb, .persona-create { position: relative; flex: 0 0 auto; width: 5rem; height: 5rem; overflow: hidden; border: 2px solid transparent; border-radius: calc(var(--risu-radius-lg) * 1.1); background: var(--color-textcolor2); box-shadow: var(--risu-shadow-floating, 0 .4rem 1rem color-mix(in srgb, var(--color-shadow) 12%, transparent)); transition: border-color .16s ease, transform .16s ease, background .16s ease; }
     .persona-tile:hover, .persona-create:hover { transform: translateY(-1px); }
     .persona-tile.selected .persona-thumb { border-color: var(--color-primary); }
+    .persona-tile.multi-selected .persona-thumb { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 30%, transparent), var(--risu-shadow-floating, 0 .4rem 1rem color-mix(in srgb, var(--color-shadow) 12%, transparent)); }
+    .persona-check-badge { position: absolute; top: .3rem; right: .3rem; width: 1.25rem; height: 1.25rem; display: grid; place-items: center; border: 1.5px solid color-mix(in srgb, var(--color-textcolor) 65%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--color-darkbg) 72%, transparent); color: var(--color-primary-foreground, var(--color-darkbg)); transition: background .14s ease, border-color .14s ease, transform .14s ease; }
+    .persona-check-badge.checked { border-color: var(--color-primary); background: var(--color-primary); transform: scale(1.04); }
     .persona-name { display: block; width: 100%; overflow: hidden; color: var(--color-textcolor2); font-size: .75rem; line-height: 1.2; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
     .persona-tile.selected .persona-name { color: var(--color-textcolor); font-weight: 650; }
     .persona-create { display: grid; place-items: center; border-color: var(--color-darkborderc); color: var(--color-textcolor2); background: color-mix(in srgb, var(--color-selected) 34%, var(--color-darkbg)); box-shadow: none; }

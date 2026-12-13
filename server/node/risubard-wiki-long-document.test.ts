@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { test, expect, vi } from 'vitest'
-import { parseCanonicalBatch } from './risubard-memory-writer'
-import { parseCanonicalSectionPatchMarkdown, applyCanonicalSectionPatches } from './risubard-markdown-section-patch'
+import { parseCanonicalBatch } from '../../src/ts/risubard/analysis/memoryWriter'
+import { parseCanonicalSectionPatchMarkdown, applyCanonicalSectionPatches } from '../../src/ts/risubard/analysis/markdownSectionPatch'
 import { createMarkdownNarrativeWiki } from './risubard-markdown-wiki'
 
 const content = 'Established fact. '.repeat(1000).trim()

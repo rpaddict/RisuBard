@@ -9,7 +9,7 @@
     import { changeChatTo, requestImmediateSave } from 'src/ts/globalApi.svelte'
     import { createUniqueDisplayName } from 'src/ts/displayName'
     import { findCharacterbyId } from 'src/ts/util'
-    import { deleteCharacterChats, exportCharacterChats } from 'src/ts/risubard/chatListActions'
+    import { deleteCharacterChats, exportCharacterChats, syncRenamedChatSaveSlots } from 'src/ts/risubard/chatListActions'
     import { chatIdRange, chatSection } from 'src/ts/risubard/chatListOrder'
     import { loadChatPreview } from 'src/ts/risubard/chatPreview'
     import { formatPreviewTime, toChatPreviewText } from 'src/ts/risubard/chatPreviewText'
@@ -151,10 +151,13 @@
     }
 
     async function renameChat(chat: Chat): Promise<void> {
+        const previousName = chat.name
         const next = await alertInput('챗 이름 바꾸기', [], chat.name)
         if (!next?.trim()) return
-        chat.name = createUniqueDisplayName(next, chara.chats, chat.id)
+        const resolvedName = createUniqueDisplayName(next, chara.chats, chat.id)
+        chat.name = resolvedName
         chara.chats = chara.chats
+        syncRenamedChatSaveSlots(chara.chaId, chat.id, previousName, resolvedName)
         void requestImmediateSave()
     }
 

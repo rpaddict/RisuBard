@@ -11,7 +11,6 @@ function setup(overrides: Record<string, unknown> = {}) {
     const context = {
         canonicalProjectionReady: true,
         isRemoteMigrationDone: () => true,
-        externalEditSession: { isActive: () => false },
         userDataRepository: { loadStartupDatabase: vi.fn(() => stripped) },
         flushPendingDbWithinQueue: vi.fn(async () => {}),
         normalizeJSON: (value: unknown) => value,
@@ -42,7 +41,6 @@ describe('canonical startup route', () => {
     it.each([
         { canonicalProjectionReady: false },
         { isRemoteMigrationDone: () => false },
-        { externalEditSession: { isActive: () => true } },
         { userDataRepository: { loadStartupDatabase: () => { throw new Error('unavailable') } } },
         { normalizeOrphanFolderIds: () => true },
     ])('retains the legacy migration and recovery reader: %j', async overrides => {

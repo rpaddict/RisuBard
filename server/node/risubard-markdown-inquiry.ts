@@ -1,10 +1,10 @@
-import { eventSequences } from './risubard-event-sequence'
+import { eventSequences } from '../../packages/risubard-core/src/eventSequence'
 import { basename } from 'node:path'
-import { get_encoding, type Tiktoken } from '@dqbd/tiktoken'
+import { countCl100kTokens } from '../../packages/risubard-core/src/tiktoken'
 import type { MarkdownWikiDocument } from './risubard-markdown-wiki'
 import { createInquiryTimeline, type InquiryTimelineInput } from './risubard-inquiry-timeline'
 import { normalizeRisuBardInquiryTokenBudget } from '../../src/ts/risubard/risuBardSettings'
-import { selectMarkdownExcerpt } from './risubard-markdown-excerpt'
+import { selectMarkdownExcerpt } from '../../packages/risubard-core/src/markdownExcerpt'
 import { isStoryArcChapterTitle, isStoryArcTitle } from '../../src/ts/risubard/wikiWritingLanguage'
 import { normalizeWikiRetrievalLimits, wikiPageTokenCap, type WikiRetrievalLimits } from '../../src/ts/risubard/wikiRetrievalLimits'
 import { RESOLVED_SOURCE_SCORE } from '../../src/ts/risubard/historicalSourceRecall'
@@ -13,7 +13,7 @@ import {
     latestPresentStoryTime,
     storyTimeStamp,
     type MemoryStoryTime,
-} from './risubard-memory-metadata'
+} from '../../packages/risubard-core/src/memoryMetadata'
 import { buildCharacterLedgers, formatCharacterLedger, type LedgerEntry } from './risubard-change-ledger'
 
 const MAX_LEDGER_TOKENS = 400
@@ -70,11 +70,8 @@ const KOREAN_QUERY_SUFFIXES = [
     '은', '는', '이', '가', '을', '를', '와', '과', '의', '에', '로', '들',
 ] as const
 
-let inquiryTokenizer: Tiktoken | undefined
-
 function countInquiryTokens(value: string): number {
-    inquiryTokenizer ??= get_encoding('cl100k_base')
-    return inquiryTokenizer.encode(value).length
+    return countCl100kTokens(value)
 }
 
 function truncateToTokenBudget(value: string, maximumTokens: number): string {
@@ -238,13 +235,18 @@ function normalizedQueryTerm(value: string): string {
 }
 
 function queryTerms(value: string): string[] {
-    return [...new Set(normalized(value).split(/[^\p{L}\p{N}_]+/u)
-        .filter((term) => (term.length > 1 || SINGLE_CHARACTER_QUERY_TERMS.has(term))
-            && !QUERY_STOPWORDS.has(term))
-        .map(normalizedQueryTerm)
-        .filter((term) => (term.length > 1 || SINGLE_CHARACTER_QUERY_TERMS.has(term))
-            && !QUERY_STOPWORDS.has(term)))]
-        .slice(0, 32)
+    const terms: string[] = []
+    for (const raw of normalized(value).split(/[^\p{L}\p{N}_]+/u)) {
+        if (!((raw.length > 1 || SINGLE_CHARACTER_QUERY_TERMS.has(raw)) && !QUERY_STOPWORDS.has(raw))) continue
+        const stemmed = normalizedQueryTerm(raw)
+        if ((stemmed.length > 1 || SINGLE_CHARACTER_QUERY_TERMS.has(stemmed)) && !QUERY_STOPWORDS.has(stemmed)) {
+            terms.push(stemmed)
+        }
+        // Keep the unstripped original alongside the stemmed form so nouns ending
+        // in particle syllables (e.g. 고양이, 어머니, 이야기) still match verbatim.
+        if (stemmed !== raw) terms.push(raw)
+    }
+    return [...new Set(terms)].slice(0, 32)
 }
 
 // [사건12] or [event 12] names an event by its story-order number, the #12 shown in the wiki
@@ -972,12 +974,6 @@ export function inquireMarkdownDocuments(
             ...(heading ? { heading, headingTokens: countInquiryTokens(heading) } : {}),
         }
     })
-    const detailedIntent = /(?:자세히|상세히|모든\s+근거|근거까지|전부|모두|in detail|all evidence)/i
-        .test(input.currentInput)
-    const eventEvidenceIntent = !currentStateIntent && (
-        stateHistoryIntent || historicalEvidenceIntent
-        || chronologyIntent || detailedIntent
-    )
     const selectedMapTokenBudget = tokenBudget.target
     const selected: typeof prepared = []
     const selectedIds = new Set<string>()

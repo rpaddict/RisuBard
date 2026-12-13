@@ -1,6 +1,6 @@
 'use strict';
 
-function registerCharacterAssetRoutes(app, { auth, activeSession, queue, prepare, assets, readSource }) {
+function registerCharacterAssetRoutes(app, { auth, activeSession, queue, prepare, assets, readSource, kv }) {
     const valid = id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id);
     app.get('/api/character-assets/status', async (req, res, next) => {
         if (!await auth(req, res)) return;
@@ -16,6 +16,12 @@ function registerCharacterAssetRoutes(app, { auth, activeSession, queue, prepare
             await queue(async () => {
                 // Disabling a replica must remain possible even when canonical files are unavailable.
                 if (action === 'disable') {
+                    if (kv?.restoreRetiredAssets) {
+                        const restored = kv.restoreRetiredAssets(characterId);
+                        if (restored.failed > 0) {
+                            return res.status(409).json({ error: 'Failed to restore retired V4 assets; replica remains enabled' });
+                        }
+                    }
                     return res.json({ ...assets.disable(characterId), diagnostics: assets.diagnostics() });
                 }
                 const database = await prepare();
@@ -24,7 +30,10 @@ function registerCharacterAssetRoutes(app, { auth, activeSession, queue, prepare
                 const result = assets.migrate(database, characterId, readSource);
                 res.json({ ...result, diagnostics: assets.diagnostics() });
             });
-        } catch { res.status(500).json({ error: 'Asset transition failed; original KV files retained' }); }
+        } catch (error) {
+            console.error('[CharacterAssets] transition failed:', error);
+            res.status(500).json({ error: 'Asset transition failed; original KV files retained' });
+        }
     });
 }
 module.exports = { registerCharacterAssetRoutes };

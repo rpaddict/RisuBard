@@ -197,155 +197,54 @@ describe('stored response memory analysis', () => {
                     "'fetch' called on an object that does not implement interface Window."
                 )
             }
-            if (String(input).endsWith('/source')) {
+            const url = String(input)
+            if (url.endsWith('/view')) {
                 return Promise.resolve(new Response(JSON.stringify({
-                    snapshot: { schemaVersion: 1, sources: [] },
-                    baseline: 'Baseline',
+                    mode: 'markdown', wikiPath: 'wiki', documents: [],
+                    health: { danglingLinks: [], unlinkedDocumentIds: [] },
                 })))
             }
-            return Promise.resolve(new Response(JSON.stringify({
-                facts: [],
-                events: [],
-                appliedOperationIds: [],
-            })))
+            if (url.endsWith('/inquiry')) {
+                return Promise.resolve(new Response(JSON.stringify({
+                    mode: 'v2-current', graphRevision: 0, indexRevision: 0,
+                    cacheStatus: 'current', sources: [], metrics: {
+                        candidateCount: 0, inspectedNodeCount: 0,
+                        inspectedEdgeCount: 0, selectedNodeCount: 0,
+                        selectedTokens: 0, hopCount: 0,
+                        auxiliaryModelCalls: 0,
+                    },
+                })))
+            }
+            if (url.endsWith('/wiki/save')) {
+                return Promise.resolve(new Response(JSON.stringify({
+                    document: null, revision: null,
+                })))
+            }
+            return Promise.resolve(new Response('', { status: 404 }))
         } as typeof fetch
         const analysis = createStoredResponseMemoryAnalysis({
-            requestModel: vi.fn(),
+            requestModel: vi.fn(async () => ({
+                type: 'success' as const,
+                result: JSON.stringify({
+                    title: '변화 없음',
+                    establishedEvents: [],
+                    stateChanges: [],
+                    characterKnowledge: [],
+                    persistentFacts: [],
+                    openContinuity: [],
+                    canonicalUpdateCandidates: [],
+                }),
+            })),
             fetchImpl,
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
         })
 
-        await expect(analysis.prepareContext(
-            'character',
-            'chat',
-            { schemaVersion: 1, sources: [] }
-        )).resolves.toMatchObject({ baseline: 'Baseline' })
-    })
-
-    test('releases stalled baseline work so the next turn can retry', async () => {
-        let modelCalls = 0
-        let resolveFirstModel!: (value: MemoryAnalysisModelResponse) => void
-        const storedBaselines: string[] = []
-        const onError = vi.fn()
-        const analysis = createStoredResponseMemoryAnalysis({
-            requestModel: () => {
-                modelCalls += 1
-                return modelCalls === 1
-                    ? new Promise<MemoryAnalysisModelResponse>((resolve) => {
-                        resolveFirstModel = resolve
-                    })
-                    : Promise.resolve({
-                        type: 'success',
-                        result: 'Recovered baseline',
-                    })
-            },
-            fetchImpl: vi.fn(async (input, init) => {
-                if (String(input).endsWith('/baseline')) {
-                    const body = JSON.parse(String(init?.body))
-                    storedBaselines.push(body.summary)
-                    return new Response(JSON.stringify({
-                        summary: body.summary,
-                    }))
-                }
-                return new Response(JSON.stringify({
-                        snapshot: { schemaVersion: 1, sources: [] },
-                        baseline: null,
-                }))
-            }) as unknown as typeof fetch,
-            createAuth: async () => 'test-jwt',
-            onError,
-        })
-        const prepareWithDeadline = analysis.prepareContext as (
-            characterId: string,
-            chatId: string,
-            snapshot: { schemaVersion: 1, sources: [] },
-            deadlineMs: number,
-            operationDeadlineMs: number
-        ) => Promise<unknown>
-
-        await expect(prepareWithDeadline(
-            'character',
-            'chat',
-            { schemaVersion: 1, sources: [] },
-            5,
-            10
-        )).resolves.toBeNull()
-        await new Promise((resolve) => setTimeout(resolve, 15))
-        await expect(prepareWithDeadline(
-            'character',
-            'chat',
-            { schemaVersion: 1, sources: [] },
-            50,
-            20
-        )).resolves.toEqual({
-            baseline: 'Recovered baseline',
-            sourceChanged: false,
-        })
-        expect(modelCalls).toBe(2)
-        expect(onError).toHaveBeenCalledWith(expect.objectContaining({
-            message: 'Narrative context preparation timed out',
-        }))
-        resolveFirstModel({
-            type: 'success',
-            result: 'Late stale baseline',
-        })
-        await new Promise((resolve) => setTimeout(resolve, 5))
-        expect(storedBaselines).toEqual(['Recovered baseline'])
-    })
-
-    test('does not share preparation results across changed snapshots', async () => {
-        const snapshotA = {
-            schemaVersion: 1 as const,
-            sources: [{
-                sourceId: 'description',
-                kind: 'character-description' as const,
-                content: 'Version A',
-                fingerprint: 'a',
-            }],
-        }
-        const snapshotB = {
-            ...snapshotA,
-            sources: [{
-                ...snapshotA.sources[0],
-                content: 'Version B',
-                fingerprint: 'b',
-            }],
-        }
-        const analysis = createStoredResponseMemoryAnalysis({
-            requestModel: vi.fn(),
-            fetchImpl: vi.fn(async (_input, init) => {
-                const body = JSON.parse(String(init?.body))
-                const isA = body.snapshot.sources[0].fingerprint === 'a'
-                if (isA) {
-                    await new Promise((resolve) => setTimeout(resolve, 20))
-                }
-                return new Response(JSON.stringify({
-                    snapshot: body.snapshot,
-                    baseline: isA ? 'Baseline A' : 'Baseline B',
-                }))
-            }) as unknown as typeof fetch,
-            createAuth: async () => 'test-jwt',
-            onError: vi.fn(),
-        })
-
-        await expect(analysis.prepareContext(
-            'character',
-            'chat',
-            snapshotA,
-            5,
-            100
-        )).resolves.toBeNull()
-        await expect(analysis.prepareContext(
-            'character',
-            'chat',
-            snapshotB,
-            50,
-            100
-        )).resolves.toEqual({
-            baseline: 'Baseline B',
-            sourceChanged: false,
-        })
+        await expect(analysis.run({
+            characterId: 'character',
+            chatId: 'chat',
+            messages: [{ messageId: 'm1', role: 'assistant', content: 'Quiet.' }],
+        })).resolves.toEqual({})
     })
 
     test('reads the wiki catalog each turn and refetches only changed pages', async () => {
@@ -380,7 +279,7 @@ describe('stored response memory analysis', () => {
             requestModel: vi.fn(async () => ({ type: 'success' as const, result: JSON.stringify({
                 schemaVersion: 1, title: '대화', establishedEvents: ['대화했다.'], stateChanges: [], characterKnowledge: [],
                 persistentFacts: [], openContinuity: [], canonicalUpdateCandidates: [] }) })),
-            fetchImpl, createAuth: async () => 'test-jwt', onError: vi.fn(), nativeV2Analysis: true,
+            fetchImpl, createAuth: async () => 'test-jwt', onError: vi.fn(),
         })
         const turn = (id: string) => analysis.confirm({ characterId: 'character', chatId: 'chat',
             messages: [{ messageId: id, role: 'assistant', content: '대화했다.' }] })
@@ -458,7 +357,6 @@ describe('stored response memory analysis', () => {
             }),
             createAuth: async () => 'test-jwt',
             onError,
-            nativeV2Analysis: true,
         })
 
         await expect(analysis.run({
@@ -470,8 +368,6 @@ describe('stored response memory analysis', () => {
                 content: 'Nothing changed.',
             }],
         })).resolves.toMatchObject({
-            facts: [],
-            events: [],
             canonicalReceipt: {
                 sourceMessageIds: ['message-1'],
                 eventIds: [],
@@ -565,7 +461,6 @@ describe('stored response memory analysis', () => {
             }),
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
 
         const operation = analysis.run({
@@ -578,7 +473,7 @@ describe('stored response memory analysis', () => {
             }],
         })
         if (firstResponse.expectedAttempts) await expect(operation).rejects.toThrow()
-        else await expect(operation).resolves.toMatchObject({ facts: [], events: [] })
+        else await expect(operation).resolves.toEqual({})
         expect(requestModel).toHaveBeenCalledTimes(firstResponse.expectedAttempts ?? 2)
         for (const [request] of requestModel.mock.calls) expect(request.extractJson).toBe('')
         if (requestModel.mock.calls.length > 1) {
@@ -617,7 +512,6 @@ describe('stored response memory analysis', () => {
             }) as unknown as typeof fetch,
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
 
         await expect(analysis.run({
@@ -676,7 +570,6 @@ describe('stored response memory analysis', () => {
             }) as unknown as typeof fetch,
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
 
         await expect(analysis.run({
@@ -685,43 +578,12 @@ describe('stored response memory analysis', () => {
                 messageId: 'assistant-1', role: 'assistant',
                 content: '아무 변화도 없었다.',
             }],
-        })).resolves.toMatchObject({ facts: [], events: [] })
+        })).resolves.toEqual({})
         expect(requestModel).toHaveBeenCalledTimes(3)
         expect(requestModel.mock.calls.map(([request]) => Boolean(request.schema)))
             .toEqual([true, true, false])
         expect(requestModel.mock.calls[2][0].formated[0].content)
             .toContain('canonicalUpdateCandidates')
-    })
-
-    test('does not prepare or store a v1 snapshot for native v2 analysis', async () => {
-        const fetchImpl = vi.fn()
-        const requestModel = vi.fn()
-        const analysis = createStoredResponseMemoryAnalysis({
-            requestModel,
-            fetchImpl: fetchImpl as unknown as typeof fetch,
-            createAuth: async () => 'test-jwt',
-            onError: vi.fn(),
-            nativeV2Analysis: true,
-        })
-
-        await expect(analysis.prepareContext(
-            'character',
-            'chat',
-            {
-                schemaVersion: 1,
-                sources: [{
-                    sourceId: 'character-card',
-                    kind: 'character-description',
-                    content: 'Static character description.',
-                    fingerprint: 'fingerprint',
-                }],
-            }
-        )).resolves.toEqual({
-            baseline: null,
-            sourceChanged: false,
-        })
-        expect(fetchImpl).not.toHaveBeenCalled()
-        expect(requestModel).not.toHaveBeenCalled()
     })
 
     test('projects the configured number of assistant turns with their user messages', () => {
@@ -866,6 +728,41 @@ describe('stored response memory analysis', () => {
         expect(project?.(confirmed, confirmed, firstMessage)).toEqual(confirmed)
     })
 
+    const mockEmptyMarkdownWikiFetch = () => vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/view')) {
+            return new Response(JSON.stringify({
+                mode: 'markdown', wikiPath: 'wiki', documents: [],
+                health: { danglingLinks: [], unlinkedDocumentIds: [] },
+            }))
+        }
+        if (url.endsWith('/inquiry')) {
+            return new Response(JSON.stringify({
+                mode: 'v2-current', graphRevision: 0, indexRevision: 0,
+                cacheStatus: 'current', sources: [], metrics: {
+                    candidateCount: 0, inspectedNodeCount: 0,
+                    inspectedEdgeCount: 0, selectedNodeCount: 0,
+                    selectedTokens: 0, hopCount: 0,
+                    auxiliaryModelCalls: 0,
+                },
+            }))
+        }
+        if (url.endsWith('/wiki/save')) {
+            return new Response(JSON.stringify({ document: null, revision: null }))
+        }
+        return new Response('', { status: 404 })
+    }) as unknown as typeof fetch
+
+    const emptyMemoryDraftResult = JSON.stringify({
+        title: '변화 없음',
+        establishedEvents: [],
+        stateChanges: [],
+        characterKnowledge: [],
+        persistentFacts: [],
+        openContinuity: [],
+        canonicalUpdateCandidates: [],
+    })
+
     test('uses the existing memory model slot and authenticated server storage', async () => {
         let submittedModelCall: MemoryAnalysisModelCall | undefined
         const requestModel = vi.fn(async (
@@ -873,43 +770,11 @@ describe('stored response memory analysis', () => {
         ) => {
             submittedModelCall = request
             return {
-            type: 'success' as const,
-            result: JSON.stringify({
-                schemaVersion: 1,
-                operations: [],
-            }),
+                type: 'success' as const,
+                result: emptyMemoryDraftResult,
             }
         })
-        const fetchImpl = vi.fn(async (
-            input: RequestInfo | URL,
-            init?: RequestInit
-        ) => {
-            if (String(input).endsWith('/state')) {
-                return new Response(JSON.stringify({
-                    schemaVersion: 1,
-                    facts: [],
-                    events: [],
-                    appliedOperationIds: [],
-                }), {
-                    status: 200,
-                    headers: { 'content-type': 'application/json' },
-                })
-            }
-            expect(JSON.parse(String(init?.body))).toMatchObject({
-                characterId: 'character',
-                chatId: 'chat',
-                delta: { schemaVersion: 1, operations: [] },
-            })
-            return new Response(JSON.stringify({
-                schemaVersion: 1,
-                facts: [],
-                events: [],
-                appliedOperationIds: [],
-            }), {
-                status: 200,
-                headers: { 'content-type': 'application/json' },
-            })
-        })
+        const fetchImpl = mockEmptyMarkdownWikiFetch()
         const analysis = createStoredResponseMemoryAnalysis({
             requestModel,
             fetchImpl,
@@ -942,15 +807,9 @@ describe('stored response memory analysis', () => {
         expect(submittedModelCall).not.toHaveProperty('blockPlugins')
         expect(JSON.parse(submittedModelCall?.schema ?? '{}')).toMatchObject({
             type: 'object',
-            required: ['schemaVersion', 'operations'],
-            properties: {
-                operations: {
-                    type: 'array',
-                },
-            },
+            required: expect.arrayContaining(['establishedEvents', 'canonicalUpdateCandidates']),
         })
-        expect(fetchImpl).toHaveBeenCalledTimes(2)
-        for (const call of fetchImpl.mock.calls) {
+        for (const call of (fetchImpl as ReturnType<typeof vi.fn>).mock.calls) {
             expect(call[1]?.headers).toMatchObject({
                 'risu-auth': 'test-jwt',
             })
@@ -1008,7 +867,6 @@ describe('stored response memory analysis', () => {
             fetchImpl,
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
 
         await analysis.confirm({
@@ -1051,20 +909,12 @@ describe('stored response memory analysis', () => {
             }
             return {
                 type: 'success',
-                result: JSON.stringify({
-                    schemaVersion: 1,
-                    operations: [],
-                }),
+                result: emptyMemoryDraftResult,
             }
         })
         const analysis = createStoredResponseMemoryAnalysis({
             requestModel,
-            fetchImpl: vi.fn(async () => new Response(JSON.stringify({
-                schemaVersion: 1,
-                facts: [],
-                events: [],
-                appliedOperationIds: [],
-            }))),
+            fetchImpl: mockEmptyMarkdownWikiFetch(),
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
         })
@@ -1089,19 +939,11 @@ describe('stored response memory analysis', () => {
                 modes.push(mode)
                 return {
                     type: 'success',
-                    result: JSON.stringify({
-                        schemaVersion: 1,
-                        operations: [],
-                    }),
+                    result: emptyMemoryDraftResult,
                 }
             },
             getModelMode: () => 'model',
-            fetchImpl: vi.fn(async () => new Response(JSON.stringify({
-                schemaVersion: 1,
-                facts: [],
-                events: [],
-                appliedOperationIds: [],
-            }))),
+            fetchImpl: mockEmptyMarkdownWikiFetch(),
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
         })
@@ -1121,17 +963,12 @@ describe('stored response memory analysis', () => {
 
     test('does not retry provider failures and preserves their reason', async () => {
         const requestModel = vi.fn(async () => ({
-            type: 'fail',
+            type: 'fail' as const,
             result: 'Provider rejected the request.',
         }))
         const analysis = createStoredResponseMemoryAnalysis({
             requestModel,
-            fetchImpl: vi.fn(async () => new Response(JSON.stringify({
-                schemaVersion: 1,
-                facts: [],
-                events: [],
-                appliedOperationIds: [],
-            }))),
+            fetchImpl: mockEmptyMarkdownWikiFetch(),
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
         })
@@ -1144,9 +981,7 @@ describe('stored response memory analysis', () => {
                 role: 'assistant',
                 content: 'The first turn.',
             }],
-        })).rejects.toThrow(
-            'Memory analysis model request failed: Provider rejected the request.'
-        )
+        })).rejects.toThrow('Provider rejected the request.')
         expect(requestModel).toHaveBeenCalledOnce()
         expect(requestModel).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -1155,178 +990,6 @@ describe('stored response memory analysis', () => {
                 logPurpose: 'bardwiki-analysis',
             }),
             expect.any(String),
-        )
-    })
-
-    test('submits a projected graph delta after the v1 write', async () => {
-        const calls: Array<{ url: string; body: unknown }> = []
-        const analysis = createStoredResponseMemoryAnalysis({
-            requestModel: vi.fn(async () => ({
-                type: 'success',
-                result: JSON.stringify({
-                    schemaVersion: 1,
-                    operations: [{
-                        type: 'add-fact',
-                        operationId: 'operation-door',
-                        factId: 'door-state',
-                        text: 'The door is open.',
-                        evidence: [{
-                            chatId: 'chat',
-                            messageId: 'message-1',
-                        }],
-                    }],
-                }),
-            })),
-            fetchImpl: vi.fn(async (input, init) => {
-                const url = String(input)
-                calls.push({
-                    url,
-                    body: JSON.parse(String(init?.body)),
-                })
-                if (url.endsWith('/state')) {
-                    return new Response(JSON.stringify({
-                        facts: [],
-                        events: [],
-                        appliedOperationIds: [],
-                    }), { status: 200 })
-                }
-                if (url.endsWith('/graph/apply')) {
-                    return new Response(JSON.stringify({
-                        revision: 1,
-                    }), { status: 200 })
-                }
-                return new Response(JSON.stringify({
-                    facts: [{
-                        id: 'door-state',
-                        text: 'The door is open.',
-                        status: 'active',
-                        evidence: [{
-                            chatId: 'chat',
-                            messageId: 'message-1',
-                        }],
-                    }],
-                    events: [],
-                    appliedOperationIds: ['operation-door'],
-                }), { status: 200 })
-            }),
-            createAuth: async () => 'test-jwt',
-            onError: vi.fn(),
-        })
-
-        await analysis.run({
-            characterId: 'character',
-            chatId: 'chat',
-            messages: [{
-                messageId: 'message-1',
-                role: 'assistant',
-                content: 'The door is open.',
-            }],
-        })
-
-        expect(calls.map((call) => call.url)).toEqual([
-            '/api/risubard/memory/state',
-            '/api/risubard/memory/apply',
-            '/api/risubard/memory/graph/apply',
-        ])
-        expect(calls[2].body).toMatchObject({
-            characterId: 'character',
-            chatId: 'chat',
-            delta: {
-                schemaVersion: 2,
-                storyId: 'character',
-                branchId: 'chat',
-                operations: [{
-                    type: 'add-node',
-                    operationId: 'operation-door',
-                    node: {
-                        id: 'claim:v1:door-state',
-                        evidence: [{
-                            chatId: 'chat',
-                            messageId: 'message-1',
-                        }],
-                    },
-                }],
-            },
-        })
-    })
-
-    test('requests background reconciliation after graph apply failure', async () => {
-        const calls: string[] = []
-        const onError = vi.fn()
-        const analysis = createStoredResponseMemoryAnalysis({
-            requestModel: vi.fn(async () => ({
-                type: 'success',
-                result: JSON.stringify({
-                    schemaVersion: 1,
-                    operations: [{
-                        type: 'add-fact',
-                        operationId: 'operation-door',
-                        factId: 'door-state',
-                        text: 'The door is open.',
-                        evidence: [{
-                            chatId: 'chat',
-                            messageId: 'message-1',
-                        }],
-                    }],
-                }),
-            })),
-            fetchImpl: vi.fn(async (input) => {
-                const url = String(input)
-                calls.push(url)
-                if (url.endsWith('/state')) {
-                    return new Response(JSON.stringify({
-                        facts: [],
-                        events: [],
-                        appliedOperationIds: [],
-                    }), { status: 200 })
-                }
-                if (url.endsWith('/graph/apply')) {
-                    return new Response('graph rejected', { status: 500 })
-                }
-                if (url.endsWith('/graph/reconcile')) {
-                    return new Response(JSON.stringify({
-                        revision: 1,
-                    }), { status: 200 })
-                }
-                return new Response(JSON.stringify({
-                    facts: [{
-                        id: 'door-state',
-                        text: 'The door is open.',
-                        status: 'active',
-                        evidence: [{
-                            chatId: 'chat',
-                            messageId: 'message-1',
-                        }],
-                    }],
-                    events: [],
-                    appliedOperationIds: ['operation-door'],
-                }), { status: 200 })
-            }),
-            createAuth: async () => 'test-jwt',
-            onError,
-        })
-
-        await expect(analysis.run({
-            characterId: 'character',
-            chatId: 'chat',
-            messages: [{
-                messageId: 'message-1',
-                role: 'assistant',
-                content: 'The door is open.',
-            }],
-        })).resolves.toMatchObject({
-            facts: [{ id: 'door-state' }],
-        })
-        expect(calls).toEqual([
-            '/api/risubard/memory/state',
-            '/api/risubard/memory/apply',
-            '/api/risubard/memory/graph/apply',
-            '/api/risubard/memory/graph/reconcile',
-        ])
-        expect(onError).toHaveBeenCalledWith(
-            expect.objectContaining({
-                message: 'RisuBard memory API failed with status 500',
-            })
         )
     })
 
@@ -1344,12 +1007,7 @@ describe('stored response memory analysis', () => {
         const onError = vi.fn()
         const analysis = createStoredResponseMemoryAnalysis({
             requestModel,
-            fetchImpl: vi.fn(async () => new Response(JSON.stringify({
-                schemaVersion: 1,
-                facts: [],
-                events: [],
-                appliedOperationIds: [],
-            }), { status: 200 })),
+            fetchImpl: mockEmptyMarkdownWikiFetch(),
             createAuth: async () => 'test-jwt',
             onError,
         })
@@ -1415,7 +1073,6 @@ describe('stored response memory analysis', () => {
             }),
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
 
         analysis.schedule({
@@ -1480,7 +1137,6 @@ describe('stored response memory analysis', () => {
             }),
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
         const confirm = (
             analysis as unknown as {
@@ -1531,7 +1187,6 @@ describe('stored response memory analysis', () => {
             }),
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
         const controller = new AbortController()
         const confirmation = analysis.confirm({
@@ -1565,7 +1220,6 @@ describe('stored response memory analysis', () => {
             fetchImpl: fetchImpl as unknown as typeof fetch,
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
         const controller = new AbortController()
         controller.abort()
@@ -1603,7 +1257,6 @@ describe('stored response memory analysis', () => {
                 }),
                 createAuth: async () => 'test-jwt',
                 onError: vi.fn(),
-                nativeV2Analysis: true,
             })
             const controller = new AbortController()
             const confirmation = analysis.confirm({
@@ -1667,7 +1320,6 @@ describe('stored response memory analysis', () => {
             createAuth: async () => 'test-jwt',
             getInquiryTimeoutMs: () => 50,
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
         const controller = new AbortController()
         const confirmation = analysis.confirm({
@@ -1748,7 +1400,6 @@ describe('stored response memory analysis', () => {
             }),
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
         const controller = new AbortController()
         const confirmation = analysis.confirm({
@@ -1835,7 +1486,6 @@ describe('stored response memory analysis', () => {
             }) as unknown as typeof fetch,
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
         const controller = new AbortController()
         const confirmation = analysis.confirm({
@@ -1901,7 +1551,6 @@ describe('stored response memory analysis', () => {
             }) as unknown as typeof fetch,
             createAuth: async () => 'test-jwt',
             onError,
-            nativeV2Analysis: true,
         })
 
         // The client raises any limit to its 3,072 floor; this turn alone is larger.
@@ -1952,7 +1601,6 @@ describe('stored response memory analysis', () => {
             }) as unknown as typeof fetch,
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
         const evidence = '사만다가 북쪽 성문에 도착했다.'
         const loreReference = Array.from({ length: 10 }, (_, index) => ({
@@ -2007,7 +1655,6 @@ describe('stored response memory analysis', () => {
             }) as unknown as typeof fetch,
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
         const checklist = { role: 'assistant' as const, content: '장면 점검을 마쳤습니다.' }
         const stopper = { role: 'user' as const, content: 'OOC: 이제 JSON만 출력하세요.' }
@@ -2121,7 +1768,7 @@ describe('stored response memory analysis', () => {
             }) as unknown as typeof fetch,
             createAuth: async () => 'test-jwt',
             ...(outputLimit ? { getAnalysisOutputTokenLimit: () => outputLimit } : {}),
-            onError: vi.fn(), nativeV2Analysis: true,
+            onError: vi.fn(),
         })
 
         await analysis.confirm({
@@ -2271,7 +1918,6 @@ describe('stored response memory analysis', () => {
             }) as unknown as typeof fetch,
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
 
         await expect(analysis.confirm({
@@ -2339,7 +1985,6 @@ describe('stored response memory analysis', () => {
             }),
             createAuth: async () => 'test-jwt',
             onError: vi.fn(),
-            nativeV2Analysis: true,
         })
 
         await expect(analysis.confirm({
@@ -2375,114 +2020,5 @@ describe('stored response memory analysis', () => {
         })
 
         expect(requestModel).not.toHaveBeenCalled()
-    })
-
-    test('prepares source context without returning the full v1 state', async () => {
-        const calls: string[] = []
-        const analysis = createStoredResponseMemoryAnalysis({
-            requestModel: vi.fn(),
-            fetchImpl: vi.fn(async (input, init) => {
-                calls.push(String(input))
-                const body = JSON.parse(String(init?.body))
-                if (String(input).endsWith('/source')) {
-                    return new Response(JSON.stringify({
-                        snapshot: body.snapshot,
-                        baseline: 'Baseline',
-                    }))
-                }
-                return new Response(JSON.stringify({
-                    facts: [],
-                    events: [],
-                    appliedOperationIds: [],
-                }))
-            }),
-            createAuth: async () => 'test-jwt',
-            onError: vi.fn(),
-        })
-        const snapshot = {
-            schemaVersion: 1 as const,
-            sources: [{
-                sourceId: 'source',
-                kind: 'character-description' as const,
-                content: 'Original',
-                fingerprint: 'fingerprint',
-            }],
-        }
-
-        const result = await analysis.prepareContext(
-            'character',
-            'chat',
-            snapshot
-        )
-
-        expect(calls).toEqual([
-            '/api/risubard/memory/source',
-        ])
-        expect(result).toEqual({
-            baseline: 'Baseline',
-            sourceChanged: false,
-        })
-        expect(snapshot.sources[0].content).toBe('Original')
-    })
-
-    test('uses the main model fallback for an initial baseline when the memory binding is unset', async () => {
-        const modes: string[] = []
-        const analysis = createStoredResponseMemoryAnalysis({
-            requestModel: vi.fn(async (
-                _request: MemoryAnalysisModelCall,
-                mode: 'memory' | 'model'
-            ): Promise<MemoryAnalysisModelResponse> => {
-                modes.push(mode)
-                return mode === 'memory'
-                    ? {
-                        type: 'fail',
-                        result: 'The auxiliary model binding is unset.',
-                        bindingFailure: 'sub-unset',
-                    }
-                    : {
-                        type: 'success',
-                        result: 'A concise initial state.',
-                    }
-            }),
-            fetchImpl: vi.fn(async (input, init) => {
-                const url = String(input)
-                if (url.endsWith('/source')) {
-                    return new Response(JSON.stringify({
-                        snapshot: JSON.parse(String(init?.body)).snapshot,
-                        baseline: null,
-                    }))
-                }
-                if (url.endsWith('/baseline')) {
-                    return new Response(JSON.stringify({
-                        summary: 'A concise initial state.',
-                    }))
-                }
-                return new Response(JSON.stringify({
-                    schemaVersion: 1,
-                    facts: [],
-                    events: [],
-                    appliedOperationIds: [],
-                }))
-            }),
-            createAuth: async () => 'test-jwt',
-            onError: vi.fn(),
-        })
-
-        const result = await analysis.prepareContext(
-            'character',
-            'chat',
-            {
-                schemaVersion: 1,
-                sources: [{
-                    sourceId: 'source',
-                    kind: 'character-description',
-                    content: 'Source material.',
-                    fingerprint: 'fingerprint',
-                }],
-            }
-        )
-
-        expect(modes).toEqual(['memory', 'model'])
-        expect(result.baseline).toBe('A concise initial state.')
     })
 })

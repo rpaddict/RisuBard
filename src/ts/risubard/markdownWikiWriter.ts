@@ -1,7 +1,7 @@
 import { invokeBrowserFetch } from './browserFetch'
 import { modelOutputRepairInstruction, runValidatedModelRequest, type ModelResponse } from '../../../packages/risubard-core/src/modelResponse'
 import type { WikiWritingLanguage } from './wikiWritingLanguage'
-import { normalizeMemoryRetrievalMetadata, type MemoryRetrievalMetadata } from '../../../server/node/risubard-memory-metadata'
+import { normalizeMemoryRetrievalMetadata, type MemoryRetrievalMetadata } from '../../../packages/risubard-core/src/memoryMetadata'
 
 export type CanonicalWikiDocumentType = 'character' | 'location' | 'scene'
     | 'faction' | 'creature' | 'item' | 'concept' | 'other'

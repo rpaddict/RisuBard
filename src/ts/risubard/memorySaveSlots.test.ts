@@ -13,6 +13,8 @@ import {
     renameMemorySaveSlot,
     latestChatMessageId,
     shouldConfirmMemorySaveLoad,
+    syncMemorySaveChatName,
+    updateMemorySaveSlotMeta,
 } from './memorySaveSlots'
 
 const chat: Chat = {
@@ -390,5 +392,55 @@ describe('memory save slot client', () => {
             { role: 'char', data: '최신 답변' },
         ])
         expect(fetchImpl).toHaveBeenCalledOnce()
+    })
+
+    test('sends explicit nodeName headers on create, nullable name on meta update, and syncs renamed chat slots', async () => {
+        const calls: Array<{ url: string; init?: RequestInit }> = []
+        const fetchImpl = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
+            calls.push({ url: String(url), init })
+            if (String(url).endsWith('/sync-chat-name')) {
+                return new Response(JSON.stringify({ updatedCount: 3 }))
+            }
+            return new Response(JSON.stringify({ ...summary, nodeName: '' }))
+        }) as unknown as typeof fetch
+
+        await createMemorySaveSlot({
+            characterId: 'character', chat, saveId: 'save-unnamed',
+            fetchImpl, createAuth: async () => 'auth',
+        })
+        const unnamedHeaders = calls[0].init?.headers as Record<string, string>
+        expect(unnamedHeaders['x-risubard-node-name-unset']).toBe('true')
+        expect(unnamedHeaders['x-risubard-node-name']).toBeUndefined()
+
+        await createMemorySaveSlot({
+            characterId: 'character', chat, saveId: 'save-named', name: '지하 배수로',
+            fetchImpl, createAuth: async () => 'auth',
+        })
+        const namedHeaders = calls[1].init?.headers as Record<string, string>
+        expect(namedHeaders['x-risubard-node-name-unset']).toBeUndefined()
+        expect(Buffer.from(namedHeaders['x-risubard-node-name'].replaceAll('-', '+').replaceAll('_', '/'), 'base64').toString('utf8')).toBe('지하 배수로')
+
+        await createMemorySaveSlot({
+            characterId: 'character', chat, saveId: 'save-overwrite', overwrite: true,
+            fetchImpl, createAuth: async () => 'auth',
+        })
+        const overwriteHeaders = calls[2].init?.headers as Record<string, string>
+        expect(overwriteHeaders['x-risubard-node-name-unset']).toBeUndefined()
+        expect(overwriteHeaders['x-risubard-node-name']).toBeUndefined()
+
+        await updateMemorySaveSlotMeta({
+            characterId: 'character', saveId: 'save-named', name: null,
+            fetchImpl, createAuth: async () => 'auth',
+        })
+        expect(JSON.parse(String(calls[3].init?.body))).toEqual({
+            characterId: 'character', saveId: 'save-named', name: null,
+        })
+
+        await expect(syncMemorySaveChatName({
+            characterId: 'character', sourceChatId: 'chat-1',
+            previousChatName: '이전 챗', nextChatName: '새 챗',
+            fetchImpl, createAuth: async () => 'auth',
+        })).resolves.toEqual({ updatedCount: 3 })
+        expect(calls[4].url).toBe('/api/risubard/memory/save-slot/sync-chat-name')
     })
 })

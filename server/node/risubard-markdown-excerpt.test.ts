@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { selectMarkdownExcerpt } from './risubard-markdown-excerpt'
+import { selectMarkdownExcerpt } from '../../packages/risubard-core/src/markdownExcerpt'
 
 const longCharacter = [
     '## 체사레',

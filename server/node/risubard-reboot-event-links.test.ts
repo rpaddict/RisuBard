@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { repairRebootEventLinks } from './risubard-reboot-event-links'
+import { repairRebootEventLinks } from '../../src/ts/risubard/analysis/rebootEventLinks'
 
 const events = [
     { id: 'event.a', title: 'Arrival', aliases: [] },

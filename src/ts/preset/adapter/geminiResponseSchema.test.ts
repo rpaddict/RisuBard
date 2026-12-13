@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { directWikiCommandSchema } from '../../risubard/directWikiCommand'
 import { directWikiBlockSchema } from '../../risubard/directWikiBlocks'
 import { toGeminiResponseSchema } from './geminiResponseSchema'
-import { memoryWriterDraftSchema } from '../../../../server/node/risubard-memory-writer'
+import { memoryWriterDraftSchema } from '../../risubard/analysis/memoryWriter'
 
 const unsupportedKeys = ['const', 'oneOf', '$schema', 'additionalProperties']
 

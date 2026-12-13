@@ -42,6 +42,7 @@ import { getModuleAssets, getModuleLorebooksWithSources, getModuleToggles } from
 import { forageStorage, readImage, refreshLiveFiles } from "../globalApi.svelte";
 import { chatGenKey, chatProcessStage, endGeneration, isChatGenerating, setGenerationStage, startGeneration } from "./generationState";
 import { waitForSendSync } from './sendPreparation';
+import { syncSelectedSwipeGenerationInfo } from '../chatSwipeGenerationInfo';
 import {
     buildBoundedNarrativeInquiryFallback,
     createStoredResponseMemoryAnalysis,
@@ -54,7 +55,6 @@ import {
 import { enqueueNarrativeConfirmation, narrativeConfirmationsSettled } from '../risubard/narrativeConfirmationQueue';
 import { groupNarrativeBacklog, NARRATIVE_BACKLOG_TURNS_PER_RUN, narrativeAnalysisDue, narrativeTurnsPerCall, withoutRepeatedMessages } from '../risubard/narrativeBacklogBatch';
 import { parseWikiGapPrompt, summarizeWikiAnalysisGap, wikiBacklogInterrupted, wikiBacklogMessages, type WikiGapPrompt } from '../risubard/wikiBacklog';
-import { projectActiveNarrativeSources } from "../risubard/sourceProjection";
 import {
     createNarrativeSourcesPrompt,
     isNarrativeContextOptedIn,
@@ -259,7 +259,6 @@ const storedResponseMemoryAnalysis = createStoredResponseMemoryAnalysis({
         const reason = boundedMemoryAnalysisError(error) || '알 수 없는 오류'
         console.warn(`[RisuBard memory analysis] ${reason}`)
     },
-    nativeV2Analysis: true,
 })
 const narrativeConfirmations = new Set<string>()
 const REQUIRED_WIKI_RETRY_TIMEOUT_MS = 60_000
@@ -331,7 +330,8 @@ async function collectAnalysisLoreReference(
             rendered: risuChatParser(active.prompt, { chara: character, chat: preview }),
             tokens: active.tokens,
             priority: active.priority,
-            alwaysActive: active.sourceIdentity.entry.alwaysActive === true,
+            alwaysActive: active.requestStatusKind === 'grimoireRequired'
+                || (active.requestStatusKind !== 'grimoire' && active.sourceIdentity.entry.alwaysActive === true),
         })), {
             tokenLimit: settings.risuBardAnalysisLoreTokenLimit,
             includeAlwaysActive: settings.risuBardAnalysisLoreIncludeAlwaysActive,
@@ -581,7 +581,20 @@ async function drainNarrativeBacklog(characterId: string, chatId: string): Promi
 }
 
 // Gap turns the user chose not to analyze this session, so the question is not repeated each turn.
+const MAX_DECLINED_WIKI_GAP_TURNS = 500
 const declinedWikiGapTurns = new Set<string>()
+
+function rememberDeclinedWikiGapTurns(ids: string[]): void {
+    for (const id of ids) {
+        if (declinedWikiGapTurns.has(id)) declinedWikiGapTurns.delete(id)
+        declinedWikiGapTurns.add(id)
+    }
+    while (declinedWikiGapTurns.size > MAX_DECLINED_WIKI_GAP_TURNS) {
+        const oldest = declinedWikiGapTurns.values().next().value
+        if (oldest === undefined) break
+        declinedWikiGapTurns.delete(oldest)
+    }
+}
 
 /**
  * Asks whether to analyze the turns left unanalyzed since the last confirmed
@@ -624,7 +637,7 @@ async function askWikiGapCatchUp(
         }
         return 'catch-up'
     }
-    for (const id of gap.messageIds) declinedWikiGapTurns.add(id)
+    rememberDeclinedWikiGapTurns(gap.messageIds)
     return choice === 1 ? 'latest' : 'cancel'
 }
 
@@ -861,9 +874,14 @@ export function initNarrativeBacklogResume(): void {
     })
     // Runs now for the chat open at boot, and again whenever another character is opened.
     // An opened chat's messages may still be loading, so the prompt check looks again shortly after.
+    let charSwitchTimers: ReturnType<typeof setTimeout>[] = []
     selectedCharID.subscribe(() => {
+        for (const timer of charSwitchTimers) clearTimeout(timer)
+        charSwitchTimers = []
         resume()
-        for (const delay of [1500, 4000]) setTimeout(askAgain, delay)
+        for (const delay of [1500, 4000]) {
+            charSwitchTimers.push(setTimeout(askAgain, delay))
+        }
     })
 }
 
@@ -2427,26 +2445,9 @@ export async function sendChat(chatProcessIndex = -1,arg:{
         narrativeContextObservation.mode = 'legacy'
         narrativeContextObservation.reason = 'current-state-unavailable'
         try {
-            const narrativeContext = await storedResponseMemoryAnalysis.prepareContext(
-                currentChar.chaId,
-                narrativeSessionChatId,
-                projectActiveNarrativeSources({
-                    characterId: currentChar.chaId,
-                    description: baseDescriptionPrompt?.content
-                        ?? currentChar.desc,
-                    actives: lorepmt.activeSources,
-                })
-            )
-            if (narrativeContext === null) {
-                narrativeContextObservation.reason =
-                    'context-preparation-deferred'
-            }
-            else {
-            narrativeContextObservation.baselineCharacters =
-                narrativeContext.baseline?.length ?? 0
-            narrativeContextObservation.reason = narrativeContext.sourceChanged
-                ? 'source-changed'
-                : 'current-state-empty'
+            narrativeContextObservation.baselineCharacters = 0
+            narrativeContextObservation.reason = 'current-state-empty'
+            let inquiryFailed = false
             const currentInput = currentChat.message.findLast(
                 (message) => message.role === 'user'
                     && typeof message.data === 'string'
@@ -2454,8 +2455,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
             let sources: Awaited<
                 ReturnType<typeof loadNarrativeInquiry>
             >['sources'] = []
-            if (!narrativeContext.sourceChanged
-                && optionalWikiBudget
+            if (optionalWikiBudget
                 && currentInput.trim().length > 0) {
                 const inquiryStartedAt = performance.now()
                 wikiInquiryAttempted = true
@@ -2617,7 +2617,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                 }
                 catch (error) {
                     wikiInquiryError = wikiInquiryFailure(error)
-                    narrativeContext.sourceChanged = true
+                    inquiryFailed = true
                     narrativeContextObservation.mode = 'legacy'
                     narrativeContextObservation.promptMode =
                         'bounded-v1-fallback'
@@ -2630,39 +2630,23 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                         performance.now() - inquiryStartedAt
                 }
             }
-            // Cache-friendly mode keeps the slow-changing baseline in the
-            // description slot and moves per-turn sources next to the latest
-            // user message, after the stable prompt prefix.
-            const currentPrompt = narrativeContext.sourceChanged
+            const currentPrompt = inquiryFailed
                 ? null
                 : createNarrativeSourcesPrompt(
                     sources,
-                    cacheFriendlyContext ? '' : narrativeContext.baseline ?? '',
+                    '',
                     undefined,
                     requiredWikiSources.length ? '' : responseWikiPromptGuide
                 )
-            const baselinePrompt = cacheFriendlyContext
-                && !narrativeContext.sourceChanged
-                ? createNarrativeSourcesPrompt([], narrativeContext.baseline ?? '')
-                : null
+            const baselinePrompt: string | null = null
             if (currentPrompt || baselinePrompt) {
                 narrativeContextObservation.mode = 'current'
                 narrativeContextObservation.reason =
                     narrativeContextObservation.promptMode === 'v2-current'
                         ? 'v2-inquiry-injected'
                         : 'bounded-fallback-injected'
-                const baseline = narrativeContext.baseline?.trim() ?? ''
                 const baselineStatusSources: RequestInjectionSource[] = []
-                if (baseline && (baselinePrompt ?? currentPrompt ?? '').includes(baseline)) {
-                    baselineStatusSources.push({
-                        kind: 'character',
-                        name: currentChar.name,
-                        role: 'system',
-                        content: baseline,
-                    })
-                }
-                const requestStatusSources: RequestInjectionSource[] =
-                    cacheFriendlyContext ? [] : baselineStatusSources
+                const requestStatusSources: RequestInjectionSource[] = []
                 if (currentPrompt && responseWikiPromptGuide
                     && currentPrompt.includes(responseWikiPromptGuide)) {
                     requestStatusSources.push({
@@ -2696,14 +2680,12 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                     cacheFriendlyNarrativeMessage = currentContextMessage
                 }
                 const staticContextMessage: OpenAIChat | null = cacheFriendlyContext
-                    ? baselinePrompt
-                        ? { role: 'system', content: baselinePrompt, requestStatusSources: baselineStatusSources }
-                        : null
+                    ? null
                     : currentContextMessage
                 if (staticContextMessage) {
                 const mergedContext = mergeNarrativeContextWithStaticPrompt({
                     currentContext: staticContextMessage,
-                    baseline,
+                    baseline: '',
                     baseDescription: baseDescriptionPrompt,
                     descriptionPrompts: unformated.description,
                     afterDescriptionPrompts,
@@ -2714,7 +2696,6 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                 afterDescriptionPrompts = mergedContext.afterDescriptionPrompts
                 lorepmt.actives = mergedContext.activeLorePrompts
                 }
-            }
             }
         }
         catch (error) {
@@ -3395,7 +3376,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
         const chat:OpenAIChat = setRequestStatusSource({
             role: depthPrompt.role,
             content: parseGenerationText(resolvePosition(depthPrompt.prompt), {chara: currentChar})
-        }, 'lorebook', depthPrompt.source)
+        }, depthPrompt.requestStatusKind, depthPrompt.source)
         const depth = depthPrompt.pos === 'depth' ? (depthPrompt.depth) : (unformated.chats.length - depthPrompt.depth)
         unformated.chats.splice(depth,0,chat)
     }
@@ -3862,6 +3843,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
         const contMsgs = generationScope.chat.message
         if(contMsgs.length > 0){
             contMsgs[contMsgs.length - 1].generationInfo = generationInfo
+            syncSelectedSwipeGenerationInfo(contMsgs[contMsgs.length - 1])
         }
     }
 
@@ -4306,6 +4288,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
         const lastMessageIndex = generationScope.chat.message.length - 1
         if(lastMessageIndex >= 0 && generationScope.chat.message[lastMessageIndex].generationInfo) {
             generationScope.chat.message[lastMessageIndex].generationInfo = generationInfo
+            syncSelectedSwipeGenerationInfo(generationScope.chat.message[lastMessageIndex])
         }
         
         endGeneration(genKey, { keepPendingAbort: true })
@@ -4567,6 +4550,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     const lastMessageIndex = generationScope.chat.message.length - 1
     if(lastMessageIndex >= 0 && generationScope.chat.message[lastMessageIndex].generationInfo) {
         generationScope.chat.message[lastMessageIndex].generationInfo = generationInfo
+        syncSelectedSwipeGenerationInfo(generationScope.chat.message[lastMessageIndex])
     }
 
     if (narrativeTurnToConfirm

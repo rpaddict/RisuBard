@@ -1,19 +1,39 @@
 import * as nodeFs from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
+import { Packr, Unpackr } from 'msgpackr'
 
 // Content-addressed page store for save slots. A slot lists its files as
 // { path, hash }; unchanged pages are shared between slots, so a save only
-// copies pages written since the previous one.
+// copies pages written since the previous one. Schema v3 also stores chat
+// shells and individual messages as deduplicated blobs in the same store.
 
 export const SAVE_FILES = 'risubard-save-files.json'
+export const SAVE_MESSAGES = 'risubard-save-messages.json'
 const EXCLUDED_NAMES = new Set(['.risubard-snapshots', '.risubard-history', '.risubard-recovery'])
 const HASH_PATTERN = /^[0-9a-f]{64}$/
+
+const chatPacker = new Packr({ useRecords: false })
+const chatUnpacker = new Unpackr({
+    int64AsType: 'number',
+    useRecords: false,
+})
 
 export interface SavedFileEntry {
     path: string
     hash: string
     size: number
+}
+
+export interface SavedBlobRef {
+    hash: string
+    size: number
+}
+
+export interface SavedChatMessagesManifest {
+    schemaVersion: 1
+    shell: SavedBlobRef
+    messages: SavedBlobRef[]
 }
 
 export type SaveStoreFileSystem = Pick<
@@ -204,7 +224,155 @@ export async function restoreWorkspaceFromStore(
     }
 }
 
-async function referencedHashes(
+async function writeDeduplicatedBlob(
+    fileSystem: SaveStoreFileSystem,
+    store: string,
+    contents: Uint8Array
+): Promise<SavedBlobRef> {
+    const hash = createHash('sha256').update(contents).digest('hex')
+    if (!await blobExists(fileSystem, store, hash)) {
+        await writeBlob(fileSystem, store, hash, contents)
+    }
+    return { hash, size: contents.byteLength }
+}
+
+async function readVerifiedBlob(
+    fileSystem: SaveStoreFileSystem,
+    store: string,
+    ref: SavedBlobRef,
+    label: string
+): Promise<Buffer> {
+    const contents = await fileSystem.readFile(blobPath(store, ref.hash))
+    if (contents.byteLength !== ref.size
+        || createHash('sha256').update(contents).digest('hex') !== ref.hash) {
+        throw new Error(`${label} is damaged`)
+    }
+    return Buffer.from(contents)
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseBlobRef(value: unknown, label: string): SavedBlobRef {
+    if (!isPlainObject(value)
+        || typeof value.hash !== 'string'
+        || !HASH_PATTERN.test(value.hash)
+        || !Number.isSafeInteger(value.size)
+        || (value.size as number) < 0) {
+        throw new Error(`Invalid ${label}`)
+    }
+    return { hash: value.hash, size: value.size as number }
+}
+
+/**
+ * Splits a msgpack-encoded Chat into its metadata shell and individual
+ * message blobs in the character's shared save-store.
+ */
+export async function storeChatToSaveStore(
+    fileSystem: SaveStoreFileSystem,
+    chatBytes: Uint8Array,
+    store: string
+): Promise<SavedChatMessagesManifest> {
+    const decoded: unknown = chatUnpacker.unpack(chatBytes)
+    if (!isPlainObject(decoded) || !Array.isArray(decoded.message)) {
+        throw new Error('Invalid memory save chat snapshot')
+    }
+    const { message: rawMessages, ...shellObj } = decoded
+    const shellBytes = chatPacker.pack(shellObj)
+    const shell = await writeDeduplicatedBlob(fileSystem, store, shellBytes)
+    const messages: SavedBlobRef[] = []
+    for (const item of rawMessages) {
+        const packed = chatPacker.pack(item)
+        messages.push(await writeDeduplicatedBlob(fileSystem, store, packed))
+    }
+    return { schemaVersion: 1, shell, messages }
+}
+
+export function parseSavedChatMessages(text: string): SavedChatMessagesManifest {
+    const value: unknown = JSON.parse(text)
+    if (!isPlainObject(value)
+        || value.schemaVersion !== 1
+        || !Array.isArray(value.messages)) {
+        throw new Error('Invalid memory save chat message list')
+    }
+    const shell = parseBlobRef(value.shell, 'memory save chat shell')
+    const messages = value.messages.map((item) =>
+        parseBlobRef(item, 'memory save message entry')
+    )
+    return { schemaVersion: 1, shell, messages }
+}
+
+export function serializeSavedChatMessages(
+    manifest: SavedChatMessagesManifest
+): string {
+    return JSON.stringify(manifest)
+}
+
+export function chatMessageManifestHashes(
+    manifest: SavedChatMessagesManifest
+): string[] {
+    return [manifest.shell.hash, ...manifest.messages.map((entry) => entry.hash)]
+}
+
+/** Reassembles a full msgpack-encoded Chat from deduplicated store blobs. */
+export async function restoreChatFromSaveStore(
+    fileSystem: SaveStoreFileSystem,
+    manifest: SavedChatMessagesManifest,
+    store: string
+): Promise<Buffer> {
+    const shellBytes = await readVerifiedBlob(
+        fileSystem, store, manifest.shell, 'Memory save chat shell'
+    )
+    const shell: unknown = chatUnpacker.unpack(shellBytes)
+    if (!isPlainObject(shell)) {
+        throw new Error('Memory save chat shell is damaged')
+    }
+    const messages: unknown[] = []
+    for (const ref of manifest.messages) {
+        const bytes = await readVerifiedBlob(
+            fileSystem, store, ref, 'Memory save message'
+        )
+        messages.push(chatUnpacker.unpack(bytes))
+    }
+    return Buffer.from(chatPacker.pack({ ...shell, message: messages }))
+}
+
+/**
+ * Reads only the latest visible user and char messages from the tail of a v3
+ * slot for fast O(1) preview without hydrating the whole conversation.
+ */
+export async function readPreviewChatFromSaveStore(
+    fileSystem: SaveStoreFileSystem,
+    manifest: SavedChatMessagesManifest,
+    store: string
+): Promise<Buffer> {
+    const latestByRole = new Map<'user' | 'char', { index: number; message: Record<string, unknown> }>()
+    for (let index = manifest.messages.length - 1; index >= 0; index -= 1) {
+        const bytes = await readVerifiedBlob(
+            fileSystem, store, manifest.messages[index], 'Memory save message'
+        )
+        const decoded: unknown = chatUnpacker.unpack(bytes)
+        if (!isPlainObject(decoded)
+            || (decoded.role !== 'user' && decoded.role !== 'char')
+            || typeof decoded.data !== 'string'
+            || decoded.isComment
+            || decoded.disabled) {
+            continue
+        }
+        const role = decoded.role as 'user' | 'char'
+        if (!latestByRole.has(role)) {
+            latestByRole.set(role, { index, message: decoded })
+        }
+        if (latestByRole.size === 2) break
+    }
+    const previewMessages = [...latestByRole.values()]
+        .sort((left, right) => left.index - right.index)
+        .map((entry) => entry.message)
+    return Buffer.from(chatPacker.pack({ message: previewMessages }))
+}
+
+async function referencedFileHashes(
     fileSystem: SaveStoreFileSystem,
     filesPath: string
 ): Promise<Set<string>> {
@@ -225,6 +393,27 @@ async function referencedHashes(
     return hashes
 }
 
+async function referencedMessageHashes(
+    fileSystem: SaveStoreFileSystem,
+    messagesPath: string
+): Promise<Set<string>> {
+    let status: Awaited<ReturnType<SaveStoreFileSystem['lstat']>>
+    try {
+        status = await fileSystem.lstat(messagesPath)
+    }
+    catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Set()
+        throw error
+    }
+    const cached = slotReferences.get(messagesPath)
+    if (cached?.signature === stamp(status)) return cached.hashes
+    const hashes = new Set(chatMessageManifestHashes(parseSavedChatMessages(
+        await fileSystem.readFile(messagesPath, 'utf8')
+    )))
+    slotReferences.set(messagesPath, { signature: stamp(status), hashes })
+    return hashes
+}
+
 /**
  * Removes candidate pages that no slot in `slotDirectories` references.
  * Only pages a replaced or deleted slot used are candidates, so the cost
@@ -239,7 +428,11 @@ export async function releaseStorePages(
     const pending = new Set(candidates)
     if (pending.size === 0) return
     for (const directory of slotDirectories) {
-        for (const hash of await referencedHashes(fileSystem, join(directory, SAVE_FILES))) {
+        for (const hash of await referencedFileHashes(fileSystem, join(directory, SAVE_FILES))) {
+            pending.delete(hash)
+        }
+        if (pending.size === 0) return
+        for (const hash of await referencedMessageHashes(fileSystem, join(directory, SAVE_MESSAGES))) {
             pending.delete(hash)
         }
         if (pending.size === 0) return

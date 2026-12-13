@@ -155,7 +155,7 @@ test('external edit mode is retired: it cannot start during an upload, which the
         if (response.status === 202 && !staged) {
             staged = true
             const edit = await fixture.client.fetch('/api/external-edit/start', { method: 'POST', headers: fixture.headers })
-            expect(edit.status).toBe(409)
+            expect(edit.status).toBe(404)
         }
         return response
     }, 'test-char-0', 0, 'chat-0-0', encoded, 8, true)

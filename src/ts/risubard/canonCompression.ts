@@ -1,4 +1,4 @@
-import { maintainCharacterCanon, maintenanceCoverDocuments } from '../../../server/node/risubard-canonical-maintenance'
+import { maintainCharacterCanon, maintenanceCoverDocuments } from './analysis/canonicalMaintenance'
 import { directWikiTokens } from './directWikiBlocks'
 import {
     loadWikiDocumentBodies,

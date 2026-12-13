@@ -1,7 +1,4 @@
 import type {
-    NarrativeMemoryState,
-} from '../../../packages/risubard-core/src/memoryDelta'
-import type {
     ContextSource,
 } from '../../../packages/risubard-core/src/contextCompiler'
 import { invokeBrowserFetch } from './browserFetch'
@@ -584,35 +581,6 @@ export function isNarrativeContextOptedIn(storage: Pick<
     'getItem'
 > = localStorage): boolean {
     return storage.getItem(NARRATIVE_CONTEXT_OPT_IN_KEY) !== 'false'
-}
-
-export function createNarrativeContextPrompt(
-    state: NarrativeMemoryState,
-    characterBudget = 12_000,
-    baseline = ''
-): string | null {
-    const activeFacts = state.facts
-        .filter((fact) => fact.status === 'active')
-        .map((fact) => `- ${fact.text}`)
-    const recentEvents = state.events
-        .slice(-8)
-        .map((event) => `- ${event.summary}`)
-    if (baseline.trim().length === 0
-        && activeFacts.length === 0
-        && recentEvents.length === 0) return null
-
-    const sections = [
-        activeFacts.length > 0
-            ? `Current facts:\n${activeFacts.join('\n')}`
-            : '',
-        recentEvents.length > 0
-            ? `Recent events:\n${recentEvents.join('\n')}`
-            : '',
-        baseline.trim().length > 0
-            ? `Current narrative baseline:\n${baseline}`
-            : '',
-    ].filter(Boolean)
-    return sections.join('\n\n').slice(0, Math.max(0, characterBudget))
 }
 
 export function selectNarrativeWorkingMessages<T>(

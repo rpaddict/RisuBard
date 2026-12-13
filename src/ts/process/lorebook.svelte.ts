@@ -163,10 +163,7 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
                 source: path ? `Grimoire link ${path.join(' -> ')}` : 'Grimoire retrieval',
                 activated: `${entry.comment || entry.id} (${lane} · ${reason})`,
             })
-            return {
-                ...entry,
-                alwaysActive: true,
-            }
+            return entry
         })
         for (const { entry, reason } of selection.excluded) {
             if (reason === 'no-match' || reason === 'ineligible') continue
@@ -178,16 +175,33 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
         }
     }
 
+    const bardSelectedContents = new Set<string>()
+    const normalizeLoreContent = (content: string | undefined) => (content ?? '').replace(/\r\n/g, '\n').trim()
+    if(bardState && bardSettings){
+        for(const entry of characterLore){
+            const normalized = normalizeLoreContent(entry.content)
+            if(normalized) bardSelectedContents.add(normalized)
+        }
+    }
+    const isDuplicatedByGrimoire = (entry: loreBook) => {
+        if(bardSelectedContents.size === 0) return false
+        const normalized = normalizeLoreContent(entry.content)
+        return normalized.length > 0 && bardSelectedContents.has(normalized)
+    }
+
     const loreSources = [
         ...characterLore.map((entry) => ({
             scopeId: characterScopeId,
             entry,
         })),
-        ...(search ? [] : (currentChatState.localLore ?? []).map((entry) => ({
-            scopeId: `chat:${currentChatState.id ?? page}`,
-            entry,
-        }))),
-        ...(search ? [] : getModuleLorebooksWithSources(chatContext)),
+        ...(search ? [] : (currentChatState.localLore ?? [])
+            .filter((entry) => !isDuplicatedByGrimoire(entry))
+            .map((entry) => ({
+                scopeId: `chat:${currentChatState.id ?? page}`,
+                entry,
+            }))),
+        ...(search ? [] : getModuleLorebooksWithSources(chatContext)
+            .filter((source) => !isDuplicatedByGrimoire(source.entry))),
     ].filter((source) => isLorebookEntryEnabled(source.entry)
         && (!search || (source.entry.mode !== 'folder' && source.entry.content.trim().length > 0)))
     const fullLore = safeStructuredClone(loreSources.map((source) => source.entry))
@@ -284,11 +298,14 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
             }))    
 
         if(arg.regex){
+            // Legacy compatibility: before RisuAI v2026.10.210 a malformed key only
+            // stopped the scan when reached, so bots mixing regex and plain keys still
+            // activated. Skip malformed keys instead of disabling the whole entry.
             const regexes: { regex: RegExp, source: string }[] = []
             for(const regexString of arg.keys){
                 const parsed = regexString.match(/^\/([\s\S]*)\/([dgimsuvy]*)$/)
                 if(!parsed){
-                    return false
+                    continue
                 }
                 const [, pattern, flags] = parsed
                 try {
@@ -297,7 +314,7 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
                         source: regexString
                     })
                 } catch (error) {
-                    return false
+                    continue
                 }
             }
             for(const mText of mList){
@@ -385,7 +402,8 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
             if(activatedIndexes.includes(i)){
                 continue
             }
-            if(!fullLore[i].alwaysActive && !fullLore[i].key){
+            const isBardSelected = loreScopes[i] === characterScopeId && bardSelectedIds.has(fullLore[i].id ?? '')
+            if(!fullLore[i].alwaysActive && !isBardSelected && !fullLore[i].key){
                 continue
             }
             let activated = true
@@ -426,10 +444,9 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
                     }
                 }
             }
-            let itemRecursive:'global'|true|false =
-                loreScopes[i] === characterScopeId && bardSelectedIds.has(fullLore[i].id ?? '')
-                    ? false
-                    : 'global'
+            let itemRecursive:'global'|true|false = isBardSelected
+                ? false
+                : 'global'
             const content = CCardLib.decorator.parse(fullLore[i].content, (name, arg) => {
                 switch(name){
                     case 'end':{
@@ -652,7 +669,7 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
             })
             
 
-            if(!activated || forceState !== 'none' || fullLore[i].alwaysActive){
+            if(!activated || forceState !== 'none' || fullLore[i].alwaysActive || isBardSelected){
                 //if the lore is not activated or force activated, skip the search
             }
             else{

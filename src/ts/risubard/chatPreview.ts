@@ -5,7 +5,18 @@ import { fetchChatPreviewFromServer } from '../storage/chatStorage'
 // Unloaded chats only change from another device, so a short cache is enough
 // while the pointer moves across the list.
 const CACHE_MS = 30_000
+const MAX_CACHE_ENTRIES = 200
 const cache = new Map<string, { at: number, preview: ChatPreviewPayload | null }>()
+
+function setCachedPreview(key: string, entry: { at: number, preview: ChatPreviewPayload | null }): void {
+    if (cache.has(key)) cache.delete(key)
+    cache.set(key, entry)
+    while (cache.size > MAX_CACHE_ENTRIES) {
+        const oldestKey = cache.keys().next().value
+        if (oldestKey === undefined) break
+        cache.delete(oldestKey)
+    }
+}
 
 function localPreview(chat: Chat): ChatPreviewPayload {
     const last = chat.message?.[chat.message.length - 1]
@@ -24,6 +35,6 @@ export async function loadChatPreview(target: character, chat: Chat, index: numb
     const cached = cache.get(key)
     if (cached && Date.now() - cached.at < CACHE_MS) return cached.preview
     const preview = await fetchChatPreviewFromServer(target.chaId, index, chat.id)
-    cache.set(key, { at: Date.now(), preview })
+    setCachedPreview(key, { at: Date.now(), preview })
     return preview
 }

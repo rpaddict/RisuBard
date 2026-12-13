@@ -294,6 +294,10 @@ function createFileKv(options = {}) {
         writeObject(dataRoot, hash, data);
         manifest.entries[key] = { object: hash, size: data.length, updatedAt: Date.now() };
         saveManifest();
+        if (retiredEntries.has(key)) {
+            const nextRetired = retiredWithout(k => k === key);
+            if (nextRetired) saveRetired(nextRetired);
+        }
         // The compatibility database is rewritten whole on every save, and a
         // failing save retries it each time. Background GC waits an hour, so a
         // large database would fill the disk first. Snapshots that share the

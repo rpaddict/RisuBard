@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onDestroy, untrack } from 'svelte'
+    import { startPointerDrag } from 'src/ts/risubard/pointerDrag'
     import {
         BanIcon,
         BookOpenIcon,
@@ -69,9 +70,11 @@
         tabName,
         banReader,
         canDeleteEpisode,
+        canRetractEpisode,
         deleteEpisode,
         emptyReaderBoardIndex,
         episodeLabel,
+        formatTurnList,
         chatKeyOf,
         clampInt,
         currentWork,
@@ -88,11 +91,14 @@
         readerBoardExportFileName,
         renderReaderBoardHtml,
         renderReaderBoardMarkdown,
+        retractEpisode,
+        syncEditedEpisodes,
         workLabel,
         workScore,
         type ReaderBoard,
         type ReaderBoardAppearance,
         type ReaderBoardConceptPreset,
+        type ReaderBoardEpisode,
         type ReaderBoardIndex,
         type ReaderBoardOpenRequest,
         type ReaderBoardPost,
@@ -182,6 +188,7 @@
     // Author composer.
     let composeTitle = $state('')
     let composeBody = $state('')
+    let editNote = $state('')
     let replyTarget = $state<{ postNo: number; ref?: string } | null>(null)
     let composeOpen = $state(false)
 
@@ -251,6 +258,16 @@
     // these become the novel; user messages are skipped.
     const turnIndexes = $derived(views.flatMap((view, i) => view.role === 'char' ? [i] : []))
     const turnByKey = $derived(new Map(turnIndexes.map((i, n) => [views[i].key, n + 1])))
+    const turnByViewIndex = $derived(new Map(turnIndexes.map((i, n) => [i, n + 1])))
+    const editedLabels = $derived(board && analysis
+        ? analysis.edited.map((episode) => {
+            const turnsLabel = formatTurnList(analysis.editDetails[episode.id]?.changedTurns ?? [])
+            return turnsLabel ? `${episodeLabel(episode, board)} (${turnsLabel})` : episodeLabel(episode, board)
+        })
+        : [])
+    const retractableEdited = $derived(board && analysis
+        ? [...analysis.edited].reverse().find((episode) => canRetractEpisode(board, episode.id))
+        : undefined)
     const totalTurns = $derived(turnIndexes.length)
     const firstTurn = $derived(analysis ? turnIndexes.filter((i) => i < analysis.nextStart).length + 1 : 1)
     const rangeStory = $derived(analysis && totalTurns >= firstTurn ? Math.max(0, Math.min(rangeEnd, totalTurns) - rangeStart + 1) : 0)
@@ -365,8 +382,11 @@
     }
 
     /** Turn numbers an episode covers in this chat, or how many when they are gone. */
-    function episodeTurns(episode: { messageKeys: string[] }): string {
-        const turns = episode.messageKeys.map((key) => turnByKey.get(key)).filter((turn): turn is number => turn !== undefined)
+    function episodeTurns(episode: { id: string; messageKeys: string[] }): string {
+        const resolved = analysis?.resolvedViewIndexes[episode.id]
+        const turns = resolved && resolved.length > 0
+            ? resolved.map((vi) => turnByViewIndex.get(vi)).filter((turn): turn is number => turn !== undefined)
+            : episode.messageKeys.map((key) => turnByKey.get(key)).filter((turn): turn is number => turn !== undefined)
         if (turns.length === 0) return ''
         const min = Math.min(...turns)
         const max = Math.max(...turns)
@@ -477,20 +497,17 @@
         try { localStorage.setItem(RATIO_KEY, String(ratio)) } catch {}
     }
 
+    let stopActiveDrag: (() => void) | null = null
+
     function resize(event: PointerEvent) {
         event.preventDefault()
         const container = dockElement?.parentElement
         if (!container) return
-        const update = (move: PointerEvent) => {
+        stopActiveDrag?.()
+        stopActiveDrag = startPointerDrag((move: PointerEvent) => {
             const bounds = container.getBoundingClientRect()
             if (bounds.width > 0) setRatio((bounds.right - move.clientX) / bounds.width)
-        }
-        const stop = () => {
-            window.removeEventListener('pointermove', update)
-            window.removeEventListener('pointerup', stop)
-        }
-        window.addEventListener('pointermove', update)
-        window.addEventListener('pointerup', stop, { once: true })
+        }, () => { stopActiveDrag = null })
     }
 
     function resizeByKeyboard(event: KeyboardEvent) {
@@ -822,6 +839,7 @@
                     chatKey,
                     views,
                     range,
+                    editNote: done === 0 && !onlyPostNo && !open ? editNote.trim() || undefined : undefined,
                     onlyPostNo,
                     open,
                     wiki: currentCharacter && currentChat?.id
@@ -858,6 +876,7 @@
             controller = null
         }
         if (done > 0 && board) {
+            if (!onlyPostNo && !open) editNote = ''
             const record: ReaderBoardRunRecord = { chatKey, ranges, onlyPostNo, ...(open ? { open } : {}), after: board.updatedAt, savedAt: Date.now() }
             try {
                 undoCount = await saveRunUndo(start, record, board.settings.undoDepth)
@@ -956,6 +975,27 @@
         const saved = await loadRunUndo(board.id)
         if (!saved) return
         await runBatch(saved.run.ranges, saved.run.onlyPostNo, '같은 범위를 다시 생성합니다.', saved.board, saved.run.open)
+    }
+
+    async function syncEditsSilently() {
+        if (!board || !linked || running) return
+        const synced = syncEditedEpisodes(board, chatKey, views)
+        if (synced.length === 0) return
+        editNote = ''
+        await persist()
+        resetRange()
+        notice = `${synced.map((episode) => episodeLabel(episode, board!)).join(', ')}의 바뀐 본문을 알림 없이 반영했습니다.`
+    }
+
+    async function retractLastEpisode(episode: ReaderBoardEpisode) {
+        if (!board || running || !canRetractEpisode(board, episode.id)) return
+        if (!(await alertConfirm(`${episodeTitle(episode, board)}을(를) 내릴까요? 게시판에 내려간 화로 남고 독자들은 이전 내용을 기억합니다. 다음 연재 때 개정판으로 다시 올릴 수 있습니다.`))) return
+        const post = retractEpisode(board, episode.id)
+        if (!post) return
+        editNote = ''
+        await persist()
+        resetRange()
+        notice = `${episodeLabel(episode, board)}를 내렸습니다. 다음 연재 때 개정판으로 다시 올릴 수 있습니다.`
     }
 
     async function removeEpisode(post: ReaderBoardPost) {
@@ -1153,7 +1193,10 @@
         if (open) untrack(() => { if (collapsed) setCollapsed(false) })
     })
 
-    onDestroy(() => controller?.abort())
+    onDestroy(() => {
+        stopActiveDrag?.()
+        controller?.abort()
+    })
 </script>
 
 {#snippet composer()}
@@ -1239,10 +1282,22 @@
                         <RotateCcwIcon size={14} />
                         <span>{analysis.removed.map((episode) => episodeLabel(episode, board!)).join(', ')}의 메시지가 챗에서 사라졌습니다. 다음 생성 때 내려간 화로 처리되고, 독자들이 알아챕니다.</span>
                     </div>
-                {:else if analysis.edited.length > 0}
-                    <div class="banner">
-                        <PencilIcon size={14} />
-                        <span>{analysis.edited.map((episode) => episodeLabel(episode, board!)).join(', ')} 본문이 바뀌었습니다. 다음 생성 때 수정 알림이 올라갑니다.</span>
+                {/if}
+                {#if analysis.edited.length > 0}
+                    <div class="banner edit-banner" data-reader-board-edited>
+                        <div class="banner-head">
+                            <PencilIcon size={14} />
+                            <span>{editedLabels.join(', ')} 본문이 바뀌었습니다. 다음 생성 때 수정 알림이 올라갑니다.</span>
+                        </div>
+                        <div class="banner-edit-controls">
+                            <input class="field banner-note" bind:value={editNote} maxlength="300" placeholder="수정 공지 메모 (선택, 예: 후반 대사와 전개를 고쳤습니다)" disabled={running} aria-label="수정 공지 메모" data-reader-board-edit-note />
+                            <div class="banner-actions">
+                                <button type="button" class="link-button" disabled={running} onclick={() => void syncEditsSilently()} data-reader-board-sync-edits><CheckIcon size={12} /> 알림 없이 반영</button>
+                                {#if retractableEdited}
+                                    <button type="button" class="link-button danger" disabled={running} onclick={() => void retractLastEpisode(retractableEdited)} data-reader-board-retract-latest><RotateCcwIcon size={12} /> {episodeLabel(retractableEdited, board!)} 내리기</button>
+                                {/if}
+                            </div>
+                        </div>
                     </div>
                 {/if}
                 <div class="publish-bar">
@@ -1716,6 +1771,9 @@
                                 {#if DELETABLE_KINDS.includes(post.kind)}
                                     <button type="button" class="link-button danger" disabled={running} onclick={() => void removeAuthorPost(post)} data-reader-board-delete-post><TrashIcon size={12} /> 지우기</button>
                                 {/if}
+                                {#if episode && canRetractEpisode(board, episode.id)}
+                                    <button type="button" class="link-button" disabled={running} onclick={() => void retractLastEpisode(episode)} data-reader-board-retract-episode><RotateCcwIcon size={12} /> 이 화 내리기</button>
+                                {/if}
                                 {#if episode && canDeleteEpisode(board, episode.id)}
                                     <button type="button" class="link-button danger" disabled={running} onclick={() => void removeEpisode(post)} data-reader-board-delete-episode><TrashIcon size={12} /> 이 화 지우기</button>
                                 {/if}
@@ -2140,6 +2198,12 @@
         border-color: color-mix(in srgb, var(--risu-theme-draculared) 45%, var(--risu-theme-darkborderc));
         background: color-mix(in srgb, var(--risu-theme-draculared) 8%, var(--risu-theme-darkbg));
     }
+    .banner.edit-banner { flex-direction: column; align-items: stretch; gap: .4rem; }
+    .banner-head { display: flex; align-items: flex-start; gap: .4rem; }
+    .banner-head :global(svg) { flex: 0 0 auto; margin-top: .18rem; color: var(--risu-theme-primary); }
+    .banner-edit-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .55rem; }
+    .banner-note { flex: 1 1 13rem; min-width: 0; font-size: .72rem; }
+    .banner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; margin-left: auto; }
     .publish-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .45rem .6rem; }
     .target-row { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: .3rem .45rem; min-width: 0; font-size: .72rem; }
     .target-label { color: var(--risu-theme-textcolor2); font-weight: 600; }

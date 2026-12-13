@@ -10,17 +10,25 @@
 interface StableLoreCandidate {
     pos: string
     inject: unknown
-    sourceIdentity?: { entry?: { alwaysActive?: boolean, mode?: string } }
+    requestStatusKind?: string
+    sourceIdentity?: {
+        entry?: {
+            alwaysActive?: boolean
+            mode?: string
+            bard?: { activation?: string }
+        }
+    }
 }
 
 /** An always-active entry that goes to the plain lorebook block (no position, depth or injection decorator). */
 export function isStableAlwaysActiveLore(lore: StableLoreCandidate): boolean {
     const entry = lore.sourceIdentity?.entry
-    return lore.pos === ''
-        && lore.inject === null
-        && entry?.alwaysActive === true
-        // A child entry gets alwaysActive set while it mirrors its parent's activation.
-        && entry.mode !== 'child'
+    if (lore.pos !== '' || lore.inject !== null) return false
+    // A child entry gets alwaysActive set while it mirrors its parent's activation.
+    if (!entry || entry.mode === 'child') return false
+    if (lore.requestStatusKind === 'grimoire') return false
+    if (entry.bard) return entry.bard.activation === 'required'
+    return entry.alwaysActive === true
 }
 
 /**

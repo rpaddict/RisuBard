@@ -3,7 +3,7 @@ import {
     applyCanonicalSectionPatches,
     parseCanonicalSectionPatchMarkdown,
     prepareCanonicalMarkdown,
-} from './risubard-markdown-section-patch'
+} from '../../src/ts/risubard/analysis/markdownSectionPatch'
 
 describe('canonical Markdown section patches', () => {
     test('preflights BOM and leading blank lines without changing body whitespace', () => {

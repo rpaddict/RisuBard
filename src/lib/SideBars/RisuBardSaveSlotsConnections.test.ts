@@ -37,14 +37,15 @@ const charactersSource = readFileSync(resolve(
 
 describe('chat file save slot connections', () => {
     test('opens save mode in every chat theme and only writes after choosing a slot', () => {
-        expect(chatScreenSource.match(/onSaveChat=\{\(\) => openSaveSlots\('save'\)\}/g))
+        expect(chatScreenSource.match(/onSaveChat=\{handleToolbarSaveClick\}/g))
             .toHaveLength(1)
+        expect(chatScreenSource).toContain("openSaveSlots('save')")
         expect(chatScreenSource.match(/onOpenChatLoad=\{\(\) => openSaveSlots\('load'\)\}/g))
             .toHaveLength(1)
         expect(chatScreenSource.match(/\{@render chatViewport\(/g)).toHaveLength(3)
         expect(chatScreenSource).toContain('bind:mode={saveSlotsMode}')
         expect(chatScreenSource).toContain('onSave={saveCurrentChat}')
-        expect(chatScreenSource).toContain('saveId: saveId ?? v4()')
+        expect(chatScreenSource).toContain('const targetSaveId = saveId ?? v4()')
         expect(chatScreenSource).toContain('overwrite = saveId !== undefined')
         expect(chatScreenSource).toContain('overwrite,')
     })
@@ -270,6 +271,7 @@ describe('chat file save slot connections', () => {
         expect(chatScreenSource).toMatch(/prepareMemorySaveLoad\(\{[^}]*currentChat,/)
         expect(chatScreenSource).toContain('destinationChatId,')
         expect(chatScreenSource).toContain('loadedChat.id = destinationChatId')
+        expect(chatScreenSource).toContain('loadedChat.name = currentChat.name')
         expect(chatScreenSource).toContain('character.chats[chatIdx] = loadedChat')
         expect(chatScreenSource).toContain('character.chats[chatIdx] = currentChat')
         expect(chatScreenSource).toContain('changeChatTo(asNewChat ? 0 : chatIdx)')

@@ -1,4 +1,4 @@
-import type { CanonMaintenanceRestState } from '../../../server/node/risubard-memory-analysis'
+import type { CanonMaintenanceRestState } from './analysis/memoryAnalysis'
 
 const STORAGE_KEY = 'risubard:canon-maintenance-rest'
 // One card keeps up to about 4 KB of source IDs. The oldest cards leave first,

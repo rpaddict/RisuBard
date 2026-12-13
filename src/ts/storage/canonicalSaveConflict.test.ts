@@ -92,11 +92,11 @@ function chatContentHandler(awaitingReview: boolean, adopt: () => Promise<unknow
     const route = ast.statements.find(s => ts.isFunctionDeclaration(s)
         && s.name?.text === 'saveChatContentHandler')!
     expect(route).toBeTruthy()
-    return new Function('checkAuth', 'checkActiveSession', 'queueStorageOperation', 'externalEditSession',
+    return new Function('checkAuth', 'checkActiveSession', 'queueStorageOperation',
         'checkExternalChangesAwaitingReview', 'sendExternalChangesPending',
         'adoptSettledExternalProjection', 'sendCanonicalProjectionConflict', `${route.getText(ast)}; return saveChatContentHandler`)(
         async () => true, () => true,
-        async (fn: any) => fn(), { isActive: () => false },
+        async (fn: any) => fn(),
         () => ({ pending: awaitingReview, revision: 'checked-revision' }),
         (response: any) => response.status(409).json({ code: 'EXTERNAL_CHANGES_PENDING' }),
         adopt,

@@ -1,7 +1,7 @@
 import type { NarrativeMemoryWikiMarkdown } from './memoryWiki'
 import { isWikiHeadingLabel } from './wikiWritingLanguage'
 import { createEventOrder, type EventOrderMessage } from './eventOrder'
-import { formatStoryTimeLabel } from '../../../server/node/risubard-memory-metadata'
+import { formatStoryTimeLabel } from '../../../packages/risubard-core/src/memoryMetadata'
 
 type MarkdownDocument = Omit<NarrativeMemoryWikiMarkdown['documents'][number], 'content'> & {
     content?: string

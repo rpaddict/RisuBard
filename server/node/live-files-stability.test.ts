@@ -108,7 +108,7 @@ test.each(['saved', 'conflict', 'pending'])('enabling monitoring settles acknowl
         app: { post: (_path: string, fn: any) => { handler = fn } },
         checkAuth: async () => true, checkActiveSession: () => true,
         queueStorageOperation: async (fn: any) => fn(),
-        externalEditSession: { isActive: () => false }, liveFilesAdoption: null,
+        liveFilesAdoption: null,
         liveFilesPendingWrites: true, liveFilesRevision: 'before',
         liveCharacterFiles: { isEnabled: () => false, setEnabled: () => { calls.push('enable'); return { enabled: true } } },
         nodeCrypto: { randomUUID: () => 'after' },
@@ -130,7 +130,7 @@ test.each(['saved', 'conflict', 'pending'])('enabling monitoring settles acknowl
 
 test.each(['before-publication', 'after-publication'])('failed adoption retries without watcher events: %s', (failureStage) => {
     const source = fs.readFileSync(path.join(import.meta.dirname, 'server.cjs'), 'utf8')
-    const body = source.slice(source.indexOf('function adoptExternallyChangedCanonicalProjection('), source.indexOf('\nexternalEditSession = createExternalEditSession'))
+    const body = source.slice(source.indexOf('function adoptExternallyChangedCanonicalProjection('), source.indexOf('\n// Server-side backup directory'))
     const before = { characters: [{ chaId: 'one', desc: 'C', chats: [] }], loreBook: [] }
     const pending = structuredClone(before); pending.characters[0].desc = 'A'
     const external = structuredClone(before); external.characters[0].desc = 'B'
@@ -169,7 +169,7 @@ test.each([
     [false, false], [true, false], [false, true],
 ])('canonical fallback without a merge baseline keeps pending writes in recovery (monitoring %s, reload %s)', (enabled, reload) => {
     const source = fs.readFileSync(path.join(import.meta.dirname, 'server.cjs'), 'utf8')
-    const body = source.slice(source.indexOf('function adoptExternallyChangedCanonicalProjection('), source.indexOf('\nexternalEditSession = createExternalEditSession'))
+    const body = source.slice(source.indexOf('function adoptExternallyChangedCanonicalProjection('), source.indexOf('\n// Server-side backup directory'))
     const pending = { characters: [{ chaId: 'one', desc: 'Acknowledged app edit', chats: [{ id: 'c', message: ['pending chat'] }] }], loreBook: [], customCSS: 'app' }
     const external = { characters: [{ chaId: 'one', desc: 'External edit', chats: [] }], loreBook: [], customCSS: 'disk' }
     const cache: any = { db: pending }

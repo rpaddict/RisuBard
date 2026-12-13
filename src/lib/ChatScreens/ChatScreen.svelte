@@ -13,14 +13,15 @@
     import BackgroundDom from "./BackgroundDom.svelte";
     import SideBarArrow from "../UI/GUI/SideBarArrow.svelte";
     import ModuleChatMenu from "../Setting/Pages/Module/ModuleChatMenu.svelte";
-    import RisuBardSaveSlotsDialog from '../SideBars/RisuBardSaveSlotsDialog.svelte';
+    import RisuBardSaveSlotsDialog, { type SaveCheckpointOptions } from '../SideBars/RisuBardSaveSlotsDialog.svelte';
     import RisuBardGallery from '../SideBars/RisuBardGallery.svelte';
     import { ensureChatHydrated } from 'src/ts/storage/chatStorage';
-    import { alertConfirm, notifyInfo, notifySuccess } from 'src/ts/alert';
+    import { alertConfirm, notifyError, notifyInfo, notifySuccess } from 'src/ts/alert';
     import { changeChatTo, createChatCopyName, forageStorage, requestImmediateSave, trackChatForSave } from 'src/ts/globalApi.svelte';
     import { completeMemoryWikiFork } from 'src/ts/risubard/memoryWikiFork';
-    import { countChatTurns, createMemorySaveSlot, deleteMemorySaveSlot, latestChatMessageId, listMemorySaveSlots, prepareMemorySaveLoad, shouldConfirmMemorySaveLoad, type MemorySaveSlotSummary } from 'src/ts/risubard/memorySaveSlots';
-    import { autoSaveId, normalizeAutosaveInterval, normalizeAutosaveRetention, obsoleteAutosaveIds, quickSaveId, shouldCreateAutosave } from 'src/ts/risubard/memorySavePolicy';
+    import { countChatTurns, createMemorySaveSlot, deleteMemorySaveSlot, latestChatMessageId, listMemorySaveSlots, prepareMemorySaveLoad, shouldConfirmMemorySaveLoad, updateMemorySaveSlotMeta, type MemorySaveSlotSummary, type StoryNodeTag } from 'src/ts/risubard/memorySaveSlots';
+    import { autoSaveId, classifyMemorySaveId, normalizeAutosaveInterval, normalizeAutosaveRetention, obsoleteAutosaveIds, quickSaveId, shouldCreateAutosave } from 'src/ts/risubard/memorySavePolicy';
+    import { computeChatStoryFingerprint, hasUnsavedStoryProgress, isTreeNodeSlot, resolveBranchParentForCurrentState, resolveCheckpointSaveTarget, resolveSwitchAutoParkAction, shouldShowLiveTreeNode } from 'src/ts/risubard/storyTreeState';
     import { isWikiGenerating } from 'src/ts/risubard/wikiGenerationState';
     import { resolveChatTextSurface } from 'src/ts/gui/textTheme';
     import { chatGenKey, generationStates } from 'src/ts/process/generationState';
@@ -32,9 +33,26 @@
     let moduleListView = $state<'modules' | 'skins'>('modules')
     let saveSlotsOpen = $state(false)
     let saveSlotsMode = $state<'save' | 'load'>('load')
+    let quickCheckpointOpen = $state(false)
     let savingSlot = $state(false)
     let currentCharacter = $derived(
         $selectedCharID >= 0 ? DBState.db.characters[$selectedCharID] : undefined
+    )
+    let currentChat = $derived(
+        currentCharacter?.chats[currentCharacter.chatPage]
+    )
+    const storyTreeEnabled = true
+    let activeChatHasUnsavedProgress = $derived(
+        storyTreeEnabled ? hasUnsavedStoryProgress({ chat: currentChat }) : false
+    )
+    let activeChatShowLiveNode = $derived(
+        storyTreeEnabled ? shouldShowLiveTreeNode({ chat: currentChat }) : false
+    )
+    let activeChatLiveIsEphemeral = $derived(
+        Boolean(storyTreeEnabled && currentChat?.risuBardActiveSaveEphemeral && !activeChatHasUnsavedProgress)
+    )
+    let activeChatTurnCount = $derived(
+        currentChat && !currentChat._placeholder ? countChatTurns(currentChat.message) : 0
     )
     let galleryCharacter = $derived(
         currentCharacter?.type === 'character' ? currentCharacter : undefined
@@ -71,15 +89,38 @@
         }
     })
 
+    function handleActiveSaveInvalidated(nextActiveSaveId?: string): void {
+        const character = currentCharacter
+        const chat = currentChat
+        if(!character?.chaId || !chat?.id || chat._placeholder) return
+        if(nextActiveSaveId){
+            chat.risuBardActiveSaveId = nextActiveSaveId
+        }
+        else {
+            delete chat.risuBardActiveSaveId
+        }
+        delete chat.risuBardActiveSaveFingerprint
+        delete chat.risuBardActiveSaveEphemeral
+        trackChatForSave(character.chaId, chat.id)
+        void requestImmediateSave()
+    }
+
     function openSaveSlots(mode: 'save' | 'load'): void {
         if(savingSlot) return
+        quickCheckpointOpen = false
         saveSlotsMode = mode
         saveSlotsOpen = true
+    }
+
+    function handleToolbarSaveClick(): void {
+        if(savingSlot) return
+        openSaveSlots('save')
     }
 
     async function saveCurrentChat(
         saveId?: string,
         overwrite = saveId !== undefined,
+        checkpointOptions?: SaveCheckpointOptions,
         options: { silent?: boolean } = {},
     ): Promise<MemorySaveSlotSummary> {
         const character = currentCharacter
@@ -100,21 +141,92 @@
             if(!character.chaId || !chat.id){
                 throw new Error('채팅 저장에는 안정적인 캐릭터와 채팅 ID가 필요합니다.')
             }
+            const targetSaveId = saveId ?? v4()
+            const isManualTreeNode = storyTreeEnabled && classifyMemorySaveId(targetSaveId).kind === 'manual'
+            let parentSaveId = checkpointOptions?.parentSaveId
+            if(parentSaveId === undefined
+                && storyTreeEnabled
+                && !overwrite
+                && chat.risuBardActiveSaveId
+                && chat.risuBardActiveSaveId !== targetSaveId){
+                const existingSlots = await currentSaveSlots(character.chaId, chat.id)
+                const activeNode = existingSlots.find((slot) => slot.saveId === chat.risuBardActiveSaveId)
+                parentSaveId = resolveBranchParentForCurrentState({
+                    activeNode,
+                    currentTurnCount: countChatTurns(chat.message),
+                })
+            }
             const saved = await createMemorySaveSlot({
                 characterId: character.chaId,
                 chat,
-                saveId: saveId ?? v4(),
+                saveId: targetSaveId,
                 overwrite,
+                ...(storyTreeEnabled ? { storageSchema: 3 as const } : {}),
+                ...(checkpointOptions?.name ? { name: checkpointOptions.name } : {}),
+                ...(parentSaveId ? { parentSaveId } : {}),
+                ...(isManualTreeNode ? { nodeRole: checkpointOptions?.nodeRole ?? 'checkpoint' } : {}),
+                ...(checkpointOptions?.nodeTag ? { nodeTag: checkpointOptions.nodeTag } : {}),
+                ...(checkpointOptions?.memo ? { memo: checkpointOptions.memo } : {}),
+                ...(checkpointOptions?.isMainPath !== undefined ? { isMainPath: checkpointOptions.isMainPath } : {}),
                 fetchImpl: fetch,
                 createAuth: () => forageStorage.createAuth(),
             })
+            if(isManualTreeNode){
+                chat.risuBardActiveSaveId = saved.saveId
+                chat.risuBardActiveSaveFingerprint = computeChatStoryFingerprint(chat)
+                delete chat.risuBardActiveSaveEphemeral
+                trackChatForSave(character.chaId, chat.id)
+                void requestImmediateSave()
+            }
             if(!options.silent){
-                notifySuccess('채팅, 변수와 Memory Wiki를 저장했습니다.')
+                notifySuccess(isManualTreeNode
+                    ? '스토리 트리 체크포인트를 저장했습니다.'
+                    : '채팅, 변수와 Memory Wiki를 저장했습니다.')
             }
             return saved
         }
         finally {
             savingSlot = false
+        }
+    }
+
+    async function submitQuickCheckpoint(payload: {
+        name?: string
+        nodeTag: StoryNodeTag
+        memo?: string
+    }): Promise<void> {
+        const character = currentCharacter
+        const chat = currentChat
+        if(!character?.chaId || !chat?.id || savingSlot) return
+        try {
+            const slots = await currentSaveSlots(character.chaId, chat.id)
+            const target = resolveCheckpointSaveTarget({ chat, slots })
+            if(target.kind === 'promote_tip'){
+                await updateMemorySaveSlotMeta({
+                    characterId: character.chaId,
+                    saveId: target.saveId,
+                    nodeRole: 'checkpoint',
+                    nodeTag: payload.nodeTag,
+                    ...(payload.name ? { name: payload.name } : {}),
+                    ...(payload.memo ? { memo: payload.memo } : {}),
+                    fetchImpl: fetch,
+                    createAuth: () => forageStorage.createAuth(),
+                })
+                notifySuccess('자동 보존 끝점을 수동 체크포인트로 고정했습니다.')
+            }
+            else {
+                await saveCurrentChat(undefined, false, {
+                    name: payload.name,
+                    nodeRole: 'checkpoint',
+                    nodeTag: payload.nodeTag,
+                    memo: payload.memo,
+                    parentSaveId: target.parentSaveId,
+                })
+            }
+            quickCheckpointOpen = false
+        }
+        catch(error){
+            notifyError(error instanceof Error ? error.message : String(error))
         }
     }
 
@@ -136,9 +248,15 @@
         if(!character?.chaId || !chat?.id || chat._placeholder || savingSlot) return
         const saveId = quickSaveId(chat.id)
         const slots = await currentSaveSlots(character.chaId, chat.id)
+        const validParentId = storyTreeEnabled
+            && chat.risuBardActiveSaveId
+            && slots.some((slot) => slot.saveId === chat.risuBardActiveSaveId)
+            ? chat.risuBardActiveSaveId
+            : undefined
         await saveCurrentChat(
             saveId,
             slots.some((slot) => slot.saveId === saveId),
+            validParentId ? { parentSaveId: validParentId } : undefined,
             { silent: true },
         )
         notifySuccess('퀵세이브를 저장했습니다.')
@@ -180,9 +298,15 @@
                 return
             }
             const saveId = autoSaveId(chatId, turnCount, interval, retention)
+            const validParentId = storyTreeEnabled
+                && chat.risuBardActiveSaveId
+                && slots.some((slot) => slot.saveId === chat.risuBardActiveSaveId)
+                ? chat.risuBardActiveSaveId
+                : undefined
             await saveCurrentChat(
                 saveId,
                 slots.some((slot) => slot.saveId === saveId),
+                validParentId ? { parentSaveId: validParentId } : undefined,
                 { silent: true },
             )
             for (const obsoleteId of obsoleteAutosaveIds(
@@ -219,6 +343,38 @@
         if(currentChat.isStreaming){
             throw new Error('응답 생성이 끝난 뒤 저장 파일을 불러와 주세요.')
         }
+        let targetSlotSummary: MemorySaveSlotSummary | undefined
+        if(storyTreeEnabled && !asNewChat){
+            const slots = await currentSaveSlots(character.chaId, currentChat.id)
+            targetSlotSummary = slots.find((slot) => slot.saveId === saveId)
+            const autoPark = resolveSwitchAutoParkAction({
+                chat: currentChat,
+                slots,
+                targetSaveId: saveId,
+            })
+            if(autoPark.kind === 'overwrite_tip'){
+                await saveCurrentChat(
+                    autoPark.saveId,
+                    true,
+                    {
+                        parentSaveId: autoPark.parentSaveId,
+                        nodeRole: 'auto_tip',
+                    },
+                    { silent: true },
+                )
+            }
+            else if(autoPark.kind === 'create_tip'){
+                await saveCurrentChat(
+                    v4(),
+                    false,
+                    {
+                        parentSaveId: autoPark.parentSaveId,
+                        nodeRole: 'auto_tip',
+                    },
+                    { silent: true },
+                )
+            }
+        }
         const destinationChatId = asNewChat ? v4() : currentChat.id
         const prepared = await prepareMemorySaveLoad({
             characterId: character.chaId,
@@ -234,10 +390,26 @@
         delete loadedChat.activeStreamingDisplayOptimizationMode
         delete loadedChat._placeholder
         if(asNewChat){
+            delete loadedChat.risuBardActiveSaveId
+            delete loadedChat.risuBardActiveSaveFingerprint
+            delete loadedChat.risuBardActiveSaveEphemeral
             loadedChat.name = createChatCopyName(loadedChat.name, 'Copy')
             character.chats.unshift(loadedChat)
         }
         else {
+            loadedChat.name = currentChat.name
+            if(storyTreeEnabled){
+                if(isTreeNodeSlot({ saveId })){
+                    loadedChat.risuBardActiveSaveId = saveId
+                    loadedChat.risuBardActiveSaveFingerprint = computeChatStoryFingerprint(loadedChat)
+                    delete loadedChat.risuBardActiveSaveEphemeral
+                }
+                else {
+                    loadedChat.risuBardActiveSaveId = targetSlotSummary?.parentSaveId
+                    loadedChat.risuBardActiveSaveFingerprint = computeChatStoryFingerprint(loadedChat)
+                    loadedChat.risuBardActiveSaveEphemeral = true
+                }
+            }
             character.chats[chatIdx] = loadedChat
         }
         character.chats = character.chats
@@ -353,7 +525,20 @@
             />
         </div>
     {:else}
-        <DefaultChatScreen {customStyle} bind:openChatList bind:openModuleList onSaveChat={() => openSaveSlots('save')} onOpenChatLoad={() => openSaveSlots('load')} onQuickSave={quickSaveCurrentChat} onQuickLoad={quickLoadCurrentChat} {savingSlot}/>
+        <DefaultChatScreen
+            {customStyle}
+            bind:openChatList
+            bind:openModuleList
+            onSaveChat={handleToolbarSaveClick}
+            onOpenChatLoad={() => openSaveSlots('load')}
+            onQuickSave={quickSaveCurrentChat}
+            onQuickLoad={quickLoadCurrentChat}
+            {savingSlot}
+            {storyTreeEnabled}
+            {quickCheckpointOpen}
+            onCloseQuickCheckpoint={() => { quickCheckpointOpen = false }}
+            onSubmitQuickCheckpoint={submitQuickCheckpoint}
+        />
     {/if}
 {/snippet}
 
@@ -423,9 +608,21 @@
         currentLatestMessageId={latestChatMessageId(
             currentCharacter.chats[currentCharacter.chatPage]?.message ?? []
         )}
+        {storyTreeEnabled}
+        confirmStoryTreeDelete={DBState.db.risuBardStoryTreeConfirmDelete !== false}
+        onConfirmStoryTreeDeleteChange={(enabled) => {
+            DBState.db.risuBardStoryTreeConfirmDelete = enabled
+            void requestImmediateSave()
+        }}
+        activeSaveId={currentChat?.risuBardActiveSaveId}
+        hasUnsavedProgress={activeChatHasUnsavedProgress}
+        showLiveNode={activeChatShowLiveNode}
+        liveNodeIsEphemeral={activeChatLiveIsEphemeral}
+        liveTurnCount={activeChatTurnCount}
         onOpenChange={(open) => { saveSlotsOpen = open }}
         onLoad={loadSavedChat}
         onSave={saveCurrentChat}
+        onActiveSaveInvalidated={handleActiveSaveInvalidated}
     />
 {/if}
 

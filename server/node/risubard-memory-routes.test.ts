@@ -479,6 +479,61 @@ describe('RisuBard memory routes', () => {
         expect(harness.response.statusCode).toBe(204)
     })
 
+    test('validates explicit/unset nodeName headers, nullable update name, and chat-name sync route', async () => {
+        const { registerRisuBardMemoryRoutes } = require(
+            './risubard-memory-routes.cjs'
+        )
+        const harness = createHarness()
+        const summary = {
+            saveId: 'save-1', sourceChatId: 'chat-1', sourceChatName: '모험',
+            nodeName: '', createdAt: '2026-08-14T08:00:00.000Z', turnCount: 7,
+        }
+        const service = {
+            createMemorySave: vi.fn(async () => summary),
+            updateMemorySaveMeta: vi.fn(async () => summary),
+            syncMemorySaveChatName: vi.fn(async () => ({ updatedCount: 2 })),
+        }
+        registerRisuBardMemoryRoutes(harness.app, {
+            auth: async () => true,
+            service,
+        })
+
+        await harness.routes.get('/api/risubard/memory/save-slot')!({
+            headers: {
+                'x-risubard-character-id': 'character',
+                'x-risubard-source-chat-id': 'chat-1',
+                'x-risubard-save-id': 'save-1',
+                'x-risubard-chat-name': Buffer.from('모험').toString('base64url'),
+                'x-risubard-node-name-unset': 'true',
+                'x-risubard-turn-count': '7',
+            },
+            body: Buffer.from([1, 2, 3]),
+        }, harness.response, vi.fn())
+        expect(service.createMemorySave).toHaveBeenCalledWith(expect.objectContaining({
+            sourceChatName: '모험',
+            nodeName: '',
+        }))
+
+        await harness.routes.get('/api/risubard/memory/save-slot/update')!({
+            body: { characterId: 'character', saveId: 'save-1', name: null },
+        }, harness.response, vi.fn())
+        expect(service.updateMemorySaveMeta).toHaveBeenCalledWith({
+            characterId: 'character', saveId: 'save-1', name: null,
+        })
+
+        await harness.routes.get('/api/risubard/memory/save-slot/sync-chat-name')!({
+            body: {
+                characterId: 'character', sourceChatId: 'chat-1',
+                previousChatName: '이전 챗', nextChatName: '새 챗',
+            },
+        }, harness.response, vi.fn())
+        expect(service.syncMemorySaveChatName).toHaveBeenCalledWith({
+            characterId: 'character', sourceChatId: 'chat-1',
+            previousChatName: '이전 챗', nextChatName: '새 챗',
+        })
+        expect(harness.response.body).toEqual({ updatedCount: 2 })
+    })
+
     test('authenticates and validates copy and branch memory forks', async () => {
         const { registerRisuBardMemoryRoutes } = require(
             './risubard-memory-routes.cjs'
@@ -920,51 +975,6 @@ describe('RisuBard memory routes', () => {
         expect(harness.response.statusCode).toBe(400)
     })
 
-    test('records only a strict scoped analysis observation', async () => {
-        const { registerRisuBardMemoryRoutes } = require(
-            './risubard-memory-routes.cjs'
-        )
-        const harness = createHarness()
-        const service = {
-            recordGraphAnalysis: vi.fn(),
-        }
-        registerRisuBardMemoryRoutes(harness.app, {
-            auth: async () => true,
-            service,
-        })
-        const route = harness.routes.get(
-            '/api/risubard/memory/analysis/observe'
-        )!
-        await route({
-            body: {
-                characterId: 'character',
-                chatId: 'chat',
-                status: 'failed',
-                appliedCount: 0,
-            },
-        }, harness.response, vi.fn())
-
-        expect(service.recordGraphAnalysis).toHaveBeenCalledWith(
-            'character',
-            'chat',
-            { status: 'failed', appliedCount: 0 }
-        )
-        expect(harness.response.body).toEqual({ ok: true })
-
-        harness.response.statusCode = 200
-        await route({
-            body: {
-                characterId: 'character',
-                chatId: 'chat',
-                status: 'failed',
-                appliedCount: 0,
-                prompt: 'must not be logged',
-            },
-        }, harness.response, vi.fn())
-        expect(harness.response.statusCode).toBe(400)
-        expect(service.recordGraphAnalysis).toHaveBeenCalledOnce()
-    })
-
     test('rejects request bodies above the transport limit before routing', async () => {
         const express = require('express')
         const { createRisuBardMemoryJsonParser } = require(
@@ -1008,206 +1018,6 @@ describe('RisuBard memory routes', () => {
                 })
             })
         }
-    })
-
-    test('authenticates and returns current state without exposing a path', async () => {
-        const { registerRisuBardMemoryRoutes } = require(
-            './risubard-memory-routes.cjs'
-        )
-        const harness = createHarness()
-        const auth = vi.fn(async () => true)
-        const service = {
-            loadState: vi.fn(async () => ({
-                schemaVersion: 1,
-                facts: [],
-                events: [],
-                appliedOperationIds: [],
-            })),
-            applyDelta: vi.fn(),
-        }
-        registerRisuBardMemoryRoutes(harness.app, { auth, service })
-
-        await harness.routes.get('/api/risubard/memory/state')!(
-            { body: { characterId: 'character', chatId: 'chat' } },
-            harness.response,
-            vi.fn()
-        )
-
-        expect(auth).toHaveBeenCalledOnce()
-        expect(service.loadState).toHaveBeenCalledWith('character', 'chat')
-        expect(harness.response.body).toEqual({
-            schemaVersion: 1,
-            facts: [],
-            events: [],
-            appliedOperationIds: [],
-        })
-        expect(JSON.stringify(harness.response.body)).not.toContain('path')
-    })
-
-    test('passes only bounded delta data to the strict persistence service', async () => {
-        const { registerRisuBardMemoryRoutes } = require(
-            './risubard-memory-routes.cjs'
-        )
-        const harness = createHarness()
-        const service = {
-            loadState: vi.fn(),
-            applyDelta: vi.fn(async () => ({
-                schemaVersion: 1,
-                facts: [],
-                events: [],
-                appliedOperationIds: ['operation-1'],
-            })),
-        }
-        registerRisuBardMemoryRoutes(harness.app, {
-            auth: async () => true,
-            service,
-        })
-        const body = {
-            characterId: 'character',
-            chatId: 'chat',
-            delta: {
-                schemaVersion: 1,
-                operations: [{
-                    type: 'append-event',
-                    operationId: 'operation-1',
-                    eventId: 'event-1',
-                    summary: 'The door opened.',
-                    evidence: [{
-                        chatId: 'chat',
-                        messageId: 'message-1',
-                    }],
-                }],
-            },
-            availableEvidence: [{
-                chatId: 'chat',
-                messageId: 'message-1',
-            }],
-        }
-
-        await harness.routes.get('/api/risubard/memory/apply')!(
-            { body },
-            harness.response,
-            vi.fn()
-        )
-
-        expect(service.applyDelta).toHaveBeenCalledWith(body)
-        expect(harness.response.body).toEqual({
-            schemaVersion: 1,
-            facts: [],
-            events: [],
-            appliedOperationIds: ['operation-1'],
-        })
-    })
-
-    test('authenticates and passes bounded v2 graph deltas to graph persistence', async () => {
-        const { registerRisuBardMemoryRoutes } = require(
-            './risubard-memory-routes.cjs'
-        )
-        const harness = createHarness()
-        const graph = {
-            schemaVersion: 2,
-            storyId: 'character',
-            branchId: 'chat',
-            revision: 1,
-            nodes: [],
-            edges: [],
-            appliedOperationIds: [],
-        }
-        const service = {
-            loadState: vi.fn(),
-            applyDelta: vi.fn(),
-            loadGraphState: vi.fn(async () => graph),
-            applyGraphDelta: vi.fn(async () => graph),
-            reconcileGraphV1: vi.fn(async () => graph),
-        }
-        registerRisuBardMemoryRoutes(harness.app, {
-            auth: async () => true,
-            service,
-        })
-        const body = {
-            characterId: 'character',
-            chatId: 'chat',
-            delta: {
-                schemaVersion: 2,
-                storyId: 'character',
-                branchId: 'chat',
-                operations: [],
-            },
-            availableEvidence: [],
-        }
-
-        await harness.routes.get('/api/risubard/memory/graph/apply')!(
-            { body },
-            harness.response,
-            vi.fn()
-        )
-        expect(service.applyGraphDelta).toHaveBeenCalledWith(body)
-        expect(harness.response.body).toEqual({ revision: 1 })
-
-        await harness.routes.get('/api/risubard/memory/graph/state')!(
-            { body: { characterId: 'character', chatId: 'chat' } },
-            harness.response,
-            vi.fn()
-        )
-        expect(service.loadGraphState).toHaveBeenCalledWith(
-            'character',
-            'chat'
-        )
-
-        await harness.routes.get(
-            '/api/risubard/memory/graph/reconcile'
-        )!(
-            { body: { characterId: 'character', chatId: 'chat' } },
-            harness.response,
-            vi.fn()
-        )
-        expect(service.reconcileGraphV1).toHaveBeenCalledWith(
-            'character',
-            'chat'
-        )
-        expect(harness.response.body).toEqual({ revision: 1 })
-    })
-
-    test('authenticates and passes one bounded writer command to persistence', async () => {
-        const { registerRisuBardMemoryRoutes } = require(
-            './risubard-memory-routes.cjs'
-        )
-        const harness = createHarness()
-        const service = {
-            applyWriterCommand: vi.fn(async () => ({ revision: 4 })),
-        }
-        registerRisuBardMemoryRoutes(harness.app, {
-            auth: async () => true,
-            service,
-        })
-        const body = {
-            characterId: 'character',
-            chatId: 'chat',
-            expectedRevision: 3,
-            command: {
-                schemaVersion: 1,
-                type: 'promote-character',
-                commandId: 'promotion-eliana',
-                storyId: 'character',
-                branchId: 'chat',
-                sourceNodeId: 'event:v1:market-collision',
-                name: 'Eliana',
-                summary: 'Eliana is the blue-haired elf from the market.',
-                salience: 9,
-            },
-        }
-
-        await harness.routes.get('/api/risubard/memory/writer/apply')!(
-            { body },
-            harness.response,
-            vi.fn()
-        )
-
-        expect(service.applyWriterCommand).toHaveBeenCalledWith(body)
-        expect(harness.response.body).toEqual({ revision: 4 })
-        expect(JSON.stringify(harness.response.body)).not.toMatch(
-            /operation|binding|path/i
-        )
     })
 
     test('passes one explicit canonical Markdown approval to persistence', async () => {
@@ -1584,241 +1394,26 @@ describe('RisuBard memory routes', () => {
         expect(next).not.toHaveBeenCalled()
     })
 
-    test.each([
-        {
-            characterId: 'character',
-            chatId: 'chat',
-            expectedRevision: -1,
-            command: {},
-        },
-        {
-            characterId: 'character',
-            chatId: 'chat',
-            expectedRevision: 0,
-            command: {},
-            path: '../escape',
-        },
-        {
-            characterId: 'character',
-            chatId: 'chat',
-            expectedRevision: 0,
-            command: { content: 'x'.repeat(65_536) },
-        },
-    ])('rejects invalid writer command envelopes before persistence', async (body) => {
-        const { registerRisuBardMemoryRoutes } = require(
-            './risubard-memory-routes.cjs'
-        )
-        const harness = createHarness()
-        const service = {
-            applyWriterCommand: vi.fn(),
-        }
-        registerRisuBardMemoryRoutes(harness.app, {
-            auth: async () => true,
-            service,
-        })
-
-        await harness.routes.get('/api/risubard/memory/writer/apply')!(
-            { body },
-            harness.response,
-            vi.fn()
-        )
-
-        expect(harness.response.statusCode).toBe(400)
-        expect(service.applyWriterCommand).not.toHaveBeenCalled()
-    })
-
-    test('returns a stable conflict response for stale writer revisions', async () => {
-        const { registerRisuBardMemoryRoutes } = require(
-            './risubard-memory-routes.cjs'
-        )
-        const harness = createHarness()
-        const service = {
-            applyWriterCommand: vi.fn(async () => {
-                throw new Error('Writer graph revision is stale')
-            }),
-        }
-        registerRisuBardMemoryRoutes(harness.app, {
-            auth: async () => true,
-            service,
-        })
-
-        await harness.routes.get('/api/risubard/memory/writer/apply')!(
-            {
-                body: {
-                    characterId: 'character',
-                    chatId: 'chat',
-                    expectedRevision: 0,
-                    command: {},
-                },
-            },
-            harness.response,
-            vi.fn()
-        )
-
-        expect(harness.response.statusCode).toBe(409)
-        expect(harness.response.body).toEqual({
-            error: 'Writer graph revision is stale',
-        })
-    })
-
-    test('rejects oversized v2 graph operation arrays before persistence', async () => {
-        const { registerRisuBardMemoryRoutes } = require(
-            './risubard-memory-routes.cjs'
-        )
-        const harness = createHarness()
-        const service = {
-            loadState: vi.fn(),
-            applyDelta: vi.fn(),
-            applyGraphDelta: vi.fn(),
-        }
-        registerRisuBardMemoryRoutes(harness.app, {
-            auth: async () => true,
-            service,
-        })
-
-        await harness.routes.get('/api/risubard/memory/graph/apply')!(
-            {
-                body: {
-                    characterId: 'character',
-                    chatId: 'chat',
-                    delta: {
-                        schemaVersion: 2,
-                        storyId: 'character',
-                        branchId: 'chat',
-                        operations: Array.from(
-                            { length: 129 },
-                            (_, index) => ({ operationId: `op-${index}` })
-                        ),
-                    },
-                    availableEvidence: [],
-                },
-            },
-            harness.response,
-            vi.fn()
-        )
-        expect(harness.response.statusCode).toBe(400)
-        expect(service.applyGraphDelta).not.toHaveBeenCalled()
-    })
-
-    test('rejects extra fields and oversized operation arrays before persistence', async () => {
-        const { registerRisuBardMemoryRoutes } = require(
-            './risubard-memory-routes.cjs'
-        )
-        const harness = createHarness()
-        const service = {
-            loadState: vi.fn(),
-            applyDelta: vi.fn(),
-        }
-        registerRisuBardMemoryRoutes(harness.app, {
-            auth: async () => true,
-            service,
-        })
-        const apply = harness.routes.get('/api/risubard/memory/apply')!
-
-        await apply(
-            {
-                body: {
-                    characterId: 'character',
-                    chatId: 'chat',
-                    delta: { schemaVersion: 1, operations: [] },
-                    availableEvidence: [],
-                    path: '../escape',
-                },
-            },
-            harness.response,
-            vi.fn()
-        )
-        expect(harness.response.statusCode).toBe(400)
-
-        harness.response.statusCode = 200
-        await apply(
-            {
-                body: {
-                    characterId: 'character',
-                    chatId: 'chat',
-                    delta: {
-                        schemaVersion: 1,
-                        operations: Array.from(
-                            { length: 129 },
-                            (_, index) => ({ operationId: `op-${index}` })
-                        ),
-                    },
-                    availableEvidence: [],
-                },
-            },
-            harness.response,
-            vi.fn()
-        )
-        expect(harness.response.statusCode).toBe(400)
-        expect(service.applyDelta).not.toHaveBeenCalled()
-    })
-
     test('does nothing when authentication fails', async () => {
         const { registerRisuBardMemoryRoutes } = require(
             './risubard-memory-routes.cjs'
         )
         const harness = createHarness()
         const service = {
-            loadState: vi.fn(),
-            applyDelta: vi.fn(),
+            loadView: vi.fn(),
         }
         registerRisuBardMemoryRoutes(harness.app, {
             auth: async () => false,
             service,
         })
 
-        await harness.routes.get('/api/risubard/memory/state')!(
+        await harness.routes.get('/api/risubard/memory/view')!(
             { body: { characterId: 'character', chatId: 'chat' } },
             harness.response,
             vi.fn()
         )
 
-        expect(service.loadState).not.toHaveBeenCalled()
-    })
-
-    test('authenticates and persists only a strict source snapshot', async () => {
-        const { registerRisuBardMemoryRoutes } = require(
-            './risubard-memory-routes.cjs'
-        )
-        const harness = createHarness()
-        const snapshot = {
-            schemaVersion: 1,
-            sources: [{
-                sourceId: 'character-description:character',
-                kind: 'character-description',
-                content: 'Description',
-                fingerprint: 'fingerprint',
-            }],
-        }
-        const service = {
-            loadState: vi.fn(),
-            applyDelta: vi.fn(),
-            ensureSourceSnapshot: vi.fn(async () => ({
-                snapshot,
-                baseline: null,
-            })),
-            saveSourceBaseline: vi.fn(),
-        }
-        registerRisuBardMemoryRoutes(harness.app, {
-            auth: async () => true,
-            service,
-        })
-
-        await harness.routes.get('/api/risubard/memory/source')!(
-            { body: { characterId: 'character', chatId: 'chat', snapshot } },
-            harness.response,
-            vi.fn()
-        )
-
-        expect(service.ensureSourceSnapshot).toHaveBeenCalledWith(
-            'character',
-            'chat',
-            snapshot
-        )
-        expect(harness.response.body).toEqual({
-            snapshot,
-            baseline: null,
-        })
+        expect(service.loadView).not.toHaveBeenCalled()
     })
 
     test('returns the read-only memory wiki view for one chat', async () => {
@@ -1827,17 +1422,16 @@ describe('RisuBard memory routes', () => {
         )
         const harness = createHarness()
         const view = {
-            mode: 'v1',
-            reason: 'missing-or-stale-v2-index',
-            baseline: 'Current situation',
-            state: {
-                facts: [],
-                events: [],
+            mode: 'markdown',
+            wikiPath: '/tmp/wiki',
+            health: {
+                danglingLinks: [],
+                unlinkedDocumentIds: [],
+                duplicatePassages: [],
             },
+            documents: [],
         }
         const service = {
-            loadState: vi.fn(),
-            applyDelta: vi.fn(),
             loadView: vi.fn(async () => view),
         }
         registerRisuBardMemoryRoutes(harness.app, {
@@ -1853,7 +1447,6 @@ describe('RisuBard memory routes', () => {
 
         expect(service.loadView).toHaveBeenCalledWith('character', 'chat')
         expect(harness.response.body).toEqual(view)
-        expect(JSON.stringify(harness.response.body)).not.toContain('path')
     })
 
     test('authenticates strict canonical review actions', async () => {

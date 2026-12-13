@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import { createMarkdownNarrativeWiki } from './risubard-markdown-wiki'
-import { createMemoryAnalysisRunner, type MemoryAnalysisModelRequest } from './risubard-memory-analysis'
+import { createMemoryAnalysisRunner, type MemoryAnalysisModelRequest } from '../../src/ts/risubard/analysis/memoryAnalysis'
 import {
     buildQualityLedger,
     createOracleModel,

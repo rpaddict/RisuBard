@@ -67,4 +67,61 @@ describe('Quick Tunnel readiness', () => {
         expect(context.tunnelStatus).toBe('error')
         expect(context.tunnelUrl).toBeNull()
     })
+
+    it('retries once with IPv4 when Quick Tunnel provisioning returns 429', () => {
+        vi.useFakeTimers()
+        const firstChild = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill: vi.fn() })
+        const secondChild = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill: vi.fn() })
+        const spawn = vi.fn()
+            .mockReturnValueOnce(firstChild)
+            .mockReturnValueOnce(secondChild)
+        const context = {
+            spawn, process: { env: {} }, DEFAULT_PORT: 7777,
+            tunnelProcess: null, tunnelStatus: 'off', tunnelUrl: null, tunnelError: null,
+            tunnelStartTimeout: null, setTimeout, clearTimeout,
+            console: { log: vi.fn() }, logger: { error: vi.fn() },
+        }
+        runInNewContext(startSource + '\nstartTunnelProcess("cloudflared");', context)
+
+        firstChild.stderr.emit('data', Buffer.from('quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed\n'))
+        firstChild.emit('exit', 1)
+
+        expect(spawn).toHaveBeenCalledTimes(2)
+        expect(spawn).toHaveBeenNthCalledWith(
+            2,
+            'cloudflared',
+            ['tunnel', '--edge-ip-version', '4', '--protocol', 'auto', '--url', 'http://localhost:7777'],
+            { stdio: ['ignore', 'pipe', 'pipe'] },
+        )
+        expect(context.tunnelStatus).toBe('starting')
+
+        secondChild.stderr.emit('data', Buffer.from('https://retry-ok.trycloudflare.com\nINF Registered tunnel connection connIndex=0\n'))
+        expect(context.tunnelStatus).toBe('running')
+        expect(context.tunnelUrl).toBe('https://retry-ok.trycloudflare.com')
+    })
+
+    it('includes stderr error details when cloudflared exits during startup', () => {
+        vi.useFakeTimers()
+        const firstChild = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill: vi.fn() })
+        const secondChild = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill: vi.fn() })
+        const spawn = vi.fn()
+            .mockReturnValueOnce(firstChild)
+            .mockReturnValueOnce(secondChild)
+        const context = {
+            spawn, process: { env: {} }, DEFAULT_PORT: 7777,
+            tunnelProcess: null, tunnelStatus: 'off', tunnelUrl: null, tunnelError: null,
+            tunnelStartTimeout: null, setTimeout, clearTimeout,
+            console: { log: vi.fn() }, logger: { error: vi.fn() },
+        }
+        runInNewContext(startSource + '\nstartTunnelProcess("cloudflared");', context)
+
+        const errMsg = 'quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed'
+        firstChild.stderr.emit('data', Buffer.from(errMsg + '\n'))
+        firstChild.emit('exit', 1)
+        secondChild.stderr.emit('data', Buffer.from(errMsg + '\n'))
+        secondChild.emit('exit', 1)
+
+        expect(context.tunnelStatus).toBe('error')
+        expect(context.tunnelError).toContain(errMsg)
+    })
 })

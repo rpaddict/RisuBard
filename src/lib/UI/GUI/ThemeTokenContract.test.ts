@@ -55,7 +55,7 @@ describe('RisuBard UI theme token contract', () => {
     })
 
     test('declares every skin token with its default and routes Tailwind radius and shadow through it', () => {
-        const styles = readFileSync(join(sourceRoot, 'styles.css'), 'utf8')
+        const styles = readFileSync(join(sourceRoot, 'styles.css'), 'utf8').replace(/\r\n/g, '\n')
         for (const { token, group, defaultValue } of uiSkinTokenDefinitions) {
             if (group === 'shadow-role' || group === 'clip') {
                 expect(styles.includes(`--risu-${token}:`), `${token} must stay unset so uses fall back`).toBe(false)

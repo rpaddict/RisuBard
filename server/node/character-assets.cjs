@@ -213,9 +213,10 @@ function createCharacterAssets({ dataRoot, sourceSize, readOriginal, sourceVersi
         const previous = state.characters[id]?.entries || [];
         // Conservative snapshot: any occurrence outside this character makes the asset shared.
         const otherData = JSON.stringify({ ...database, characters: database.characters.filter(value => value !== character) }).replace(/\\\\/g, '/');
+        const otherHasReference = referenceIndex(otherData);
         const record = { enabled: true, copied: 0, skipped: 0, failed: 0, entries: [] };
         for (const [key, sourceName] of candidates) {
-            if (otherData.includes(key)) { record.skipped++; continue; }
+            if (otherHasReference(key)) { record.skipped++; continue; }
             try {
                 if (sourceSize(key) > 64 * 1024 * 1024) throw new Error('Oversized source');
                 const bytes = (readOriginal || readSource)(key);

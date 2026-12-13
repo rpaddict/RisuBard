@@ -1,5 +1,5 @@
 import { isStoryArcChapterTitle, isStoryArcTitle } from './wikiWritingLanguage'
-import { normalizeMemoryRetrievalMetadata, type MemoryRetrievalMetadata } from '../../../server/node/risubard-memory-metadata'
+import { normalizeMemoryRetrievalMetadata, type MemoryRetrievalMetadata } from '../../../packages/risubard-core/src/memoryMetadata'
 
 export const WIKI_PACKAGE_MAX_BYTES = 16 * 1024 * 1024
 const types = ['character', 'location', 'scene', 'faction', 'creature', 'item', 'concept', 'other'] as const

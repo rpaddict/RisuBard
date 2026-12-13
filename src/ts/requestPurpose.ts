@@ -3,7 +3,6 @@ import type { RequestLogSource } from './requestLog'
 export type RequestPurpose =
     | 'chat-response'
     | 'bardwiki-analysis'
-    | 'bardwiki-bard-chan-rerank'
     | 'bardwiki-canonical-update'
     | 'bardwiki-canonical-maintenance'
     | 'bardwiki-source-rerank'
@@ -21,7 +20,6 @@ export type RequestPurpose =
 export const requestPurposeLabels: Record<RequestPurpose, string> = {
     'chat-response': '채팅 답변 생성',
     'bardwiki-analysis': 'BardWiki 의미 분석',
-    'bardwiki-bard-chan-rerank': '바드쨩 검색 재정렬',
     'bardwiki-canonical-update': 'BardWiki 정본 갱신',
     'bardwiki-canonical-maintenance': 'BardWiki 정본 정리',
     'bardwiki-source-rerank': 'BardWiki 과거 원문 재순위',

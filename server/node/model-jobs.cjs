@@ -166,26 +166,95 @@ function createModelJobs(opts = {}) {
         const fd = fs.openSync(eventPath, 'a', 0o600);
         try { fs.writeSync(fd, `${JSON.stringify({ at: Date.now(), event, status: row.status, bytes: row.bytes })}\n`, null, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     }
-    const db = { close() {} };
-    const stmtInsert = { run(id, chat_id, generation_id, adapter_kind, model, target_origin, kind, streaming, created_at, request_hash = null) { persistRow({ id, chat_id, generation_id, adapter_kind, model, target_origin, kind, streaming, status: 'running', upstream_status: null, content_type: null, error: null, created_at, ended_at: null, bytes: 0, claimed: 0, request_hash }, 'created'); } };
-    const stmtGet = { get(id) { return jobs.get(id); } };
-    const stmtRunningForChat = { get(chatId) { return [...jobs.values()].find(row => row.chat_id === chatId && row.status === 'running' && row.kind === 'main'); } };
-    const stmtSetUpstream = { run(status, contentType, id) { const row = jobs.get(id); if (row) { row.upstream_status = status; row.content_type = contentType; persistRow(row, 'upstream'); } } };
-    const stmtFinalize = { run(status, error, endedAt, bytes, id) { const row = jobs.get(id); if (row) { Object.assign(row, { status, error, ended_at: endedAt, bytes }); persistRow(row, 'finalized'); } } };
-    const stmtClaim = { run(id) { const row = jobs.get(id); if (row) { row.claimed = 1; persistRow(row, 'claimed'); } } };
-    const stmtDelete = { run(id) { jobs.delete(id); } };
+    function insertJobRow(row) {
+        persistRow({
+            ...row,
+            status: 'running',
+            upstream_status: null,
+            content_type: null,
+            error: null,
+            ended_at: null,
+            bytes: 0,
+            claimed: 0,
+        }, 'created');
+    }
+    function findRunningMainJob(chatId) {
+        return [...jobs.values()].find((row) => row.chat_id === chatId && row.status === 'running' && row.kind === 'main');
+    }
+    function setJobUpstream(jobId, status, contentType) {
+        const row = jobs.get(jobId);
+        if (!row) return;
+        row.upstream_status = status;
+        row.content_type = contentType;
+        persistRow(row, 'upstream');
+    }
+    function finalizeJobRow(jobId, status, error, endedAt, bytes) {
+        const row = jobs.get(jobId);
+        if (!row) return;
+        Object.assign(row, { status, error, ended_at: endedAt, bytes });
+        persistRow(row, 'finalized');
+    }
+    function markJobClaimed(jobId) {
+        const row = jobs.get(jobId);
+        if (!row) return;
+        row.claimed = 1;
+        persistRow(row, 'claimed');
+    }
     // Only a finished, successful, never-claimed aux job is reusable. A claimed
     // one was delivered, so a repeat of its request is a deliberate retry.
-    const stmtReusableAux = { get(hash, cutoff) { let best; for (const row of jobs.values()) { if (row.request_hash !== hash || row.kind !== 'aux' || row.status !== 'done' || row.claimed || !(row.upstream_status >= 200 && row.upstream_status < 300) || row.created_at < cutoff) continue; if (!best || row.created_at > best.created_at) best = row; } return best; } };
-    const stmtListActive = { all() { return [...jobs.values()].filter(row => row.status === 'running' && row.kind === 'main').sort((a, b) => b.created_at - a.created_at); } };
-    const stmtListUnclaimed = { all() { return [...jobs.values()].filter(row => ['done', 'failed'].includes(row.status) && !row.claimed && row.kind === 'main').sort((a, b) => a.created_at - b.created_at); } };
-    const stmtMarkRunningFailed = { run(reason, endedAt) { for (const row of jobs.values()) if (row.status === 'running') { Object.assign(row, { status: 'failed', error: reason, ended_at: endedAt }); persistRow(row, 'restart-failed'); } } };
-    const stmtTerminalOverflow = { all(offset) { return [...jobs.values()].filter(row => TERMINAL_STATUSES.includes(row.status)).sort((a, b) => { const ap = !a.claimed && a.kind === 'main' ? 0 : 1; const bp = !b.claimed && b.kind === 'main' ? 0 : 1; return ap - bp || (b.ended_at || 0) - (a.ended_at || 0); }).slice(offset).map(row => ({ id: row.id })); } };
-    const stmtTerminalExpired = { all(cutoff) { return [...jobs.values()].filter(row => TERMINAL_STATUSES.includes(row.status) && (row.claimed || row.kind === 'aux') && row.ended_at < cutoff).map(row => ({ id: row.id })); } };
-    const stmtPendingUpsert = { run(chat_id, generation_id, created_at) { pending.set(chat_id, { chat_id, generation_id, created_at }); persistPending(); } };
-    const stmtPendingDelete = { run(chatId) { const changes = pending.delete(chatId) ? 1 : 0; if (changes) persistPending(); return { changes }; } };
-    const stmtPendingList = { all() { return [...pending.values()].sort((a, b) => a.created_at - b.created_at); } };
-    const stmtPendingExpired = { run(cutoff) { let changed = false; for (const [id, row] of pending) if (row.created_at < cutoff) { pending.delete(id); changed = true; } if (changed) persistPending(); } };
+    function findReusableAuxJob(hash, cutoff) {
+        let best;
+        for (const row of jobs.values()) {
+            if (
+                row.request_hash !== hash
+                || row.kind !== 'aux'
+                || row.status !== 'done'
+                || row.claimed
+                || !(row.upstream_status >= 200 && row.upstream_status < 300)
+                || row.created_at < cutoff
+            ) {
+                continue;
+            }
+            if (!best || row.created_at > best.created_at) best = row;
+        }
+        return best;
+    }
+    function listActiveMainJobs() {
+        return [...jobs.values()]
+            .filter((row) => row.status === 'running' && row.kind === 'main')
+            .sort((a, b) => b.created_at - a.created_at);
+    }
+    function listUnclaimedMainJobs() {
+        return [...jobs.values()]
+            .filter((row) => (row.status === 'done' || row.status === 'failed') && !row.claimed && row.kind === 'main')
+            .sort((a, b) => a.created_at - b.created_at);
+    }
+    function listTerminalOverflowIds(offset) {
+        return [...jobs.values()]
+            .filter((row) => TERMINAL_STATUSES.includes(row.status))
+            .sort((a, b) => {
+                const ap = !a.claimed && a.kind === 'main' ? 0 : 1;
+                const bp = !b.claimed && b.kind === 'main' ? 0 : 1;
+                return ap - bp || (b.ended_at || 0) - (a.ended_at || 0);
+            })
+            .slice(offset)
+            .map((row) => row.id);
+    }
+    function listTerminalExpiredIds(cutoff) {
+        return [...jobs.values()]
+            .filter((row) => TERMINAL_STATUSES.includes(row.status) && (row.claimed || row.kind === 'aux') && row.ended_at < cutoff)
+            .map((row) => row.id);
+    }
+    function pruneExpiredPendingSends(cutoff) {
+        let changed = false;
+        for (const [id, row] of pending) {
+            if (row.created_at < cutoff) {
+                pending.delete(id);
+                changed = true;
+            }
+        }
+        if (changed) persistPending();
+    }
     const PENDING_SEND_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 
     // In-memory state for running jobs: abort controller + live byte counter
@@ -249,7 +318,7 @@ function createModelJobs(opts = {}) {
     }
 
     function getJob(jobId) {
-        const row = stmtGet.get(jobId);
+        const row = jobs.get(jobId);
         if (!row) return null;
         return rowToJson(row, activeJobs.get(jobId));
     }
@@ -260,7 +329,7 @@ function createModelJobs(opts = {}) {
         if (filter !== 'active' && filter !== 'unclaimed') {
             return null;
         }
-        const rows = filter === 'active' ? stmtListActive.all() : stmtListUnclaimed.all();
+        const rows = filter === 'active' ? listActiveMainJobs() : listUnclaimedMainJobs();
         return rows.map((row) => rowToJson(row, activeJobs.get(row.id)));
     }
 
@@ -269,14 +338,14 @@ function createModelJobs(opts = {}) {
     }
 
     function cleanupTerminalJobs() {
-        const expired = stmtTerminalExpired.all(Date.now() - MODEL_JOB_MAX_RETAINED_AGE_MS);
-        const overflow = stmtTerminalOverflow.all(MODEL_JOB_MAX_RETAINED_TERMINAL);
-        const ids = new Set([...expired, ...overflow].map((r) => r.id));
+        const expired = listTerminalExpiredIds(Date.now() - MODEL_JOB_MAX_RETAINED_AGE_MS);
+        const overflow = listTerminalOverflowIds(MODEL_JOB_MAX_RETAINED_TERMINAL);
+        const ids = new Set([...expired, ...overflow]);
         for (const id of ids) {
-            stmtDelete.run(id);
+            jobs.delete(id);
             deleteJobFiles(id);
         }
-        stmtPendingExpired.run(Date.now() - PENDING_SEND_MAX_AGE_MS);
+        pruneExpiredPendingSends(Date.now() - PENDING_SEND_MAX_AGE_MS);
     }
 
     // --- pending sends ------------------------------------------------------
@@ -284,40 +353,50 @@ function createModelJobs(opts = {}) {
     function registerPendingSend(arg) {
         const chatId = typeof arg?.chatId === 'string' ? arg.chatId : '';
         if (!chatId) return { error: 'chatId is required', httpStatus: 400 };
-        stmtPendingUpsert.run(
-            chatId,
-            typeof arg.generationId === 'string' ? arg.generationId : null,
-            Date.now()
-        );
+        pending.set(chatId, {
+            chat_id: chatId,
+            generation_id: typeof arg.generationId === 'string' ? arg.generationId : null,
+            created_at: Date.now(),
+        });
+        persistPending();
         return { success: true };
     }
 
     function clearPendingSend(chatId) {
-        stmtPendingDelete.run(chatId);
+        if (pending.delete(chatId)) persistPending();
         return { success: true };
     }
 
-    // Atomic take: delete-and-report in one statement, so among concurrent
+    // Atomic take: delete-and-report synchronously, so among concurrent
     // claimers exactly one sees claimed=true — the cross-device at-most-once
     // guarantee for resuming an interrupted send.
     function claimPendingSend(chatId) {
-        const info = stmtPendingDelete.run(chatId);
-        return { claimed: info.changes > 0 };
+        const claimed = pending.delete(chatId);
+        if (claimed) persistPending();
+        return { claimed };
     }
 
     function listPendingSends() {
-        return stmtPendingList.all().map((row) => ({
-            chatId: row.chat_id,
-            generationId: row.generation_id,
-            createdAt: row.created_at,
-        }));
+        return [...pending.values()]
+            .sort((a, b) => a.created_at - b.created_at)
+            .map((row) => ({
+                chatId: row.chat_id,
+                generationId: row.generation_id,
+                createdAt: row.created_at,
+            }));
     }
 
     // Server restart: upstream connections cannot be resumed, so any job that
     // was 'running' when the process died is failed on boot. (Auth headers
     // were memory-only by design, so a restart also loses them — correct.)
     function markRunningJobsFailed(reason = 'server restart') {
-        stmtMarkRunningFailed.run(reason, Date.now());
+        const endedAt = Date.now();
+        for (const row of jobs.values()) {
+            if (row.status === 'running') {
+                Object.assign(row, { status: 'failed', error: reason, ended_at: endedAt });
+                persistRow(row, 'restart-failed');
+            }
+        }
     }
 
     // Upstream consume loop. Journal writes go through a buffered write stream
@@ -341,7 +420,7 @@ function createModelJobs(opts = {}) {
                 signal: job.controller.signal
             });
             const contentType = upstream.headers['content-type'] || null;
-            stmtSetUpstream.run(upstream.status, contentType, job.id);
+            setJobUpstream(job.id, upstream.status, contentType);
             for await (const chunk of upstream.body) {
                 if (job.controller.signal.aborted) break;
                 if (!chunk || chunk.length === 0) continue;
@@ -368,7 +447,7 @@ function createModelJobs(opts = {}) {
                 : (error.name === 'AbortError' || job.controller.signal.aborted) ? 'aborted'
                 : 'failed';
             const message = status === 'failed' ? String(error?.message || error) : null;
-            stmtFinalize.run(status, message, Date.now(), job.bytesWritten, job.id);
+            finalizeJobRow(job.id, status, message, Date.now(), job.bytesWritten);
             activeJobs.delete(job.id);
             notifyJobWaiters(job);
         }
@@ -407,7 +486,7 @@ function createModelJobs(opts = {}) {
         // server-side at creation time (design §3 "중단"). Main jobs only: aux
         // side requests share the send's chat but are not generations.
         if (kind === 'main') {
-            const running = stmtRunningForChat.get(chatId);
+            const running = findRunningMainJob(chatId);
             if (running) {
                 return { error: 'A job is already running for this chat', httpStatus: 409, jobId: running.id };
             }
@@ -425,7 +504,7 @@ function createModelJobs(opts = {}) {
                 .digest('hex')
             : null;
         if (requestHash) {
-            const reusable = stmtReusableAux.get(requestHash, Date.now() - MODEL_JOB_AUX_REUSE_MAX_AGE_MS);
+            const reusable = findReusableAuxJob(requestHash, Date.now() - MODEL_JOB_AUX_REUSE_MAX_AGE_MS);
             if (reusable) {
                 opts.logger?.info?.(`[model-jobs] aux request matches unclaimed job ${reusable.id}; reusing its result`);
                 return { jobId: reusable.id, reused: true };
@@ -439,18 +518,18 @@ function createModelJobs(opts = {}) {
             bytesWritten: 0,
             waiters: []
         };
-        stmtInsert.run(
-            jobId,
-            chatId,
-            typeof arg.generationId === 'string' ? arg.generationId : null,
-            typeof arg.adapterKind === 'string' ? arg.adapterKind : null,
-            typeof arg.model === 'string' ? arg.model.slice(0, 128) : null,
-            parsedTarget.origin + parsedTarget.pathname,
+        insertJobRow({
+            id: jobId,
+            chat_id: chatId,
+            generation_id: typeof arg.generationId === 'string' ? arg.generationId : null,
+            adapter_kind: typeof arg.adapterKind === 'string' ? arg.adapterKind : null,
+            model: typeof arg.model === 'string' ? arg.model.slice(0, 128) : null,
+            target_origin: parsedTarget.origin + parsedTarget.pathname,
             kind,
-            arg.streaming ? 1 : 0,
-            Date.now(),
-            requestHash
-        );
+            streaming: arg.streaming ? 1 : 0,
+            created_at: Date.now(),
+            request_hash: requestHash,
+        });
         activeJobs.set(jobId, job);
         // Touch the journal synchronously so a stream reader attaching right
         // after the POST returns never races the async open in runJob().
@@ -471,24 +550,24 @@ function createModelJobs(opts = {}) {
     }
 
     function claimJob(jobId) {
-        const row = stmtGet.get(jobId);
+        const row = jobs.get(jobId);
         if (!row) return { error: 'Job not found', httpStatus: 404 };
         if (row.status === 'running') return { error: 'Job is still running', httpStatus: 409 };
-        stmtClaim.run(jobId);
+        markJobClaimed(jobId);
         return { success: true };
     }
 
     // Abort if running (the run loop finalizes status to 'aborted'); delete
     // record + journal if already terminal.
     function deleteJob(jobId) {
-        const row = stmtGet.get(jobId);
+        const row = jobs.get(jobId);
         if (!row) return { error: 'Job not found', httpStatus: 404 };
         const active = activeJobs.get(jobId);
         if (active) {
             active.controller.abort();
             return { success: true, aborted: true };
         }
-        stmtDelete.run(jobId);
+        jobs.delete(jobId);
         deleteJobFiles(jobId);
         return { success: true, deleted: true };
     }
@@ -500,7 +579,7 @@ function createModelJobs(opts = {}) {
     // status to terminal after its final write, so once we observe terminal
     // the file size is final.
     async function streamJob(jobId, res) {
-        let row = stmtGet.get(jobId);
+        let row = jobs.get(jobId);
         if (!row) {
             res.status(404).send({ error: 'Job not found' });
             return;
@@ -513,7 +592,7 @@ function createModelJobs(opts = {}) {
         // headers. Bounded: the job goes terminal on upstream failure/timeout.
         while (!clientGone && row.status === 'running' && row.upstream_status == null && activeJobs.has(jobId)) {
             await sleep(25);
-            row = stmtGet.get(jobId);
+            row = jobs.get(jobId);
         }
         if (clientGone) return;
         res.status(200);
@@ -588,6 +667,7 @@ function createModelJobs(opts = {}) {
                 chatId: req.body?.chatId,
                 generationId: req.body?.generationId,
                 adapterKind: req.body?.adapterKind,
+                model: req.body?.model,
                 kind: req.body?.kind,
                 streaming: !!req.body?.streaming,
                 timeoutMs: req.body?.timeoutMs
@@ -700,7 +780,6 @@ function createModelJobs(opts = {}) {
         journalPath,
         close: () => {
             clearInterval(cleanupTimer);
-            db.close();
         }
     };
 }

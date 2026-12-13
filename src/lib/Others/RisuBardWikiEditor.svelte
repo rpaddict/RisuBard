@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { tick } from 'svelte'
+    import { onDestroy, tick } from 'svelte'
+    import { startPointerDrag } from 'src/ts/risubard/pointerDrag'
     import markdownit from 'markdown-it'
     import {
         countWikiBacklinks,
@@ -60,8 +61,8 @@
     import { copyWikiDocumentToLorebook } from 'src/ts/risubard/wikiLorebookCopy'
     import { normalizeMemoryWikiTreeHeight, normalizeMemoryWikiTreeWidth } from 'src/ts/risubard/memoryWikiLayout'
     import { rankWikiLinkCandidates, relinkWikiLink } from 'src/ts/risubard/wikiLinkRepair'
-    import { eventSequences as eventSequenceMap } from '../../../server/node/risubard-event-sequence'
-    import { formatStoryTimeLabel } from '../../../server/node/risubard-memory-metadata'
+    import { eventSequences as eventSequenceMap } from '../../../packages/risubard-core/src/eventSequence'
+    import { formatStoryTimeLabel } from '../../../packages/risubard-core/src/memoryMetadata'
     import type { StorySourceRef } from 'src/ts/risubard/storySoFar'
     import { createEventOrder, createEventTurnLabels, type EventOrderMessage } from 'src/ts/risubard/eventOrder'
     import { language } from 'src/lang'
@@ -642,20 +643,17 @@
         treeHeight = normalizeMemoryWikiTreeHeight(value, availableHeight)
     }
 
+    let stopActiveDrag: (() => void) | null = null
+
     function resizeTree(event: PointerEvent) {
         event.preventDefault()
         if (!wikiEditorElement) return
         const bounds = wikiEditorElement.getBoundingClientRect()
         if (bounds.height <= 0) return
-        const update = (move: PointerEvent) => {
+        stopActiveDrag?.()
+        stopActiveDrag = startPointerDrag((move: PointerEvent) => {
             setTreeHeight(move.clientY - bounds.top - 44, bounds.height - 88)
-        }
-        const stop = () => {
-            window.removeEventListener('pointermove', update)
-            window.removeEventListener('pointerup', stop)
-        }
-        window.addEventListener('pointermove', update)
-        window.addEventListener('pointerup', stop, { once: true })
+        }, () => { stopActiveDrag = null })
     }
 
     function resizeTreeByKeyboard(event: KeyboardEvent) {
@@ -669,16 +667,18 @@
         if (!wikiEditorElement) return
         const bounds = wikiEditorElement.getBoundingClientRect()
         if (bounds.width <= 0) return
-        const update = (move: PointerEvent) => {
+        stopActiveDrag?.()
+        stopActiveDrag = startPointerDrag((move: PointerEvent) => {
             treeWidth = normalizeMemoryWikiTreeWidth(move.clientX - bounds.left, bounds.width)
-        }
-        const stop = () => {
-            window.removeEventListener('pointermove', update)
+        }, () => {
+            stopActiveDrag = null
             DBState.db.risuBardWikiTreeWidth = treeWidth
-        }
-        window.addEventListener('pointermove', update)
-        window.addEventListener('pointerup', stop, { once: true })
+        })
     }
+
+    onDestroy(() => {
+        stopActiveDrag?.()
+    })
 
     function resizeTreeWidthByKeyboard(event: KeyboardEvent) {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return

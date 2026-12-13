@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
     createNarrativeSourcesPrompt,
-    createNarrativeContextPrompt,
     mergeNarrativeContextWithStaticPrompt,
     insertBeforeLatestUserMessage,
     isNarrativeContextOptedIn,
@@ -705,35 +704,6 @@ describe('actual narrative inquiry prompt', () => {
         expect(selectPromptedNarrativeSources([source], truncatedPrompt))
             .toEqual([source])
         expect(truncatedPrompt).not.toContain(source.content)
-    })
-})
-
-describe('createNarrativeContextPrompt', () => {
-    it('uses only active facts and recent events within a fixed budget', () => {
-        const prompt = createNarrativeContextPrompt({
-            facts: [
-                { id: 'old', text: 'Old', status: 'invalidated', evidence: [] },
-                { id: 'current', text: 'Current fact', status: 'active', evidence: [] },
-            ],
-            events: Array.from({ length: 10 }, (_, index) => ({
-                id: `event-${index}`,
-                summary: `Event ${index}`,
-                evidence: [],
-            })),
-            appliedOperationIds: [],
-        }, 120)
-
-        expect(prompt).toContain('Current fact')
-        expect(prompt).not.toContain('Old')
-        expect(prompt.length).toBeLessThanOrEqual(120)
-    })
-
-    it('returns null until current narrative memory exists', () => {
-        expect(createNarrativeContextPrompt({
-            facts: [],
-            events: [],
-            appliedOperationIds: [],
-        }, 1_000)).toBeNull()
     })
 })
 

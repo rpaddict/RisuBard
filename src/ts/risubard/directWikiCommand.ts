@@ -665,9 +665,19 @@ function normalizedIdentity(value: string): string {
     return value.normalize('NFKC').toLocaleLowerCase()
 }
 
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 function namedDocumentsIn(instruction: string, documents: readonly WikiDocument[]): WikiDocument[] {
     const normalized = normalizedIdentity(instruction)
-    return documents.filter((document) => normalized.includes(normalizedIdentity(document.title)))
+    return documents.filter((document) => {
+        const title = normalizedIdentity(document.title).trim()
+        if (!title) return false
+        if (title.length >= 3) return normalized.includes(title)
+        const pattern = new RegExp(`(?:^|[^\\p{L}\\p{N}_])${escapeRegExp(title)}(?=$|[^\\p{L}\\p{N}_])`, 'u')
+        return pattern.test(normalized)
+    })
 }
 
 async function executeBoundedDocumentEdit(

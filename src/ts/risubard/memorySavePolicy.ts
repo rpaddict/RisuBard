@@ -66,7 +66,7 @@ export function autoSaveId(
     chatId: string,
     turnCount: number,
     intervalValue: unknown,
-    retentionValue: unknown,
+    retentionValue?: unknown,
 ): string {
     if (!Number.isSafeInteger(turnCount) || turnCount < 1) {
         throw new Error('Autosave turn must be a positive safe integer')

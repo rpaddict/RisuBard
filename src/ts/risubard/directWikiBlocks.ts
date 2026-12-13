@@ -1,10 +1,8 @@
-import { get_encoding, type Tiktoken } from '@dqbd/tiktoken'
+import { countCl100kTokens } from '../../../packages/risubard-core/src/tiktoken'
 import { sha256Digest } from '../secureCrypto'
 
-let tokenizer: Tiktoken | undefined
 export function directWikiTokens(value: string): number {
-    tokenizer ??= get_encoding('cl100k_base')
-    return tokenizer.encode(value, [], []).length
+    return countCl100kTokens(value)
 }
 
 export interface DirectWikiBlock {

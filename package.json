@@ -1,7 +1,7 @@
 {
   "name": "risubard",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.1.0",
   "license": "GPL-3.0-only",
   "packageManager": "pnpm@10.34.1",
   "engines": {
@@ -13,9 +13,9 @@
     "dev:server": "node --watch-path=server/node --watch-preserve-output server/node/server.cjs",
     "convert:v2-to-v1": "node scripts/convert-v2-to-v0925.cjs",
     "inspect:backup": "node server/node/inspect-backup.cjs",
-    "build": "vite build --sourcemap",
+    "build": "vite build",
     "preview": "vite preview",
-    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "check": "svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.server.json --noEmit",
     "check:public-boundary": "node scripts/check-public-boundary.mjs",
     "check:brand-boundary": "vitest run scripts/check-brand-boundary.test.ts",
     "check:help": "node scripts/check-help-keys.mjs",

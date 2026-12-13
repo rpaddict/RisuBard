@@ -1080,24 +1080,63 @@ export function toMessageView(message: { role: 'user' | 'char'; data: string; ch
     return view
 }
 
+export interface EpisodeEditDetail {
+    episode: ReaderBoardEpisode
+    /** Current view keys mapped to this episode's turn slots (updated on reroll/replacement). */
+    messageKeys: string[]
+    /** Current content hashes mapped to this episode's turn slots. */
+    messageHashes: string[]
+    /** 1-based character turn numbers in this chat whose key or hash changed. */
+    changedTurns: number[]
+    /** Indexes into `views` of the changed messages. */
+    changedViewIndexes: number[]
+}
+
 export interface ChatAnalysis {
     /** Published episodes that this chat still contains, in story order. */
     lineage: ReaderBoardEpisode[]
     /** Published episodes of this chat whose messages are gone. */
     removed: ReaderBoardEpisode[]
-    /** Published episodes still present but with changed text. */
+    /** Published episodes still present but with changed text or replaced message keys. */
     edited: ReaderBoardEpisode[]
+    /** Sync details for each edited episode, keyed by episode id. */
+    editDetails: Record<string, EpisodeEditDetail>
+    /** Resolved view indexes for each lineage episode, keyed by episode id. */
+    resolvedViewIndexes: Record<string, number[]>
     /** Index in the chat where the next episode starts. */
     nextStart: number
     /** Messages after nextStart. */
     pending: number
 }
 
+/** "턴 57", "턴 55~57", "턴 52, 55~57" */
+export function formatTurnList(turns: number[]): string {
+    const sorted = [...new Set(turns.filter((turn) => Number.isInteger(turn) && turn > 0))].sort((a, b) => a - b)
+    if (sorted.length === 0) return ''
+    const parts: string[] = []
+    let start = sorted[0]
+    let prev = sorted[0]
+    for (let i = 1; i <= sorted.length; i++) {
+        const cur = sorted[i]
+        if (cur === prev + 1) {
+            prev = cur
+            continue
+        }
+        parts.push(start === prev ? `${start}` : `${start}~${prev}`)
+        start = cur
+        prev = cur
+    }
+    return `턴 ${parts.join(', ')}`
+}
+
 /**
  * Compares the board with the chat as it is now. Episodes published from this
- * chat (or inherited by a fork) whose messages disappeared were rewound away;
- * every later episode of the same chat goes with them. Episodes from another
- * chat of a shared board are left alone unless this chat still contains them.
+ * chat (or inherited by a fork) whose turn count dropped away were rewound;
+ * every later episode of the same chat goes with them. When message keys were
+ * replaced (e.g. a reroll) while the chat still holds enough story turns for
+ * the episode, the episode stays published as edited instead of retracted.
+ * Episodes from another chat of a shared board are left alone unless this chat
+ * still contains them.
  *
  * A chat writing a side story compares that story's own episodes; the main
  * story's episodes it holds (a copied chat) are only where it branched off.
@@ -1110,26 +1149,112 @@ export function analyzeChat(board: ReaderBoard, chatKey: string, views: ChatMess
 
 function analyzeLine(board: ReaderBoard, chatKey: string, views: ChatMessageView[], target: ReaderBoardSeries | undefined): ChatAnalysis {
     const position = new Map<string, number>()
-    views.forEach((view, index) => { if (!position.has(view.key)) position.set(view.key, index) })
+    const storyIndexes: number[] = []
+    const storyPosByViewIndex = new Map<number, number>()
+    const charTurnByViewIndex = new Map<number, number>()
+    let charTurn = 0
+    views.forEach((view, index) => {
+        if (!position.has(view.key)) position.set(view.key, index)
+        if (view.role === 'char') charTurnByViewIndex.set(index, ++charTurn)
+        if (isStoryView(view)) {
+            storyPosByViewIndex.set(index, storyIndexes.length)
+            storyIndexes.push(index)
+        }
+    })
     // Ended works are finished, not rewound: only the current work is compared.
     const published = board.episodes.filter((episode) => episode.status === 'published' && episode.workId === board.currentWorkId)
     const removed: ReaderBoardEpisode[] = []
     const edited: ReaderBoardEpisode[] = []
-    const walk = (episodes: ReaderBoardEpisode[], own: (episode: ReaderBoardEpisode) => boolean, watchEdits: (episode: ReaderBoardEpisode) => boolean) => {
+    const editDetails: Record<string, EpisodeEditDetail> = {}
+    const resolvedViewIndexes: Record<string, number[]> = {}
+    const advanceStoryEnd = (current: number, viewEnd: number) => {
+        let next = current
+        while (next + 1 < storyIndexes.length && storyIndexes[next + 1] <= viewEnd) next++
+        return next
+    }
+    const walk = (
+        episodes: ReaderBoardEpisode[],
+        own: (episode: ReaderBoardEpisode) => boolean,
+        watchEdits: (episode: ReaderBoardEpisode) => boolean,
+        initialEnd = -1,
+    ) => {
         const lineage: ReaderBoardEpisode[] = []
         let broken = false
-        let end = -1
+        let end = initialEnd
+        let storyEnd = advanceStoryEnd(-1, initialEnd)
         for (const episode of episodes) {
             const indexes = episode.messageKeys.map((key) => position.get(key))
             const present = indexes.length > 0 && indexes.every((index) => index !== undefined)
             // Messages must also still come after the previous episode.
             const ordered = present && (indexes[0] as number) > end
             if (!broken && present && ordered) {
+                const matched = indexes as number[]
                 lineage.push(episode)
-                end = Math.max(end, ...(indexes as number[]))
-                const changed = episode.messageKeys.some((key, i) => views[position.get(key) as number].hash !== episode.messageHashes[i])
-                if (changed && watchEdits(episode)) edited.push(episode)
+                resolvedViewIndexes[episode.id] = matched
+                end = Math.max(end, ...matched)
+                storyEnd = advanceStoryEnd(storyEnd, end)
+                const changedViewIndexes: number[] = []
+                const changedTurns: number[] = []
+                matched.forEach((vi, i) => {
+                    if (views[vi].hash !== episode.messageHashes[i]) {
+                        changedViewIndexes.push(vi)
+                        const turn = charTurnByViewIndex.get(vi)
+                        if (turn !== undefined) changedTurns.push(turn)
+                    }
+                })
+                if (changedViewIndexes.length > 0 && watchEdits(episode)) {
+                    edited.push(episode)
+                    editDetails[episode.id] = {
+                        episode,
+                        messageKeys: matched.map((vi) => views[vi].key),
+                        messageHashes: matched.map((vi) => views[vi].hash),
+                        changedTurns,
+                        changedViewIndexes,
+                    }
+                }
                 continue
+            }
+            // If keys disappeared (e.g. a reroll) but the chat still keeps the
+            // episode's turn slots, treat it as edited rather than retracted.
+            if (!broken && own(episode) && episode.messageKeys.length > 0) {
+                let storyStart = storyEnd + 1
+                for (let i = 0; i < episode.messageKeys.length; i++) {
+                    const vi = indexes[i]
+                    if (vi === undefined || vi <= end) continue
+                    const hitPos = storyPosByViewIndex.get(vi)
+                    if (hitPos !== undefined && hitPos - i > storyEnd) {
+                        storyStart = hitPos - i
+                        break
+                    }
+                }
+                if (storyStart + episode.messageKeys.length <= storyIndexes.length) {
+                    const slots = storyIndexes.slice(storyStart, storyStart + episode.messageKeys.length)
+                    lineage.push(episode)
+                    resolvedViewIndexes[episode.id] = slots
+                    end = Math.max(end, ...slots)
+                    storyEnd = advanceStoryEnd(storyEnd, end)
+                    const changedViewIndexes: number[] = []
+                    const changedTurns: number[] = []
+                    slots.forEach((vi, i) => {
+                        const view = views[vi]
+                        if (view.key !== episode.messageKeys[i] || view.hash !== episode.messageHashes[i]) {
+                            changedViewIndexes.push(vi)
+                            const turn = charTurnByViewIndex.get(vi)
+                            if (turn !== undefined) changedTurns.push(turn)
+                        }
+                    })
+                    if (changedViewIndexes.length > 0 && watchEdits(episode)) {
+                        edited.push(episode)
+                        editDetails[episode.id] = {
+                            episode,
+                            messageKeys: slots.map((vi) => views[vi].key),
+                            messageHashes: slots.map((vi) => views[vi].hash),
+                            changedTurns,
+                            changedViewIndexes,
+                        }
+                    }
+                    continue
+                }
             }
             if (own(episode)) {
                 broken = true
@@ -1149,7 +1274,7 @@ function analyzeLine(board: ReaderBoard, chatKey: string, views: ChatMessageView
     let end = main.end
     if (target) {
         const writing = target.status === 'serial'
-        const side = walk(published.filter((episode) => episode.seriesId === target.id), () => writing, () => writing)
+        const side = walk(published.filter((episode) => episode.seriesId === target.id), () => writing, () => writing, main.end)
         lineage = side.lineage
         end = Math.max(end, side.end)
     }
@@ -1157,13 +1282,19 @@ function analyzeLine(board: ReaderBoard, chatKey: string, views: ChatMessageView
     const gone = new Set(removed.map((episode) => episode.id))
     for (const episode of published) {
         if (gone.has(episode.id)) continue
+        const resolved = resolvedViewIndexes[episode.id]
+        if (resolved && resolved.length > 0) {
+            const maxIdx = Math.max(...resolved)
+            if (maxIdx > end) end = maxIdx
+            continue
+        }
         for (const key of episode.messageKeys) {
             const index = position.get(key)
             if (index !== undefined && index > end) end = index
         }
     }
     const nextStart = end + 1
-    return { lineage, removed, edited, nextStart, pending: countStory(views, nextStart, views.length - 1) }
+    return { lineage, removed, edited, editDetails, resolvedViewIndexes, nextStart, pending: countStory(views, nextStart, views.length - 1) }
 }
 
 /** Character messages in an inclusive index range; only these become the novel. */
@@ -1329,6 +1460,59 @@ export function canDeleteEpisode(board: ReaderBoard, episodeId: string): boolean
     if (!episode) return false
     if (episode.status === 'retracted') return true
     return !board.episodes.some((item) => item.workId === episode.workId && item.seriesId === episode.seriesId && item.status === 'published' && item.no > episode.no)
+}
+
+/** The newest published episode of each story line can be manually retracted for revision. */
+export function canRetractEpisode(board: ReaderBoard, episodeId: string): boolean {
+    const episode = board.episodes.find((item) => item.id === episodeId)
+    if (!episode || episode.status !== 'published') return false
+    return !board.episodes.some((item) => item.workId === episode.workId && item.seriesId === episode.seriesId && item.status === 'published' && item.no > episode.no)
+}
+
+/**
+ * Retracts the newest published episode of its story line so the author can
+ * publish a revised edition while readers still remember the original.
+ */
+export function retractEpisode(board: ReaderBoard, episodeId: string, now = Date.now()): ReaderBoardPost | null {
+    if (!canRetractEpisode(board, episodeId)) return null
+    const episode = board.episodes.find((item) => item.id === episodeId)!
+    episode.status = 'retracted'
+    episode.retractedAt = now
+    const label = episodeLabel(episode, board)
+    const post: ReaderBoardPost = {
+        no: board.nextPostNo++,
+        kind: 'event',
+        author: '게시판 알림',
+        title: `${label}가 내려갔습니다`,
+        body: `작가가 ${label}를 내렸습니다. 이미 읽은 독자들은 내용을 기억합니다.`,
+        ...(episode.seriesId ? { seriesId: episode.seriesId } : {}),
+        comments: [],
+        createdAt: now,
+    }
+    board.posts.push(post)
+    board.pendingAuthor.push({ postNo: post.no })
+    board.updatedAt = now
+    return post
+}
+
+/**
+ * Quietly updates edited episodes' stored message keys and hashes to match the
+ * current chat turns without posting an edit notice or notifying readers.
+ */
+export function syncEditedEpisodes(board: ReaderBoard, chatKey: string, views: ChatMessageView[], now = Date.now()): ReaderBoardEpisode[] {
+    const analysis = analyzeChat(board, chatKey, views)
+    if (analysis.edited.length === 0) return []
+    const synced: ReaderBoardEpisode[] = []
+    for (const episode of analysis.edited) {
+        const target = board.episodes.find((item) => item.id === episode.id)
+        const detail = analysis.editDetails[episode.id]
+        if (!target || !detail) continue
+        target.messageKeys = [...detail.messageKeys]
+        target.messageHashes = [...detail.messageHashes]
+        synced.push(target)
+    }
+    if (synced.length > 0) board.updatedAt = now
+    return synced
 }
 
 /**
@@ -1497,6 +1681,8 @@ export interface GenerationPlan {
     activeHandles: string[]
     events: string[]
     episodeText: string
+    /** Excerpt of messages edited in already published episodes during this run. */
+    editedEpisodeText?: string
     /** Text of a past episode the readers were asked to comment on again. */
     focusEpisodeText?: string
     /** Messages of the episodes in focus, for picking wiki notes. */
@@ -1598,6 +1784,8 @@ export function prepareGeneration(input: {
     views: ChatMessageView[]
     /** Inclusive message index range for the new episode; omit to publish nothing. */
     range?: { start: number; end: number }
+    /** Optional author note explaining what changed in edited episodes. */
+    editNote?: string
     /**
      * Only this post gets reactions. Rewinds and new messages wait for the
      * next full run.
@@ -1618,9 +1806,10 @@ export function prepareGeneration(input: {
     if (focus !== undefined && focus >= 0 && !board.posts.some((post) => post.no === focus)) return null
     const analysis = focus === undefined
         ? analyzeChat(board, input.chatKey, input.views)
-        : { lineage: [], removed: [], edited: [], nextStart: 0, pending: 0 }
+        : { lineage: [], removed: [], edited: [], editDetails: {}, resolvedViewIndexes: {}, nextStart: 0, pending: 0 }
     const events: string[] = []
     const notices: string[] = []
+    let editedEpisodeText = ''
 
     if (analysis.removed.length > 0) {
         for (const episode of analysis.removed) {
@@ -1632,13 +1821,38 @@ export function prepareGeneration(input: {
         notices.push(`작가가 ${rangeLabel(analysis.removed, board)}를 내렸습니다. 이미 읽은 독자들은 내용을 기억합니다.`)
     }
     if (analysis.edited.length > 0) {
+        const editedLabels: string[] = []
+        const changedViews: ChatMessageView[] = []
         for (const episode of analysis.edited) {
             const target = board.episodes.find((item) => item.id === episode.id)!
-            target.messageHashes = target.messageKeys.map((key) => input.views.find((view) => view.key === key)?.hash ?? '')
+            const detail = analysis.editDetails[episode.id]
+            if (detail) {
+                target.messageKeys = [...detail.messageKeys]
+                target.messageHashes = [...detail.messageHashes]
+                const turnsLabel = formatTurnList(detail.changedTurns)
+                editedLabels.push(turnsLabel ? `${episodeLabel(episode, board)} (${turnsLabel})` : episodeLabel(episode, board))
+                for (const vi of detail.changedViewIndexes) {
+                    const view = input.views[vi]
+                    if (view) changedViews.push(view)
+                }
+            }
+            else {
+                target.messageHashes = target.messageKeys.map((key) => input.views.find((view) => view.key === key)?.hash ?? '')
+                editedLabels.push(episodeLabel(episode, board))
+            }
             target.editedAt = now
         }
-        events.push(`작가가 ${rangeLabel(analysis.edited, board)}의 본문을 조용히 수정했다.`)
-        notices.push(`작가가 ${rangeLabel(analysis.edited, board)}의 본문을 수정했습니다.`)
+        const where = editedLabels.join(', ')
+        const note = input.editNote?.trim().slice(0, 300) ?? ''
+        events.push(note
+            ? `작가가 ${where}의 본문을 수정했다. 작가의 수정 공지: "${note}"`
+            : `작가가 ${where}의 본문을 수정했다.`)
+        notices.push(note
+            ? `작가가 ${where}의 본문을 수정했습니다.\n수정 내용: ${note}`
+            : `작가가 ${where}의 본문을 수정했습니다.`)
+        if (changedViews.length > 0) {
+            editedEpisodeText = trimMiddle(formatTranscript(changedViews), Math.floor(EPISODE_TEXT_LIMIT / 2))
+        }
     }
     if (!board.chatKeys.includes(input.chatKey)) board.chatKeys.push(input.chatKey)
 
@@ -1762,6 +1976,7 @@ export function prepareGeneration(input: {
         activeHandles: active.map((reader) => reader.handle),
         events,
         episodeText,
+        ...(editedEpisodeText ? { editedEpisodeText } : {}),
         focusEpisodeText,
         ...(focusMessageKeys.length > 0 ? { focusMessageKeys } : {}),
         ...(topic ? { open: topic } : {}),
@@ -2020,6 +2235,7 @@ export function buildGenerationRequest(plan: GenerationPlan, storyName: string, 
         openLine,
         targets.length > 0 ? `이번에 반응할 게시글:\n${targets.join('\n\n')}` : '',
         plan.episode ? `새 화 본문 (${episodeLabel(plan.episode, board)}):\n<episode>\n${plan.episodeText}\n</episode>` : '',
+        plan.editedEpisodeText ? `수정된 부분 본문:\n<edited>\n${plan.editedEpisodeText}\n</edited>` : '',
         plan.focusEpisodeText ? `다시 읽는 화 본문${opened?.episodes ? ' (토론할 화)' : ''}:\n<episode>\n${plan.focusEpisodeText}\n</episode>` : '',
     ].filter(Boolean).join('\n\n')
     return [

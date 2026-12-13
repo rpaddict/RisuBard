@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from 'vitest'
-import { createMemoryAnalysisRunner, type MemoryAnalysisModelRequest } from './risubard-memory-analysis'
-import { combinedMemoryInstruction, combinedMemorySchema, parseCombinedMemory } from './risubard-combined-memory'
-import { annotateCanonicalUnits } from './risubard-canonical-unit-edit'
+import { createMemoryAnalysisRunner, type MemoryAnalysisModelRequest } from '../../src/ts/risubard/analysis/memoryAnalysis'
+import { combinedMemoryInstruction, combinedMemorySchema, parseCombinedMemory } from '../../src/ts/risubard/analysis/combinedMemory'
+import { annotateCanonicalUnits } from '../../src/ts/risubard/analysis/canonicalUnitEdit'
 
 const existing = {
     id: 'character.gilbert', type: 'character' as const, title: 'Gilbert', aliases: [],

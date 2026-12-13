@@ -18,7 +18,7 @@ describe('persona scope UI connections', () => {
         expect(dialog).toMatch(/function selectPersona\([^)]*\)[^{]*\{\s*\$personaSelectCallback\?\.\(selection\)\s*\}/)
         expect(dialog).not.toMatch(/function selectPersona\([^)]*\)[^{]*\{[^}]*close\(\)/s)
         expect(manager).toContain('onSelect?: (selection: PersonaSelection) => void')
-        expect(manager).toContain('onclick={() => choosePersona(i)}')
+        expect(manager).toContain('onclick={(event) => choosePersona(i, event)}')
         expect(manager).toMatch(/onSelect\(\{ persona, index, scope: activeScope \}\)/)
     })
 

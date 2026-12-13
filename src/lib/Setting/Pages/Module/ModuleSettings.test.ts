@@ -39,6 +39,11 @@ describe('mobile collection managers', () => {
         expect(settingsSource).toContain('.settings-content--mobile-collection :global([data-collection-organizer-list])')
     })
 
+    test('does not leave empty top padding above resizable collection managers', () => {
+        expect(settingsSource).toMatch(/\.settings-page:has\(> :global\(\.settings-standard-page--resizable\)\)\s*\{[^}]*padding-top:\s*0[^}]*padding-bottom:\s*0/s)
+        expect(settingPageSource).toMatch(/\.settings-standard-page--resizable\s*\{[^}]*padding-top:\s*1\.5rem/s)
+    })
+
     test('does not cap desktop manager width to the narrow settings page', () => {
         expect(settingPageSource).toContain('align-self: center')
         expect(settingPageSource).toContain('max-width: calc(100vw - 1rem)')

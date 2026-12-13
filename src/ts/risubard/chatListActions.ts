@@ -3,9 +3,10 @@ import type { Chat, character } from '../storage/database.svelte'
 import { ensureChatHydrated } from '../storage/chatStorage'
 import { alertClear, alertConfirm, alertError, alertWait, notifyError, notifySuccess } from '../alert'
 import { language } from '../../lang'
-import { changeChatTo, downloadFile, requestImmediateSave } from '../globalApi.svelte'
+import { changeChatTo, downloadFile, forageStorage, requestImmediateSave } from '../globalApi.svelte'
 import { DBState, ReloadGUIPointer, selectedCharID } from '../stores.svelte'
 import { preservePainterChatGallery } from '../bardPainter/gallery'
+import { syncMemorySaveChatName } from './memorySaveSlots'
 
 const isSelectedCharacter = (target: character) =>
     DBState.db.characters[get(selectedCharID)]?.chaId === target.chaId
@@ -84,6 +85,32 @@ export async function deleteCharacterChats(targetCharacter: character, chatIds: 
         notifyError(`선택한 챗 중 ${targetIds.length - deletableIds.length}개는 삭제하지 못했습니다.`)
     }
     return deletableIds
+}
+
+/**
+ * Migrates legacy save-slot manifests when a chat is renamed so previously unnamed
+ * story tree nodes do not fall back to the chat's old title and break inheritance.
+ */
+export function syncRenamedChatSaveSlots(
+    characterId: string | undefined,
+    chatId: string | undefined,
+    previousName: string | undefined,
+    nextName: string | undefined,
+): void {
+    const prev = previousName?.trim() ?? ''
+    const next = nextName?.trim() ?? ''
+    if (!characterId || !chatId || !prev || !next || prev === next) return
+    if (typeof fetch !== 'function' || typeof forageStorage?.createAuth !== 'function') return
+    void syncMemorySaveChatName({
+        characterId,
+        sourceChatId: chatId,
+        previousChatName: prev,
+        nextChatName: next,
+        fetchImpl: fetch,
+        createAuth: () => forageStorage.createAuth(),
+    }).catch((error) => {
+        console.warn('[RisuBard syncRenamedChatSaveSlots]', error)
+    })
 }
 
 /** Exports the given chats with their folders in the all-chats format that import already reads. */

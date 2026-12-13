@@ -14,8 +14,6 @@ const inputFiles = [
     'tsconfig.json',
     'tsconfig.node.json',
     'vite.config.ts',
-    'server/node/risubard-memory-analysis.ts',
-    'server/node/risubard-memory-writer.ts',
 ]
 
 function createProject() {
@@ -24,9 +22,10 @@ function createProject() {
     mkdirSync(join(root, 'dist'), { recursive: true })
     mkdirSync(join(root, 'src'), { recursive: true })
     mkdirSync(join(root, 'public'), { recursive: true })
-    mkdirSync(join(root, 'server', 'node'), { recursive: true })
+    mkdirSync(join(root, 'packages', 'risubard-core', 'src'), { recursive: true })
     writeFileSync(join(root, 'dist', 'index.html'), 'built')
     writeFileSync(join(root, 'src', 'app.ts'), 'source')
+    writeFileSync(join(root, 'packages', 'risubard-core', 'src', 'core.ts'), 'core')
     for (const filename of inputFiles) {
         writeFileSync(join(root, filename), filename)
     }
@@ -48,6 +47,7 @@ describe('server build cache', () => {
     test('reuses a build that is newer than its inputs', () => {
         const root = createProject()
         setModifiedAt(join(root, 'src', 'app.ts'), 1_000)
+        setModifiedAt(join(root, 'packages', 'risubard-core', 'src', 'core.ts'), 1_000)
         for (const filename of inputFiles) {
             setModifiedAt(join(root, filename), 1_000)
         }
@@ -64,15 +64,15 @@ describe('server build cache', () => {
         expect(isBuildRequired(root)).toBe(true)
     })
 
-    test('requires a build when a bundled server TypeScript module is newer', () => {
+    test('requires a build when a shared packages TypeScript module is newer', () => {
         const root = createProject()
-        const analysis = join(root, 'server', 'node', 'risubard-memory-analysis.ts')
+        const shared = join(root, 'packages', 'risubard-core', 'src', 'core.ts')
         setModifiedAt(join(root, 'src', 'app.ts'), 500)
         for (const filename of inputFiles) {
             setModifiedAt(join(root, filename), 500)
         }
         setModifiedAt(join(root, 'dist', 'index.html'), 1_000)
-        setModifiedAt(analysis, 2_000)
+        setModifiedAt(shared, 2_000)
 
         expect(isBuildRequired(root)).toBe(true)
     })

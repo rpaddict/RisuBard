@@ -15,11 +15,11 @@ import {
     normalizeMemoryRetrievalMetadata,
     type MemoryRetrievalMetadata,
     type MemoryStoryTime,
-} from './risubard-memory-metadata'
+} from '../../packages/risubard-core/src/memoryMetadata'
 
 import { normalizeWikiLinkKey } from '../../src/ts/risubard/wikiLink'
 
-export { eventSequences } from './risubard-event-sequence'
+export { eventSequences } from '../../packages/risubard-core/src/eventSequence'
 
 export interface MarkdownWikiDocument {
     id: string
@@ -440,9 +440,10 @@ function serializeDocument(
 }
 
 function parseDocument(
-    contents: string,
+    rawContents: string,
     relativePath: string
 ): MarkdownWikiDocument {
+    const contents = rawContents.replace(/\r\n/g, '\n')
     const boundary = contents.indexOf('\n---\n', 4)
     if (!contents.startsWith('---\n') || boundary < 0) {
         throw new Error('Invalid Markdown wiki frontmatter')
@@ -813,21 +814,20 @@ export function createMarkdownNarrativeWiki(
         files: BardChatUndoFile[]
         signature: string
     }
-    let bardChatUndoSnapshot: BardChatUndoSnapshot | null = null
-    let pendingBardChatUndo: Omit<BardChatUndoSnapshot, 'signature'> & {
+    const bardChatUndoSnapshots = new Map<string, BardChatUndoSnapshot>()
+    const pendingBardChatUndos = new Map<string, Omit<BardChatUndoSnapshot, 'signature'> & {
         beforeSignature: string
-    } | null = null
-
+    }>()
     const cleanupLegacySnapshots = async (
         characterId: string,
         chatId: string
     ): Promise<void> => {
+        const workspace = workspaceFor(characterId, chatId)
         const memory = resolveMemoryWorkspace(
             userDataDirectory,
             characterId,
             chatId
         )
-        const workspace = workspaceFor(characterId, chatId)
         let memoryStatus: Awaited<ReturnType<WikiFileSystem['lstat']>>
         let wikiStatus: Awaited<ReturnType<WikiFileSystem['lstat']>>
         try {
@@ -1107,7 +1107,6 @@ export function createMarkdownNarrativeWiki(
         chatId: string
     ): Promise<MarkdownWikiDocument[]> => {
         const workspace = workspaceFor(characterId, chatId)
-        await cleanupLegacySnapshots(characterId, chatId)
         const key = workspace.directory
         const cached = documentCache.get(key) ?? documentLoads.get(key)
         if (cached) return cached
@@ -1179,6 +1178,9 @@ export function createMarkdownNarrativeWiki(
         writtenIndexes.set(workspace.directory, index)
     }
 
+    const undoScopeKey = (characterId: string, chatId: string): string =>
+        workspaceFor(characterId, chatId).directory
+
     return {
         invalidateCache(characterId: string, chatId: string): void {
             invalidateDocuments(workspaceFor(characterId, chatId).directory)
@@ -1190,12 +1192,12 @@ export function createMarkdownNarrativeWiki(
             const characterId = required(input.characterId, 'Character ID')
             const chatId = required(input.chatId, 'Chat ID')
             const captured = await captureBardChatFiles(characterId, chatId)
-            pendingBardChatUndo = {
+            pendingBardChatUndos.set(undoScopeKey(characterId, chatId), {
                 characterId,
                 chatId,
                 files: captured.files,
                 beforeSignature: captured.signature,
-            }
+            })
             return { started: true }
         },
         async finalizeBardChatUndo(input: {
@@ -1204,24 +1206,23 @@ export function createMarkdownNarrativeWiki(
         }): Promise<{ available: boolean }> {
             const characterId = required(input.characterId, 'Character ID')
             const chatId = required(input.chatId, 'Chat ID')
-            const pending = pendingBardChatUndo
-            if (!pending || pending.characterId !== characterId
-                || pending.chatId !== chatId) {
+            const scopeKey = undoScopeKey(characterId, chatId)
+            const pending = pendingBardChatUndos.get(scopeKey)
+            if (!pending) {
                 throw new Error('BARDCHAT undo snapshot was not started')
             }
             const current = await captureBardChatFiles(characterId, chatId)
             if (current.signature !== pending.beforeSignature) {
-                bardChatUndoSnapshot = {
+                bardChatUndoSnapshots.set(scopeKey, {
                     characterId,
                     chatId,
                     files: pending.files,
                     signature: current.signature,
-                }
+                })
             }
-            pendingBardChatUndo = null
+            pendingBardChatUndos.delete(scopeKey)
             return {
-                available: bardChatUndoSnapshot?.characterId === characterId
-                    && bardChatUndoSnapshot.chatId === chatId,
+                available: bardChatUndoSnapshots.has(scopeKey),
             }
         },
         async getBardChatUndoStatus(input: {
@@ -1231,8 +1232,7 @@ export function createMarkdownNarrativeWiki(
             const characterId = required(input.characterId, 'Character ID')
             const chatId = required(input.chatId, 'Chat ID')
             return {
-                available: bardChatUndoSnapshot?.characterId === characterId
-                    && bardChatUndoSnapshot.chatId === chatId,
+                available: bardChatUndoSnapshots.has(undoScopeKey(characterId, chatId)),
             }
         },
         async restoreBardChatUndo(input: {
@@ -1241,9 +1241,9 @@ export function createMarkdownNarrativeWiki(
         }): Promise<{ restored: true }> {
             const characterId = required(input.characterId, 'Character ID')
             const chatId = required(input.chatId, 'Chat ID')
-            const snapshot = bardChatUndoSnapshot
-            if (!snapshot || snapshot.characterId !== characterId
-                || snapshot.chatId !== chatId) {
+            const scopeKey = undoScopeKey(characterId, chatId)
+            const snapshot = bardChatUndoSnapshots.get(scopeKey)
+            if (!snapshot) {
                 throw new Error('No BARDCHAT undo snapshot is available')
             }
             const workspace = workspaceFor(characterId, chatId)
@@ -1270,8 +1270,8 @@ export function createMarkdownNarrativeWiki(
                 ), { force: true })
             }
             await rebuildIndex(characterId, chatId)
-            bardChatUndoSnapshot = null
-            pendingBardChatUndo = null
+            bardChatUndoSnapshots.delete(scopeKey)
+            pendingBardChatUndos.delete(scopeKey)
             return { restored: true }
         },
         async recoverRebootBatch(input: {

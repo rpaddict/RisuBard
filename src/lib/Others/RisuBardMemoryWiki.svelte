@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { onMount, tick, untrack } from 'svelte'
+    import { onDestroy, onMount, tick, untrack } from 'svelte'
+    import { startPointerDrag } from 'src/ts/risubard/pointerDrag'
     import { resolveDynamicMemorySettings } from 'src/ts/risubard/dynamicMemoryBudget'
     import { summarizeWikiBacklog } from 'src/ts/risubard/wikiBacklog'
     import { painterInsertionRequest } from 'src/ts/bardPainter/selectionState'
@@ -993,21 +994,18 @@
         DBState.db.risuBardMemoryDockRatio = dockRatio
     }
 
+    let stopActiveDrag: (() => void) | null = null
+
     function resizeDock(event: PointerEvent) {
         event.preventDefault()
         const container = dockElement?.parentElement
         if (!container) return
-        const update = (move: PointerEvent) => {
+        stopActiveDrag?.()
+        stopActiveDrag = startPointerDrag((move: PointerEvent) => {
             const bounds = container.getBoundingClientRect()
             if (bounds.width <= 0) return
             setDockRatio((bounds.right - move.clientX) / bounds.width)
-        }
-        const stop = () => {
-            window.removeEventListener('pointermove', update)
-            window.removeEventListener('pointerup', stop)
-        }
-        window.addEventListener('pointermove', update)
-        window.addEventListener('pointerup', stop, { once: true })
+        }, () => { stopActiveDrag = null })
     }
 
     function resizeDockByKeyboard(event: KeyboardEvent) {
@@ -1037,16 +1035,15 @@
         if (!workspaceSplitElement) return
         const bounds = workspaceSplitElement.getBoundingClientRect()
         if (bounds.height <= 0) return
-        const update = (move: PointerEvent) => {
+        stopActiveDrag?.()
+        stopActiveDrag = startPointerDrag((move: PointerEvent) => {
             setWorkspaceHeight(move.clientY - bounds.top, bounds.height)
-        }
-        const stop = () => {
-            window.removeEventListener('pointermove', update)
-            window.removeEventListener('pointerup', stop)
-        }
-        window.addEventListener('pointermove', update)
-        window.addEventListener('pointerup', stop, { once: true })
+        }, () => { stopActiveDrag = null })
     }
+
+    onDestroy(() => {
+        stopActiveDrag?.()
+    })
 
     function resizeWorkspaceByKeyboard(event: KeyboardEvent) {
         if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return

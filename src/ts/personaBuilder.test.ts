@@ -347,29 +347,31 @@ describe('persona builder prompt presets', () => {
         }
 
         expect(resolvePersonaBuilderPromptPreset([], 'style', 'builtin:style-en')?.content)
-            .toContain('provide the revised profile in English.')
+            .toContain('Persona Writing and Revision Criteria (English)')
         expect(resolvePersonaBuilderPromptPreset([userPreset], 'style', 'saved-style')).toEqual(userPreset)
         expect(resolvePersonaBuilderPromptPreset([userPreset], 'style', 'missing')).toBeUndefined()
         expect(resolvePersonaBuilderPromptPreset([userPreset], 'task', 'saved-style')).toBeUndefined()
     })
 
-    test('ships the requested Korean and English style presets without usage tips', () => {
+    test('ships keyword-plus-counterweight Korean and English style presets without usage tips', () => {
         const korean = PERSONA_BUILDER_BUILTIN_PRESETS.find((preset) => preset.id === 'builtin:style-ko')
         const english = PERSONA_BUILDER_BUILTIN_PRESETS.find((preset) => preset.id === 'builtin:style-en')
 
+        expect(DEFAULT_PERSONA_BUILDER_TASK_PROMPT).toContain('비극적 과거')
+        expect(DEFAULT_PERSONA_BUILDER_TASK_PROMPT).toContain('사고 과정')
         expect(korean).toMatchObject({ kind: 'style', name: '기본 프리셋 (한국어)' })
-        expect(korean?.content).toContain('수정된 프로필은 한국어 버전으로 제공해 주세요.')
-        expect(korean?.content).toContain('생각의 사슬은 전달하지 마세요.')
-        expect(korean?.content).not.toContain('영어 버전과 한국어 버전 두 가지')
-        expect(korean?.content).toContain('강조를 위한 문장부호 사용 최소화')
-        expect(korean?.content).toContain('특정 단어나 표현의 반복 사용 지양')
+        expect(korean?.content).toContain('키워드 카드 밀도 유지')
+        expect(korean?.content).toContain('핵심 키워드 + 반대 무게추')
+        expect(korean?.content).toContain('성격 안의 자연스러운 양면성과 대비는 삭제하지 말고')
+        expect(korean?.content).toContain('서로 다른 상황')
+        expect(korean?.content).not.toContain('뒷골목의 유능한 해결사')
         expect(korean?.content).not.toContain('사용 팁')
         expect(english).toMatchObject({ kind: 'style', name: 'Basic Preset (Eng)' })
-        expect(english?.content).toContain('provide the revised profile in English.')
-        expect(english?.content).toContain('Do not provide chain of thought.')
-        expect(english?.content).not.toContain('two versions, English and Korean')
-        expect(english?.content).toContain('Minimize punctuation used for emphasis')
-        expect(english?.content).toContain('Do not repeatedly use specific words or expressions')
+        expect(english?.content).toContain('Keep keyword-card density')
+        expect(english?.content).toContain('core keywords plus a counterweight')
+        expect(english?.content).toContain('keep intentional contrasts and two-sided traits intact')
+        expect(english?.content).toContain('two short sample lines from different moods')
+        expect(english?.content).not.toContain('capable backstreet fixer')
     })
 
     test('creates stable kind-scoped user presets and rejects duplicate names', () => {

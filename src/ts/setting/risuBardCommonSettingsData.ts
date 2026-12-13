@@ -454,6 +454,13 @@ export const risuBardCommonSettingsItems: SettingItem[] = [
         keywords: ['save', 'load', 'shortcut', 'floating', '세이브', '로드', '바로가기'],
     },
     {
+        id: 'risubard.common.storyTreeConfirmDelete',
+        type: 'check',
+        labelKey: 'risuBardStoryTreeConfirmDelete',
+        bindKey: 'risuBardStoryTreeConfirmDelete',
+        keywords: ['story', 'tree', 'delete', 'confirm', '스토리', '트리', '삭제', '확인'],
+    },
+    {
         id: 'risubard.common.chatUploadChunkEnabled',
         type: 'check',
         labelKey: 'chatUploadChunkEnabled',

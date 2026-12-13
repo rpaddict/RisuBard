@@ -1,7 +1,7 @@
 const { readdirSync, statSync } = require('node:fs');
 const path = require('node:path');
 
-const BUILD_INPUT_DIRECTORIES = ['src', 'public'];
+const BUILD_INPUT_DIRECTORIES = ['src', 'public', 'packages'];
 const BUILD_INPUT_FILES = [
     'index.html',
     'package.json',
@@ -9,8 +9,6 @@ const BUILD_INPUT_FILES = [
     'tsconfig.json',
     'tsconfig.node.json',
     'vite.config.ts',
-    'server/node/risubard-memory-analysis.ts',
-    'server/node/risubard-memory-writer.ts',
 ];
 
 function hasNewerFile(directory, outputModifiedAt) {

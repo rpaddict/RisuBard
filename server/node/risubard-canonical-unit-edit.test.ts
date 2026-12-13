@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
-import { applyCanonicalSectionPatches } from './risubard-markdown-section-patch'
-import { annotateCanonicalUnits, resolveCanonicalUnitPatches, stampUnit, stripUnitMarkers } from './risubard-canonical-unit-edit'
-import type { CanonicalSectionPatch } from './risubard-memory-writer'
+import { applyCanonicalSectionPatches } from '../../src/ts/risubard/analysis/markdownSectionPatch'
+import { annotateCanonicalUnits, resolveCanonicalUnitPatches, stampUnit, stripUnitMarkers } from '../../src/ts/risubard/analysis/canonicalUnitEdit'
+import type { CanonicalSectionPatch } from '../../src/ts/risubard/analysis/memoryWriter'
 
 const doc = [
     '## Alice',

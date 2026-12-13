@@ -3,17 +3,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
 import { createMarkdownNarrativeWiki, resolveMarkdownWikiWorkspace } from './risubard-markdown-wiki'
-import { eventSequences } from './risubard-event-sequence'
+import { eventSequences } from '../../packages/risubard-core/src/eventSequence'
 import { inquireMarkdownDocuments } from './risubard-markdown-inquiry'
-import { resolveCanonicalUnitPatches, stampUnit } from './risubard-canonical-unit-edit'
-import { applyCanonicalSectionPatches } from './risubard-markdown-section-patch'
+import { resolveCanonicalUnitPatches, stampUnit } from '../../src/ts/risubard/analysis/canonicalUnitEdit'
+import { applyCanonicalSectionPatches } from '../../src/ts/risubard/analysis/markdownSectionPatch'
 import {
     buildStoryArcUpdatePlan,
     isStoryArcChapterTitle,
     planStoryArcChapter,
     stampStoryArcCheckpoint,
     storyArcChapterTitle,
-} from './risubard-story-arc-writer'
+} from '../../src/ts/risubard/analysis/storyArcWriter'
 
 const directories: string[] = []
 afterEach(async () => {

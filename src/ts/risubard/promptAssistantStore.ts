@@ -3,9 +3,9 @@
 // never grows the main save.
 
 import { v4 } from 'uuid'
-import { getDatabase, getActiveBotPresetId, getBotPresetById, type Chat, type character } from '../storage/database.svelte'
+import { getDatabase, getActiveBotPresetId, getActivePromptOverlayToggleTemplate, getBotPresetById, type Chat, type character } from '../storage/database.svelte'
 import { readPersistentJson, removePersistentKey, writePersistentJson } from '../storage/persistentKv'
-import { requestChatData } from '../process/request/request'
+import { requestAssistantStreamText } from './assistantRequest'
 import { fetchRequestLogs, requestLogEnabled } from '../requestLog'
 import { getUserName } from '../util'
 import { resolveAssistantPrompt } from './assistantPrompts'
@@ -145,7 +145,7 @@ export function resolvePromptAssistantPreset(presetId: string): PromptAssistantP
         return {
             name: preset.name,
             promptTemplate: db.promptTemplate,
-            customPromptTemplateToggle: db.customPromptTemplateToggle,
+            customPromptTemplateToggle: getActivePromptOverlayToggleTemplate(db),
             mainPrompt: db.mainPrompt,
             jailbreak: db.jailbreak,
             globalNote: db.globalNote,
@@ -224,39 +224,15 @@ async function requestAssistantText(
     input: PromptAssistantSendInput,
     streaming: boolean,
 ): Promise<string> {
-    const response = await requestChatData({
+    return requestAssistantStreamText({
         formated,
-        bias: {},
-        currentChar: input.currentCharacter,
-        useStreaming: streaming,
-        noMultiGen: true,
-        tools: [],
-        disablePromptCache: true,
-        logSource: 'other',
+        model: input.model,
+        signal: input.signal,
         logPurpose: 'prompt-assistant',
-    }, input.model, input.signal)
-    if (response.type === 'multiline') throw new Error('지원하지 않는 응답 형식입니다.')
-    if (response.type !== 'streaming') {
-        if (response.type === 'fail') throw new Error(response.result || '응답을 받지 못했습니다.')
-        if (streaming) input.onText(response.result)
-        return response.result
-    }
-    const reader = response.result.getReader()
-    let text = ''
-    try {
-        while (true) {
-            const { done, value } = await reader.read()
-            if (done) break
-            if (value && typeof value['0'] === 'string') {
-                text = value['0']
-                if (streaming) input.onText(text)
-            }
-        }
-    }
-    finally {
-        reader.releaseLock()
-    }
-    return text
+        streaming,
+        currentChar: input.currentCharacter,
+        onText: input.onText,
+    })
 }
 
 /**

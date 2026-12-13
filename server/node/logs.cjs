@@ -2,7 +2,6 @@
 
 const path = require('path');
 const fs = require('fs');
-const os = require('os');
 const { atomicWriteFile, atomicWriteJson, readVerifiedJson } = require('./file-store.cjs');
 const { resolveDataRoot } = require('./data-root.cjs');
 
@@ -75,19 +74,73 @@ function withWriteLock(action) {
     }
 }
 
+function fileSignature(filePath) {
+    try {
+        const stat = fs.statSync(filePath);
+        return `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+    } catch (error) {
+        if (error?.code === 'ENOENT') return 'missing';
+        throw error;
+    }
+}
+
 function readRowsFromDisk() {
     if (!fs.existsSync(logFile)) return [];
-    return fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+    const rows = [];
+    for (const line of fs.readFileSync(logFile, 'utf8').split(/\r?\n/)) {
+        if (!line) continue;
+        try {
+            const parsed = JSON.parse(line);
+            if (parsed && typeof parsed === 'object') rows.push(parsed);
+        } catch {
+            // Ignore a truncated or malformed trailing JSONL line so boot never crashes.
+        }
+    }
+    return rows;
+}
+
+function readStateFromDisk() {
+    if (!fs.existsSync(stateFile)) return { schemaVersion: 1, nextId: 1 };
+    try {
+        const parsed = readVerifiedJson(logRoot, 'state.json', { acceptExternalChanges: true });
+        if (parsed && typeof parsed === 'object') return parsed;
+    } catch {
+        // Fall through to recover nextId from persisted rows.
+    }
+    return { schemaVersion: 1, nextId: 1 };
 }
 
 let rowsCache = [];
 let logState = { schemaVersion: 1, nextId: 1 };
+let lastLogFileSig = null;
+let lastStateFileSig = null;
+
+function updateFileSignatures() {
+    lastLogFileSig = fileSignature(logFile);
+    lastStateFileSig = fileSignature(stateFile);
+}
 
 function reloadFromDisk() {
     rowsCache = readRowsFromDisk();
-    logState = fs.existsSync(stateFile)
-        ? readVerifiedJson(logRoot, 'state.json', { acceptExternalChanges: true })
-        : { schemaVersion: 1, nextId: 1 };
+    logState = readStateFromDisk();
+    updateFileSignatures();
+}
+
+function syncStateIfChangedLocked() {
+    const sig = fileSignature(stateFile);
+    if (sig !== lastStateFileSig) {
+        logState = readStateFromDisk();
+        lastStateFileSig = sig;
+    }
+}
+
+function syncRowsIfChangedLocked() {
+    const logSig = fileSignature(logFile);
+    const stateSig = fileSignature(stateFile);
+    if (logSig !== lastLogFileSig || stateSig !== lastStateFileSig) {
+        reloadFromDisk();
+        repairPersistedIds();
+    }
 }
 
 function repairPersistedIds() {
@@ -106,6 +159,7 @@ function repairPersistedIds() {
         logState = { schemaVersion: 1, nextId: maxId + 1 };
         atomicWriteJson(logRoot, 'state.json', logState);
     }
+    updateFileSignatures();
 }
 
 withWriteLock(() => {
@@ -115,8 +169,7 @@ withWriteLock(() => {
 
 function loadRows() {
     return withWriteLock(() => {
-        reloadFromDisk();
-        repairPersistedIds();
+        syncRowsIfChangedLocked();
         return rowsCache;
     });
 }
@@ -126,13 +179,15 @@ function appendRowsLocked(rows) {
     const fd = fs.openSync(logFile, 'a', 0o600);
     try { fs.writeSync(fd, rows.map(row => JSON.stringify(row)).join('\n') + '\n', null, 'utf8'); fs.fsyncSync(fd); }
     finally { fs.closeSync(fd); }
-    rowsCache.push(...rows);
+    if (lastLogFileSig !== null) rowsCache.push(...rows);
     atomicWriteJson(logRoot, 'state.json', logState);
+    updateFileSignatures();
 }
 
 function rewriteRowsLocked(rows) {
     rowsCache = rows;
     atomicWriteFile(logRoot, 'system.jsonl', Buffer.from(rows.map(row => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : ''), 'utf8'));
+    updateFileSignatures();
 }
 
 // Sources captured by monkey-patched console / window handlers / Express
@@ -211,8 +266,12 @@ function insertEntry(entry) {
 }
 
 const insertMany = entries => withWriteLock(() => {
-    reloadFromDisk();
-    repairPersistedIds();
+    const logSig = fileSignature(logFile);
+    if (logSig !== lastLogFileSig) {
+        // Another process wrote to system.jsonl; sync state and mark rowsCache stale.
+        lastLogFileSig = null;
+    }
+    syncStateIfChangedLocked();
     appendRowsLocked(entries.map(insertEntry));
 });
 
@@ -344,56 +403,42 @@ function makeServerLogger() {
 const logger = makeServerLogger();
 
 // ─── Query ───────────────────────────────────────────────────────────────────
-// Shared filter builder. All dimensions except pagination (beforeId/limit) go
-// here so countLogs() and queryLogs() produce consistent totals vs. results.
-function buildFilterWhere({ level, origin, since, excludeLevels, excludeOrigins, excludeBackground } = {}) {
-    const conditions = [];
-    const params = [];
-    if (level) { conditions.push(`level = ?`); params.push(level); }
-    if (origin) { conditions.push(`origin = ?`); params.push(origin); }
-    if (typeof since === 'number') { conditions.push(`timestamp >= ?`); params.push(since); }
-    if (Array.isArray(excludeLevels) && excludeLevels.length) {
-        conditions.push(`level NOT IN (${excludeLevels.map(() => '?').join(',')})`);
-        params.push(...excludeLevels);
-    }
-    if (Array.isArray(excludeOrigins) && excludeOrigins.length) {
-        conditions.push(`origin NOT IN (${excludeOrigins.map(() => '?').join(',')})`);
-        params.push(...excludeOrigins);
-    }
-    if (excludeBackground) {
-        // NULL source must survive the filter — only named background sources are excluded.
-        conditions.push(`(source IS NULL OR source NOT IN (${BACKGROUND_SOURCES.map(() => '?').join(',')}))`);
-        params.push(...BACKGROUND_SOURCES);
-    }
-    return { conditions, params };
+function matchesLogFilter(row, { level, origin, since, excludeLevels, excludeOrigins, excludeBackground } = {}) {
+    if (level && row.level !== level) return false;
+    if (origin && row.origin !== origin) return false;
+    if (typeof since === 'number' && row.timestamp < since) return false;
+    if (Array.isArray(excludeLevels) && excludeLevels.includes(row.level)) return false;
+    if (Array.isArray(excludeOrigins) && excludeOrigins.includes(row.origin)) return false;
+    if (excludeBackground && BACKGROUND_SOURCES.includes(row.source)) return false;
+    return true;
+}
+
+function queryLogsWithTotal(opts = {}) {
+    const { beforeId, limit } = opts;
+    const lim = Math.min(Math.max(Number(limit) || 500, 1), MAX_ROWS);
+    const matching = loadRows().filter(row => matchesLogFilter(row, opts));
+    const total = matching.length;
+    const paged = (typeof beforeId === 'number' ? matching.filter(row => row.id < beforeId) : matching)
+        .slice()
+        .sort((a, b) => b.id - a.id)
+        .slice(0, lim);
+    return { rows: paged, total };
 }
 
 function queryLogs(opts = {}) {
-    const { beforeId, limit, level, origin, since, excludeLevels, excludeOrigins, excludeBackground } = opts;
-    const lim = Math.min(Math.max(Number(limit) || 500, 1), 5000);
-    return loadRows().filter(row => {
-        if (level && row.level !== level) return false;
-        if (origin && row.origin !== origin) return false;
-        if (typeof since === 'number' && row.timestamp < since) return false;
-        if (Array.isArray(excludeLevels) && excludeLevels.includes(row.level)) return false;
-        if (Array.isArray(excludeOrigins) && excludeOrigins.includes(row.origin)) return false;
-        if (excludeBackground && BACKGROUND_SOURCES.includes(row.source)) return false;
-        if (typeof beforeId === 'number' && row.id >= beforeId) return false;
-        return true;
-    }).slice().sort((a, b) => b.id - a.id).slice(0, lim);
+    return queryLogsWithTotal(opts).rows;
 }
 
 function clearLogs() {
     withWriteLock(() => {
-        reloadFromDisk();
-        repairPersistedIds();
+        syncRowsIfChangedLocked();
         rewriteRowsLocked([]);
     });
     insertedSinceRotate = 0;
 }
 
 function countLogs(opts = {}) {
-    return queryLogs({ ...opts, limit: MAX_ROWS }).length;
+    return loadRows().filter(row => matchesLogFilter(row, opts)).length;
 }
 
 // ─── Global error handlers ──────────────────────────────────────────────────
@@ -464,6 +509,7 @@ module.exports = {
     addLog,
     addLogBatch,
     queryLogs,
+    queryLogsWithTotal,
     clearLogs,
     countLogs,
     logger,

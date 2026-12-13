@@ -1,15 +1,6 @@
 require('sucrase/register/ts')
 
 const {
-    createNarrativeMemoryService,
-} = require('./risubard-memory-service.ts')
-const {
-    createSourceSnapshotAdapter,
-} = require('./risubard-source-workspace.ts')
-const {
-    createNarrativeGraphService,
-} = require('./risubard-graph-service.ts')
-const {
     createMarkdownNarrativeWiki,
 } = require('./risubard-markdown-wiki.ts')
 const {
@@ -20,24 +11,20 @@ const {
 } = require('./risubard-memory-fork.ts')
 const {
     createMemorySaveSlot,
+    deleteMemorySaveNode,
     deleteMemorySaveSlot,
     listMemorySaveSlots,
     memorySaveWorkspaceId,
     prepareMemorySaveLoad,
-    readMemorySaveChat,
+    readMemorySavePreview,
     renameMemorySaveSlot,
+    syncMemorySaveChatName,
+    updateMemorySaveSlotMeta,
 } = require('./risubard-memory-save.ts')
 const { revealLocalFile } = require('./reveal-local-file.cjs')
 const { inheritWikiWorkspace, importWikiWorkspace } = require('./risubard-wiki-transfer.ts')
 
 function createRuntimeMemoryService(userDataDirectory, options = {}) {
-    const memory = createNarrativeMemoryService(userDataDirectory)
-    const sources = createSourceSnapshotAdapter(userDataDirectory)
-    const graph = createNarrativeGraphService(userDataDirectory, {
-        loadV1State: (characterId, chatId) =>
-            memory.loadState(characterId, chatId),
-        applyV1Delta: (input) => memory.applyDelta(input),
-    })
     const wiki = createMarkdownNarrativeWiki(userDataDirectory)
     const revealFile = options.revealFile || revealLocalFile
     const forkWorkspace = options.forkWorkspace || forkMemoryWorkspace
@@ -49,9 +36,12 @@ function createRuntimeMemoryService(userDataDirectory, options = {}) {
     const createSaveSlot = options.createSaveSlot || createMemorySaveSlot
     const listSaveSlots = options.listSaveSlots || listMemorySaveSlots
     const prepareSaveLoad = options.prepareSaveLoad || prepareMemorySaveLoad
-    const previewSaveSlot = options.previewSaveSlot || readMemorySaveChat
+    const previewSaveSlot = options.previewSaveSlot || readMemorySavePreview
     const renameSaveSlot = options.renameSaveSlot || renameMemorySaveSlot
+    const syncSaveChatName = options.syncSaveChatName || syncMemorySaveChatName
+    const updateSaveMeta = options.updateSaveMeta || updateMemorySaveSlotMeta
     const deleteSaveSlot = options.deleteSaveSlot || deleteMemorySaveSlot
+    const deleteSaveNode = options.deleteSaveNode || deleteMemorySaveNode
     // Per-workspace reader/writer lanes: a write waits for every earlier
     // operation; a read waits only for earlier writes, so views and save
     // copies of the same chat do not queue behind each other.
@@ -112,7 +102,6 @@ function createRuntimeMemoryService(userDataDirectory, options = {}) {
         operation
     )
     return {
-        ...memory,
         inheritWiki: (input) => serializedMany([
             [input.characterId, input.sourceChatId],
             [input.characterId, input.destinationChatId],
@@ -121,11 +110,6 @@ function createRuntimeMemoryService(userDataDirectory, options = {}) {
             try { return await importWikiWorkspace({ userDataDirectory, ...input }) }
             finally { wiki.invalidateCache(input.characterId, input.chatId) }
         }),
-        applyDelta: (input) => serialized(
-            input.characterId,
-            input.chatId,
-            () => memory.applyDelta(input)
-        ),
         forkMemory: (input) => serializedMany([
             [input.characterId, input.sourceChatId],
             [input.destinationCharacterId || input.characterId,
@@ -205,10 +189,22 @@ function createRuntimeMemoryService(userDataDirectory, options = {}) {
             memorySaveWorkspaceId(input.saveId),
             () => renameSaveSlot({ userDataDirectory, ...input })
         ),
+        updateMemorySaveMeta: (input) => serializedMany([
+            [input.characterId, memorySaveWorkspaceId(input.saveId)],
+            [input.characterId, SAVE_STORE_LANE],
+        ], () => updateSaveMeta({ userDataDirectory, ...input })),
+        syncMemorySaveChatName: (input) => serializedMany([
+            [input.characterId, input.sourceChatId],
+            [input.characterId, SAVE_STORE_LANE],
+        ], () => syncSaveChatName({ userDataDirectory, ...input })),
         deleteMemorySave: (input) => serializedMany([
             [input.characterId, memorySaveWorkspaceId(input.saveId)],
             [input.characterId, SAVE_STORE_LANE],
         ], () => deleteSaveSlot({ userDataDirectory, ...input })),
+        deleteMemorySaveNode: (input) => serializedMany([
+            [input.characterId, memorySaveWorkspaceId(input.saveId)],
+            [input.characterId, SAVE_STORE_LANE],
+        ], () => deleteSaveNode({ userDataDirectory, ...input })),
         prepareMemorySaveLoad: (input) => serializedMany([
             [input.characterId, memorySaveWorkspaceId(input.saveId)],
             [input.characterId, input.destinationChatId],
@@ -217,27 +213,16 @@ function createRuntimeMemoryService(userDataDirectory, options = {}) {
             userDataDirectory,
             ...input,
         })),
-        loadGraphState: (characterId, chatId) =>
-            graph.loadState(characterId, chatId),
-        applyGraphDelta: (input) => serialized(
+        inquireNarrative: (input) => readSerialized(
             input.characterId,
             input.chatId,
-            () => graph.applyDelta(input)
+            () => wiki.inquire(input)
         ),
-        reconcileGraphV1: (characterId, chatId) => serialized(
-            characterId,
-            chatId,
-            () => graph.reconcileV1(characterId, chatId)
+        embeddingCatalog: (input) => readSerialized(
+            input.characterId,
+            input.chatId,
+            () => wiki.embeddingCatalog(input)
         ),
-        hydrateGraphIndex: (characterId, chatId) => serialized(
-            characterId,
-            chatId,
-            () => graph.hydrateIndex(characterId, chatId)
-        ),
-        readGraphForInquiry: (characterId, chatId) =>
-            graph.readForInquiry(characterId, chatId),
-        inquireNarrative: (input) => wiki.inquire(input),
-        embeddingCatalog: (input) => wiki.embeddingCatalog(input),
         saveMarkdownWikiTurn: (input) => serialized(
             input.characterId,
             input.chatId,
@@ -341,36 +326,6 @@ function createRuntimeMemoryService(userDataDirectory, options = {}) {
             input.chatId,
             () => wiki.completeRebootBatch(input)
         ),
-        recordGraphAnalysis: (characterId, chatId, result) => serialized(
-            characterId,
-            chatId,
-            () => graph.recordAnalysis(characterId, chatId, result)
-        ),
-        async applyWriterCommand(input) {
-            return serialized(input.characterId, input.chatId, async () => {
-                const snapshot = structuredClone(input)
-                try {
-                    return await graph.applyWriterCommand(snapshot)
-                }
-                catch (error) {
-                    if (!(error instanceof Error)
-                        || error.message
-                            !== 'Writer graph persistence failed') {
-                        throw error
-                    }
-                    try {
-                        await graph.reconcileV1(
-                            snapshot.characterId,
-                            snapshot.chatId
-                        )
-                    }
-                    catch {
-                        // Dirty graph fallback remains authoritative.
-                    }
-                    throw error
-                }
-            })
-        },
         loadCatalog: (characterId, chatId) => readSerialized(characterId, chatId,
             () => wiki.loadCatalog(characterId, chatId)),
         readDocumentBodies: (characterId, chatId, documentIds) => readSerialized(characterId, chatId,
@@ -384,24 +339,6 @@ function createRuntimeMemoryService(userDataDirectory, options = {}) {
         async loadView(characterId, chatId) {
             return readSerialized(characterId, chatId, async () => {
                 return wiki.loadView(characterId, chatId)
-            })
-        },
-        async ensureSourceSnapshot(characterId, chatId, snapshot) {
-            return serialized(characterId, chatId, async () => {
-                const stored = await sources.loadSnapshot(characterId, chatId)
-                const selected = stored
-                    || await sources.saveSnapshot(characterId, chatId, snapshot)
-                return {
-                    snapshot: selected,
-                    baseline: await sources.loadBaseline(characterId, chatId),
-                }
-            })
-        },
-        async saveSourceBaseline(characterId, chatId, summary) {
-            return serialized(characterId, chatId, async () => {
-                const existing = await sources.loadBaseline(characterId, chatId)
-                return existing
-                    || sources.saveBaseline(characterId, chatId, summary)
             })
         },
     }

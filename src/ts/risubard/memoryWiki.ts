@@ -1,36 +1,9 @@
-import type {
-    EvidenceRef,
-    NarrativeEvent,
-    NarrativeFact,
-    NarrativeMemoryState,
-} from '../../../packages/risubard-core/src/memoryDelta'
-import {
-    validateNarrativeGraphState,
-} from '../../../packages/risubard-core/src/narrativeGraph'
 import { invokeBrowserFetch } from './browserFetch'
-import { normalizeMemoryRetrievalMetadata, type MemoryRetrievalMetadata, type MemoryStoryTime } from '../../../server/node/risubard-memory-metadata'
-import type {
-    NarrativeGraphViewSnapshot,
-} from './memoryGraphView'
+import { normalizeMemoryRetrievalMetadata, type MemoryRetrievalMetadata, type MemoryStoryTime } from '../../../packages/risubard-core/src/memoryMetadata'
 export type {
     CanonicalTurnReceipt,
     CanonicalTurnReceiptChange,
 } from './canonicalTurnReceipt'
-
-export interface NarrativeMemoryWikiV1 {
-    mode: 'v1'
-    reason: 'missing-or-stale-v2-index'
-    baseline: string | null
-    state: Pick<NarrativeMemoryState, 'facts' | 'events'>
-    observability?: NarrativeMemoryObservability
-}
-
-export interface NarrativeMemoryWikiV2 {
-    mode: 'v2'
-    baseline: string | null
-    graph: NarrativeGraphViewSnapshot
-    observability?: NarrativeMemoryObservability
-}
 
 export interface NarrativeMemoryWikiMarkdown {
     mode: 'markdown'
@@ -93,38 +66,10 @@ export type CanonicalMarkdownWikiDocumentType = Exclude<
     'event'
 >
 
-export interface NarrativeMemoryObservability {
-    requestGraphNodeInspections: number
-    requestIndexBuilds: number
-    lastPromptMode: 'disabled' | 'v2-current' | 'bounded-v1-fallback'
-    graphRevision: number
-    indexRevision: number
-    cacheStatus: 'disabled' | 'current' | 'missing-or-stale'
-    lastInquiry: {
-        candidateCount: number
-        inspectedNodeCount: number
-        inspectedEdgeCount: number
-        selectedNodeCount: number
-        selectedTokens: number
-        hopCount: number
-        auxiliaryModelCalls: 0
-    } | null
-    lastAnalysis: {
-        status: 'success' | 'failed'
-        appliedCount: number
-    } | null
-}
-
-export type NarrativeMemoryWiki = NarrativeMemoryWikiV1
-    | NarrativeMemoryWikiV2
-    | NarrativeMemoryWikiMarkdown
+export type NarrativeMemoryWiki = NarrativeMemoryWikiMarkdown
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function validBaseline(value: unknown): value is string | null {
-    return value === null || typeof value === 'string'
 }
 
 function hasExactKeys(
@@ -141,184 +86,6 @@ function requireString(value: unknown): string {
         throw new Error('Invalid RisuBard memory view')
     }
     return value
-}
-
-function parseEvidence(value: unknown, chatId: string): EvidenceRef[] {
-    if (!Array.isArray(value) || value.length === 0) {
-        throw new Error('Invalid RisuBard memory view evidence')
-    }
-    return value.map((item) => {
-        if (!isRecord(item)
-            || !hasExactKeys(item, ['chatId', 'messageId'])
-            || item.chatId !== chatId
-            || typeof item.messageId !== 'string'
-            || item.messageId.trim().length === 0) {
-            throw new Error('Invalid RisuBard memory view evidence')
-        }
-        return {
-            chatId,
-            messageId: item.messageId,
-        }
-    })
-}
-
-function requireUnique(values: string[]): void {
-    if (new Set(values).size !== values.length) {
-        throw new Error('Invalid RisuBard memory view')
-    }
-}
-
-function requireMetric(value: unknown): number {
-    if (!Number.isSafeInteger(value) || (value as number) < 0) {
-        throw new Error('Invalid RisuBard memory observability')
-    }
-    return value as number
-}
-
-function parseObservability(value: unknown): NarrativeMemoryObservability {
-    const keys = [
-        'requestGraphNodeInspections',
-        'requestIndexBuilds',
-        'lastPromptMode',
-        'graphRevision',
-        'indexRevision',
-        'cacheStatus',
-        'lastInquiry',
-        'lastAnalysis',
-    ]
-    if (!isRecord(value)
-        || !hasExactKeys(value, keys)
-        || !['disabled', 'v2-current', 'bounded-v1-fallback'].includes(
-            String(value.lastPromptMode)
-        )
-        || !['disabled', 'current', 'missing-or-stale'].includes(
-            String(value.cacheStatus)
-        )) {
-        throw new Error('Invalid RisuBard memory observability')
-    }
-    let lastInquiry: NarrativeMemoryObservability['lastInquiry'] = null
-    if (value.lastInquiry !== null) {
-        const inquiryKeys = [
-            'candidateCount',
-            'inspectedNodeCount',
-            'inspectedEdgeCount',
-            'selectedNodeCount',
-            'selectedTokens',
-            'hopCount',
-            'auxiliaryModelCalls',
-        ]
-        if (!isRecord(value.lastInquiry)
-            || !hasExactKeys(value.lastInquiry, inquiryKeys)
-            || value.lastInquiry.auxiliaryModelCalls !== 0) {
-            throw new Error('Invalid RisuBard memory observability')
-        }
-        lastInquiry = {
-            candidateCount: requireMetric(value.lastInquiry.candidateCount),
-            inspectedNodeCount: requireMetric(
-                value.lastInquiry.inspectedNodeCount
-            ),
-            inspectedEdgeCount: requireMetric(
-                value.lastInquiry.inspectedEdgeCount
-            ),
-            selectedNodeCount: requireMetric(
-                value.lastInquiry.selectedNodeCount
-            ),
-            selectedTokens: requireMetric(value.lastInquiry.selectedTokens),
-            hopCount: requireMetric(value.lastInquiry.hopCount),
-            auxiliaryModelCalls: 0,
-        }
-    }
-    let lastAnalysis: NarrativeMemoryObservability['lastAnalysis'] = null
-    if (value.lastAnalysis !== null) {
-        if (!isRecord(value.lastAnalysis)
-            || !hasExactKeys(
-                value.lastAnalysis,
-                ['status', 'appliedCount']
-            )
-            || !['success', 'failed'].includes(
-                String(value.lastAnalysis.status)
-            )) {
-            throw new Error('Invalid RisuBard memory observability')
-        }
-        lastAnalysis = {
-            status: value.lastAnalysis.status as 'success' | 'failed',
-            appliedCount: requireMetric(
-                value.lastAnalysis.appliedCount
-            ),
-        }
-    }
-    return {
-        requestGraphNodeInspections: requireMetric(
-            value.requestGraphNodeInspections
-        ),
-        requestIndexBuilds: requireMetric(value.requestIndexBuilds),
-        lastPromptMode: value.lastPromptMode as
-            NarrativeMemoryObservability['lastPromptMode'],
-        graphRevision: requireMetric(value.graphRevision),
-        indexRevision: requireMetric(value.indexRevision),
-        cacheStatus: value.cacheStatus as
-            NarrativeMemoryObservability['cacheStatus'],
-        lastInquiry,
-        lastAnalysis,
-    }
-}
-
-function parseV1State(
-    value: unknown,
-    chatId: string
-): Pick<NarrativeMemoryState, 'facts' | 'events'> {
-    if (!isRecord(value)
-        || !hasExactKeys(
-            value,
-            ['facts', 'events']
-        )
-        || !Array.isArray(value.facts)
-        || !Array.isArray(value.events)) {
-        throw new Error('Invalid RisuBard memory view')
-    }
-    const facts = value.facts.map((item): NarrativeFact => {
-        if (!isRecord(item)
-            || Object.keys(item).some((key) => ![
-                'id',
-                'text',
-                'status',
-                'evidence',
-                'invalidatedBy',
-            ].includes(key))
-            || !['active', 'invalidated'].includes(String(item.status))) {
-            throw new Error('Invalid RisuBard memory view')
-        }
-        const fact: NarrativeFact = {
-            id: requireString(item.id),
-            text: requireString(item.text),
-            status: item.status as NarrativeFact['status'],
-            evidence: parseEvidence(item.evidence, chatId),
-        }
-        if (fact.status === 'invalidated') {
-            fact.invalidatedBy = parseEvidence(item.invalidatedBy, chatId)
-            if (fact.invalidatedBy.length === 0) {
-                throw new Error('Invalid RisuBard memory view evidence')
-            }
-        }
-        else if (item.invalidatedBy !== undefined) {
-            throw new Error('Invalid RisuBard memory view')
-        }
-        return fact
-    })
-    const events = value.events.map((item): NarrativeEvent => {
-        if (!isRecord(item)
-            || !hasExactKeys(item, ['id', 'summary', 'evidence'])) {
-            throw new Error('Invalid RisuBard memory view')
-        }
-        return {
-            id: requireString(item.id),
-            summary: requireString(item.summary),
-            evidence: parseEvidence(item.evidence, chatId),
-        }
-    })
-    requireUnique(facts.map((fact) => fact.id))
-    requireUnique(events.map((event) => event.id))
-    return { facts, events }
 }
 
 function parseMarkdownWikiDocument(document: unknown, catalog = false): WikiCatalogDocument {
@@ -632,77 +399,6 @@ export async function loadNarrativeMemoryWiki(input: {
             },
             documents: value.documents.map((document) =>
                 parseMarkdownWikiDocument(document) as NarrativeMemoryWikiDocument),
-        }
-    }
-    if (!validBaseline(value.baseline)) {
-        throw new Error('Invalid RisuBard memory view')
-    }
-    if (value.mode === 'v1'
-        && value.reason === 'missing-or-stale-v2-index'
-        && (hasExactKeys(value, ['mode', 'reason', 'baseline', 'state'])
-            || hasExactKeys(value, [
-                'mode',
-                'reason',
-                'baseline',
-                'state',
-                'observability',
-            ]))) {
-        return {
-            mode: 'v1',
-            reason: value.reason,
-            baseline: value.baseline,
-            state: parseV1State(value.state, input.chatId),
-            ...(value.observability === undefined
-                ? {}
-                : { observability: parseObservability(value.observability) }),
-        }
-    }
-    if (value.mode === 'v2'
-        && (hasExactKeys(value, ['mode', 'baseline', 'graph'])
-            || hasExactKeys(value, [
-                'mode',
-                'baseline',
-                'graph',
-                'observability',
-            ]))
-        && isRecord(value.graph)
-        && hasExactKeys(value.graph, [
-            'schemaVersion',
-            'storyId',
-            'branchId',
-            'revision',
-            'nodes',
-            'edges',
-        ])) {
-        const {
-            appliedOperationIds: _appliedOperationIds,
-            appliedOperationBindings: _appliedOperationBindings,
-            ...graph
-        } = validateNarrativeGraphState({
-            ...value.graph,
-            appliedOperationIds: [],
-        })
-        if (graph.storyId !== input.characterId
-            || graph.branchId !== input.chatId) {
-            throw new Error('Invalid RisuBard memory view scope')
-        }
-        const evidence = [
-            ...graph.nodes.flatMap((node) => [
-                ...node.evidence,
-                ...(node.statusEvidence ?? []),
-            ]),
-            ...graph.edges.flatMap((edge) => edge.evidence),
-        ]
-        if (evidence.some((item) => item.chatId !== input.chatId)) {
-            throw new Error('Invalid RisuBard memory view evidence')
-        }
-        return {
-            mode: 'v2',
-            baseline: value.baseline,
-            graph,
-            ...(value.observability === undefined
-                ? {}
-                : { observability: parseObservability(value.observability) }),
         }
     }
     throw new Error('Invalid RisuBard memory view')

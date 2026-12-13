@@ -1,7 +1,8 @@
 <script lang="ts">
     import { onDestroy, tick, untrack } from 'svelte'
+    import { startPointerDrag } from 'src/ts/risubard/pointerDrag'
     import markdownit from 'markdown-it'
-    import DOMPurify from 'dompurify'
+    import { createAssistantScrollController, renderSanitizedAssistantMarkdown } from 'src/ts/risubard/assistantUi'
     import {
         CheckIcon,
         DownloadIcon,
@@ -33,10 +34,7 @@
         formatPromptAssistantMarkdown,
         promptAssistantExportFileName,
         formatChatLogForAssistant,
-        markStrongForCjk,
         PROMPT_ASSISTANT_MAX_CHAT_MESSAGES,
-        STRONG_CLOSE_MARK,
-        STRONG_OPEN_MARK,
         stripBlockWrapper,
         resolveBlockIndex,
         restoreEscapedLineBreaks,
@@ -152,20 +150,17 @@
         try { localStorage.setItem(RATIO_KEY, String(ratio)) } catch {}
     }
 
+    let stopActiveDrag: (() => void) | null = null
+
     function resize(event: PointerEvent) {
         event.preventDefault()
         const container = dockElement?.parentElement
         if (!container) return
-        const update = (move: PointerEvent) => {
+        stopActiveDrag?.()
+        stopActiveDrag = startPointerDrag((move: PointerEvent) => {
             const bounds = container.getBoundingClientRect()
             if (bounds.width > 0) setRatio((bounds.right - move.clientX) / bounds.width)
-        }
-        const stop = () => {
-            window.removeEventListener('pointermove', update)
-            window.removeEventListener('pointerup', stop)
-        }
-        window.addEventListener('pointermove', update)
-        window.addEventListener('pointerup', stop, { once: true })
+        }, () => { stopActiveDrag = null })
     }
 
     function resizeByKeyboard(event: KeyboardEvent) {
@@ -179,10 +174,7 @@
     }
 
     function renderMarkdown(text: string): string {
-        const html = markdown.render(markStrongForCjk(text))
-            .replaceAll(STRONG_OPEN_MARK, '<strong>')
-            .replaceAll(STRONG_CLOSE_MARK, '</strong>')
-        return linkBlockReferences(DOMPurify.sanitize(html))
+        return linkBlockReferences(renderSanitizedAssistantMarkdown(markdown, text))
     }
 
     // Turns "114번 블록" in prose into editor links. Added after sanitizing, so
@@ -270,84 +262,14 @@
         if (window.matchMedia('(max-width: 46rem)').matches) setCollapsed(true)
     }
 
-    type ScrollAnchor = { messageId: string; offset: number }
-
-    function readScrollAnchors(): Record<string, ScrollAnchor> {
-        try {
-            const value = JSON.parse(localStorage.getItem(SCROLL_KEY) ?? '{}')
-            return value && typeof value === 'object' ? value : {}
-        }
-        catch { return {} }
-    }
-
-    function writeScrollAnchor(projectId: string, anchor: ScrollAnchor) {
-        try {
-            const anchors = readScrollAnchors()
-            anchors[projectId] = anchor
-            localStorage.setItem(SCROLL_KEY, JSON.stringify(anchors))
-        }
-        catch {}
-    }
-
-    let scrollTimer: ReturnType<typeof setTimeout> | undefined
-
-    // Stores the message at the top of the view, so a remounted or resized
-    // log returns to the same text rather than to a raw pixel offset.
-    function saveScrollNow() {
-        clearTimeout(scrollTimer)
-        if (!project || !logElement || logElement.clientHeight === 0) return
-        const top = logElement.scrollTop
-        let anchor: HTMLElement | undefined
-        for (const item of logElement.querySelectorAll<HTMLElement>('[data-message-id]')) {
-            anchor = item
-            if (item.offsetTop + item.offsetHeight > top) break
-        }
-        if (anchor?.dataset.messageId) writeScrollAnchor(project.id, { messageId: anchor.dataset.messageId, offset: top - anchor.offsetTop })
-    }
-
-    function rememberScroll() {
-        clearTimeout(scrollTimer)
-        // A timer, not requestAnimationFrame: frames pause while the page is in the background.
-        scrollTimer = setTimeout(saveScrollNow, 150)
-    }
-
-    /** Last viewed position, or the start of the latest message when none is saved. */
-    let stopFollowingAnchor: (() => void) | undefined
-
-    async function restoreScroll() {
-        await tick()
-        stopFollowingAnchor?.()
-        if (!project || !logElement || logElement.clientHeight === 0) return
-        const log = logElement
-        const projectId = project.id
-        const saved = readScrollAnchors()[projectId]
-        const apply = () => {
-            const items = log.querySelectorAll<HTMLElement>('[data-message-id]')
-            const target = saved ? [...items].find((item) => item.dataset.messageId === saved.messageId) : undefined
-            if (target && saved) log.scrollTop = target.offsetTop + saved.offset
-            else {
-                const last = items[items.length - 1]
-                log.scrollTop = last ? last.offsetTop - parseFloat(getComputedStyle(log).paddingTop) : 0
-            }
-        }
-        apply()
-        // Fonts and rendered markdown can still change heights after the first
-        // paint. Keep the anchor in place briefly, until the reader moves.
-        const observer = new ResizeObserver(() => {
-            if (project?.id === projectId) apply()
-        })
-        for (const child of log.children) observer.observe(child)
-        const userEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
-        const stop = () => {
-            observer.disconnect()
-            clearTimeout(timer)
-            for (const name of userEvents) log.removeEventListener(name, stop)
-            if (stopFollowingAnchor === stop) stopFollowingAnchor = undefined
-        }
-        const timer = setTimeout(stop, 1500)
-        for (const name of userEvents) log.addEventListener(name, stop, { passive: true })
-        stopFollowingAnchor = stop
-    }
+    const scrollAnchor = createAssistantScrollController({
+        storageKey: SCROLL_KEY,
+        getProjectId: () => project?.id,
+        getLogElement: () => logElement,
+    })
+    const saveScrollNow = () => scrollAnchor.saveNow()
+    const rememberScroll = () => scrollAnchor.remember()
+    const restoreScroll = () => scrollAnchor.restore()
 
     async function handleLogClick(event: MouseEvent) {
         const target = event.target as HTMLElement | null
@@ -557,7 +479,7 @@
             notice = '연결된 프리셋을 찾지 못했습니다. 프리셋을 다시 골라 주세요.'
             return
         }
-        stopFollowingAnchor?.()
+        scrollAnchor.stopFollowing()
         notice = ''
         running = true
         streamingText = ''
@@ -700,8 +622,9 @@
     })
 
     onDestroy(() => {
+        stopActiveDrag?.()
         controller?.abort()
-        stopFollowingAnchor?.()
+        scrollAnchor.stopFollowing()
         saveScrollNow()
     })
 </script>

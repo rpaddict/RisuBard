@@ -11,9 +11,10 @@
     import TextInput from "../UI/GUI/TextInput.svelte";
     import { changeChatTo, requestImmediateSave } from "src/ts/globalApi.svelte";
     import { v4 } from "uuid";
-    import { deleteCharacterChats } from "src/ts/risubard/chatListActions";
+    import { deleteCharacterChats, syncRenamedChatSaveSlots } from "src/ts/risubard/chatListActions";
 
     let editMode = $state(false)
+    let originalChatNames = new Map()
     /** @type {{close?: any}} */
     let { close = () => {} } = $props();
 
@@ -25,10 +26,17 @@
     }
 
     function commitChatName(index) {
-        const chats = DBState.db.characters[$selectedCharID].chats
+        const character = DBState.db.characters[$selectedCharID]
+        const chats = character.chats
         const chat = chats[index]
         if (!chat) return
-        chat.name = createUniqueDisplayName(chat.name, chats, chat.id)
+        const previousName = chat.id ? originalChatNames.get(chat.id) : undefined
+        const resolvedName = createUniqueDisplayName(chat.name, chats, chat.id)
+        chat.name = resolvedName
+        if (chat.id) {
+            syncRenamedChatSaveSlots(character.chaId, chat.id, previousName, resolvedName)
+            originalChatNames.set(chat.id, resolvedName)
+        }
     }
 </script>
 
@@ -95,6 +103,10 @@
                 <HardDriveUploadIcon size={18}/>
             </button>
             <button class="text-textcolor2 hover:text-primary cursor-pointer" onclick={() => {
+                if (!editMode) {
+                    const chats = DBState.db.characters[$selectedCharID]?.chats ?? []
+                    originalChatNames = new Map(chats.filter(chat => chat.id).map(chat => [chat.id, chat.name]))
+                }
                 editMode = !editMode
             }}>
                 <SquarePenIcon size={18}/>

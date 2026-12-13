@@ -11,7 +11,7 @@ import {
     type character,
 } from '../storage/database.svelte'
 import { readPersistentJson, removePersistentKey, writePersistentJson } from '../storage/persistentKv'
-import { requestChatData } from '../process/request/request'
+import { requestAssistantStreamText } from './assistantRequest'
 import { parseAssistantEdits, stripAssistantEdits, type ParsedAssistantEdit } from './characterAssistantEdits'
 import { getModules } from '../process/modules'
 import { parseToggleSyntax } from '../util'
@@ -251,38 +251,14 @@ export async function requestOnce(
     signal: AbortSignal,
     onText: (text: string) => void,
 ): Promise<string> {
-    const response = await requestChatData({
+    return requestAssistantStreamText({
         formated,
-        bias: {},
-        useStreaming: true,
-        noMultiGen: true,
-        tools: [],
-        disablePromptCache: true,
-        logSource: 'other',
+        model: project.model,
+        signal,
         logPurpose: 'character-assistant',
-    }, project.model, signal)
-    if (response.type === 'multiline') throw new Error('지원하지 않는 응답 형식입니다.')
-    if (response.type !== 'streaming') {
-        if (response.type === 'fail') throw new Error(response.result || '응답을 받지 못했습니다.')
-        onText(response.result)
-        return response.result
-    }
-    const reader = response.result.getReader()
-    let text = ''
-    try {
-        while (true) {
-            const { done, value } = await reader.read()
-            if (done) break
-            if (value && typeof value['0'] === 'string') {
-                text = value['0']
-                onText(text)
-            }
-        }
-    }
-    finally {
-        reader.releaseLock()
-    }
-    return text
+        streaming: true,
+        onText,
+    })
 }
 
 /**

@@ -160,6 +160,7 @@
                 // a receipt set later (additional analysis, no new message) never re-ran this effect.
                 const memoryConfirmed = message.risubardMemoryConfirmed === true;
                 const canonicalReceipt = message.risubardCanonicalReceipt;
+                const messageGenerationInfo = message.generationInfo;
                 // Mounting inside this $effect would make the message a child of it. When the effect
                 // re-runs, Svelte detaches it while an update may still be pending, and the message
                 // stops reacting (the edit button did nothing until the bot was reopened).
@@ -184,7 +185,7 @@
                         rerollIcon: i === lastRealCharIdx ? 'force' : false,
                         character: simpleChar,
                         largePortrait: message.role === 'user' ? (userIconPortrait ?? false) : ((currentCharacter as character).largePortrait ?? false),
-                        messageGenerationInfo: message.generationInfo,
+                        messageGenerationInfo,
                         role: message.role,
                         turnNumber: turnNavigation.turnByMessageIndex.get(i),
                         name: message.role === 'user' ? currentUsername : currentCharacter.name,

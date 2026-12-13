@@ -1,6 +1,6 @@
 import type { MarkdownWikiDocument } from './risubard-markdown-wiki'
 import { wikiHeadingLabelsPattern } from '../../src/ts/risubard/wikiWritingLanguage'
-import { storyTimeStamp, type MemoryStoryTime, type PresentStoryTime } from './risubard-memory-metadata'
+import { storyTimeStamp, type MemoryStoryTime, type PresentStoryTime } from '../../packages/risubard-core/src/memoryMetadata'
 
 /**
  * The change ledger is not stored anywhere: it is read back from the

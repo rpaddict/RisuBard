@@ -272,6 +272,8 @@ export interface ReaderBoardRunInput {
     chatKey: string
     views: ChatMessageView[]
     range?: { start: number; end: number }
+    /** Optional author note explaining what changed in edited episodes. */
+    editNote?: string
     onlyPostNo?: number
     open?: ReaderBoardOpenRequest
     /** The chat's wiki scope; notes are used when the board allows it. */
@@ -303,7 +305,7 @@ export async function runReaderBoard(input: ReaderBoardRunInput): Promise<Reader
         const reply = await requestJson(buildRosterRequest(working, input.storyName), input.model, input.currentCharacter, input.signal, input.systemPrompt)
         rosterAdded = applyRosterResult(working, reply, v4)
     }
-    const plan = prepareGeneration({ board: working, chatKey: input.chatKey, views: input.views, range: input.range, onlyPostNo: input.onlyPostNo, open: input.open })
+    const plan = prepareGeneration({ board: working, chatKey: input.chatKey, views: input.views, range: input.range, editNote: input.editNote, onlyPostNo: input.onlyPostNo, open: input.open })
     if (!plan) throw new Error('독자가 반응할 새 연재분이나 작가 글이 없습니다.')
     input.onStage?.('reactions')
     const wiki = plan.board.settings.useWiki && input.wiki ? await wikiNotes(plan, input.wiki, input.signal) : ''

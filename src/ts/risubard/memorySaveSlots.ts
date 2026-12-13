@@ -10,6 +10,12 @@ const chatUnpacker = new Unpackr({
 })
 const MEMORY_SAVE_REQUEST_TIMEOUT_MS = 10 * 60_000
 
+export type StoryNodeRole = 'checkpoint' | 'auto_tip'
+export type StoryNodeTag = 'main' | 'branch' | 'side' | 'ending' | 'bad_ending'
+
+const STORY_NODE_ROLES = new Set<StoryNodeRole>(['checkpoint', 'auto_tip'])
+const STORY_NODE_TAGS = new Set<StoryNodeTag>(['main', 'branch', 'side', 'ending', 'bad_ending'])
+
 export interface MemorySaveEventPreview {
     title: string
     excerpt: string
@@ -19,10 +25,16 @@ export interface MemorySaveSlotSummary {
     saveId: string
     sourceChatId: string
     sourceChatName: string
+    nodeName?: string
     createdAt: string
     turnCount: number
     latestMessageId?: string
     latestEvent?: MemorySaveEventPreview
+    parentSaveId?: string
+    nodeRole?: StoryNodeRole
+    nodeTag?: StoryNodeTag
+    memo?: string
+    isMainPath?: boolean
 }
 
 export interface MemorySavePreviewMessage {
@@ -65,38 +77,52 @@ function parseEvent(value: unknown): MemorySaveEventPreview {
 
 function parseSummary(value: unknown): MemorySaveSlotSummary {
     if (!isRecord(value)) throw new Error('Invalid memory save summary')
-    const hasEvent = value.latestEvent !== undefined
-    const hasLatestMessageId = value.latestMessageId !== undefined
-    const keys = [
+    const requiredKeys = [
         'saveId', 'sourceChatId', 'sourceChatName', 'createdAt', 'turnCount',
-        ...(hasLatestMessageId ? ['latestMessageId'] : []),
-        ...(hasEvent ? ['latestEvent'] : []),
-    ]
-    if (Object.keys(value).length !== keys.length
-        || !keys.every((key) => Object.hasOwn(value, key))
+    ] as const
+    const allowedKeys = new Set<string>([
+        ...requiredKeys,
+        'nodeName', 'latestMessageId', 'latestEvent', 'parentSaveId',
+        'nodeRole', 'nodeTag', 'memo', 'isMainPath',
+    ])
+    if (!requiredKeys.every((key) => Object.hasOwn(value, key))
+        || Object.keys(value).some((key) => !allowedKeys.has(key))
         || typeof value.saveId !== 'string'
         || typeof value.sourceChatId !== 'string'
         || typeof value.sourceChatName !== 'string'
         || value.sourceChatName.length > 512
+        || (value.nodeName !== undefined && (typeof value.nodeName !== 'string' || value.nodeName.length > 512))
         || typeof value.createdAt !== 'string'
         || !Number.isFinite(Date.parse(value.createdAt))
         || !Number.isSafeInteger(value.turnCount)
-        || (value.turnCount as number) < 0) {
+        || (value.turnCount as number) < 0
+        || (value.nodeRole !== undefined && (typeof value.nodeRole !== 'string' || !STORY_NODE_ROLES.has(value.nodeRole as StoryNodeRole)))
+        || (value.nodeTag !== undefined && (typeof value.nodeTag !== 'string' || !STORY_NODE_TAGS.has(value.nodeTag as StoryNodeTag)))
+        || (value.memo !== undefined && (typeof value.memo !== 'string' || value.memo.length > 500))
+        || (value.isMainPath !== undefined && typeof value.isMainPath !== 'boolean')) {
         throw new Error('Invalid memory save summary')
     }
     return {
         saveId: boundedId(value.saveId, 'Saved slot ID'),
         sourceChatId: boundedId(value.sourceChatId, 'Saved source chat ID'),
         sourceChatName: value.sourceChatName,
+        ...(typeof value.nodeName === 'string' ? { nodeName: value.nodeName } : {}),
         createdAt: value.createdAt,
         turnCount: value.turnCount as number,
-        ...(hasLatestMessageId ? {
+        ...(value.latestMessageId !== undefined ? {
             latestMessageId: boundedId(
                 value.latestMessageId as string,
                 'Latest saved message ID'
             ),
         } : {}),
-        ...(hasEvent ? { latestEvent: parseEvent(value.latestEvent) } : {}),
+        ...(value.latestEvent !== undefined ? { latestEvent: parseEvent(value.latestEvent) } : {}),
+        ...(value.parentSaveId !== undefined ? {
+            parentSaveId: boundedId(value.parentSaveId as string, 'Parent save ID'),
+        } : {}),
+        ...(value.nodeRole !== undefined ? { nodeRole: value.nodeRole as StoryNodeRole } : {}),
+        ...(value.nodeTag !== undefined ? { nodeTag: value.nodeTag as StoryNodeTag } : {}),
+        ...(typeof value.memo === 'string' && value.memo.length > 0 ? { memo: value.memo } : {}),
+        ...(value.isMainPath === true ? { isMainPath: true } : {}),
     }
 }
 
@@ -214,15 +240,22 @@ export async function createMemorySaveSlot(input: {
     chat: Chat
     saveId: string
     overwrite?: boolean
+    storageSchema?: 2 | 3
+    name?: string
+    parentSaveId?: string
+    nodeRole?: StoryNodeRole
+    nodeTag?: StoryNodeTag
+    memo?: string
+    isMainPath?: boolean
     fetchImpl: typeof fetch
     createAuth(): Promise<string>
 }): Promise<MemorySaveSlotSummary> {
     const characterId = boundedId(input.characterId, 'Character ID')
     const sourceChatId = boundedId(input.chat.id ?? '', 'Chat ID')
     const saveId = boundedId(input.saveId, 'Save slot ID')
-    if (typeof input.chat.name !== 'string'
-        || input.chat.name.trim().length === 0
-        || input.chat.name.length > 512) {
+    const explicitName = (input.name?.trim() || '').slice(0, 512)
+    const displayName = (explicitName || input.chat.name?.trim() || '').slice(0, 512)
+    if (displayName.length === 0) {
         throw new Error('Chat name must be a non-empty bounded string')
     }
     const snapshot = structuredClone(input.chat)
@@ -230,9 +263,13 @@ export async function createMemorySaveSlot(input: {
     delete snapshot._placeholder
     // A reboot job points at this chat's staging wiki; a restored copy must not inherit it.
     delete snapshot.risuBardWikiReboot
+    delete snapshot.risuBardActiveSaveId
+    delete snapshot.risuBardActiveSaveFingerprint
+    delete snapshot.risuBardActiveSaveEphemeral
     snapshot.isStreaming = false
     delete snapshot.activeStreamingDisplayOptimizationMode
     const latestMessageId = latestChatMessageId(snapshot.message)
+    const trimmedMemo = input.memo?.trim()
     const response = await withMemorySaveTimeout(async (signal) =>
         invokeBrowserFetch(
             input.fetchImpl,
@@ -249,12 +286,35 @@ export async function createMemorySaveSlot(input: {
                     ...(input.overwrite
                         ? { 'x-risubard-save-overwrite': 'true' }
                         : {}),
-                    'x-risubard-chat-name': encodeBase64Url(snapshot.name),
+                    ...(input.storageSchema
+                        ? { 'x-risubard-save-schema': String(input.storageSchema) }
+                        : {}),
+                    'x-risubard-chat-name': encodeBase64Url(displayName),
+                    ...(explicitName
+                        ? { 'x-risubard-node-name': encodeBase64Url(explicitName) }
+                        : !input.overwrite
+                            ? { 'x-risubard-node-name-unset': 'true' }
+                            : {}),
                     'x-risubard-turn-count': String(
                         countChatTurns(snapshot.message)
                     ),
                     ...(latestMessageId ? {
                         'x-risubard-latest-message-id': latestMessageId,
+                    } : {}),
+                    ...(input.parentSaveId ? {
+                        'x-risubard-parent-save-id': boundedId(input.parentSaveId, 'Parent save ID'),
+                    } : {}),
+                    ...(input.nodeRole ? {
+                        'x-risubard-node-role': input.nodeRole,
+                    } : {}),
+                    ...(input.nodeTag ? {
+                        'x-risubard-node-tag': input.nodeTag,
+                    } : {}),
+                    ...(trimmedMemo ? {
+                        'x-risubard-node-memo': encodeBase64Url(trimmedMemo.slice(0, 500)),
+                    } : {}),
+                    ...(input.isMainPath !== undefined ? {
+                        'x-risubard-main-path': input.isMainPath ? 'true' : 'false',
                     } : {}),
                 },
                 body: requestBody(encodeMemorySaveChat(snapshot)),
@@ -343,6 +403,113 @@ export async function renameMemorySaveSlot(input: {
     return parseSummary(await response.json())
 }
 
+export async function updateMemorySaveSlotMeta(input: {
+    characterId: string
+    saveId: string
+    name?: string | null
+    nodeRole?: StoryNodeRole | null
+    nodeTag?: StoryNodeTag | null
+    memo?: string | null
+    parentSaveId?: string | null
+    isMainPath?: boolean
+    fetchImpl: typeof fetch
+    createAuth(): Promise<string>
+}): Promise<MemorySaveSlotSummary> {
+    const body: Record<string, unknown> = {
+        characterId: boundedId(input.characterId, 'Character ID'),
+        saveId: boundedId(input.saveId, 'Saved file ID'),
+    }
+    if (input.name !== undefined) {
+        if (input.name === null) {
+            body.name = null
+        }
+        else {
+            const trimmed = input.name.trim()
+            if (trimmed.length > 512) {
+                throw new Error('Saved file name must be a non-empty bounded string')
+            }
+            body.name = trimmed.length > 0 ? trimmed : null
+        }
+    }
+    if (input.nodeRole !== undefined) body.nodeRole = input.nodeRole
+    if (input.nodeTag !== undefined) body.nodeTag = input.nodeTag
+    if (input.memo !== undefined) {
+        body.memo = input.memo === null ? null : input.memo.slice(0, 500)
+    }
+    if (input.parentSaveId !== undefined) {
+        body.parentSaveId = input.parentSaveId === null
+            ? null
+            : boundedId(input.parentSaveId, 'Parent save ID')
+    }
+    if (input.isMainPath !== undefined) body.isMainPath = input.isMainPath
+    const response = await invokeBrowserFetch(
+        input.fetchImpl,
+        '/api/risubard/memory/save-slot/update',
+        {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                'content-type': 'application/json',
+                'risu-auth': await input.createAuth(),
+            },
+            body: JSON.stringify(body),
+        }
+    )
+    if (!response.ok) {
+        throw new Error(
+            `Memory save update failed with status ${response.status}`
+            + await failureDetail(response)
+        )
+    }
+    return parseSummary(await response.json())
+}
+
+export async function syncMemorySaveChatName(input: {
+    characterId: string
+    sourceChatId: string
+    previousChatName: string
+    nextChatName: string
+    fetchImpl: typeof fetch
+    createAuth(): Promise<string>
+}): Promise<{ updatedCount: number }> {
+    const previousChatName = input.previousChatName.trim()
+    const nextChatName = input.nextChatName.trim()
+    if (!previousChatName || !nextChatName || previousChatName === nextChatName) {
+        return { updatedCount: 0 }
+    }
+    if (previousChatName.length > 512 || nextChatName.length > 512) {
+        throw new Error('Chat name must be a non-empty bounded string')
+    }
+    const response = await invokeBrowserFetch(
+        input.fetchImpl,
+        '/api/risubard/memory/save-slot/sync-chat-name',
+        {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                'content-type': 'application/json',
+                'risu-auth': await input.createAuth(),
+            },
+            body: JSON.stringify({
+                characterId: boundedId(input.characterId, 'Character ID'),
+                sourceChatId: boundedId(input.sourceChatId, 'Chat ID'),
+                previousChatName,
+                nextChatName,
+            }),
+        }
+    )
+    if (!response.ok) {
+        throw new Error(
+            `Memory save chat-name sync failed with status ${response.status}`
+            + await failureDetail(response)
+        )
+    }
+    const payload = await response.json() as { updatedCount?: unknown }
+    return {
+        updatedCount: typeof payload?.updatedCount === 'number' ? payload.updatedCount : 0,
+    }
+}
+
 export async function deleteMemorySaveSlot(input: {
     characterId: string
     saveId: string
@@ -370,6 +537,57 @@ export async function deleteMemorySaveSlot(input: {
             `Memory save deletion failed with status ${response.status}`
             + await failureDetail(response)
         )
+    }
+}
+
+export async function deleteMemorySaveNode(input: {
+    characterId: string
+    saveId: string
+    mode: 'single' | 'subtree'
+    fetchImpl: typeof fetch
+    createAuth(): Promise<string>
+}): Promise<{
+    deletedIds: string[]
+    reparented: Array<{ saveId: string; parentSaveId?: string }>
+}> {
+    const response = await invokeBrowserFetch(
+        input.fetchImpl,
+        '/api/risubard/memory/save-slot/delete-node',
+        {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                'content-type': 'application/json',
+                'risu-auth': await input.createAuth(),
+            },
+            body: JSON.stringify({
+                characterId: boundedId(input.characterId, 'Character ID'),
+                saveId: boundedId(input.saveId, 'Saved file ID'),
+                mode: input.mode,
+            }),
+        }
+    )
+    if (!response.ok) {
+        throw new Error(
+            `Memory save node deletion failed with status ${response.status}`
+            + await failureDetail(response)
+        )
+    }
+    const payload = await response.json() as {
+        deletedIds?: unknown
+        reparented?: unknown
+    }
+    if (!isRecord(payload)
+        || !Array.isArray(payload.deletedIds)
+        || !Array.isArray(payload.reparented)) {
+        throw new Error('Invalid memory save node deletion response')
+    }
+    return {
+        deletedIds: payload.deletedIds.filter((id): id is string => typeof id === 'string'),
+        reparented: payload.reparented.filter(
+            (item): item is { saveId: string; parentSaveId?: string } =>
+                isRecord(item) && typeof item.saveId === 'string'
+        ),
     }
 }
 

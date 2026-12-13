@@ -7,6 +7,8 @@
     import disketteIcon from 'src/assets/solar-bold/diskette-bold.svg'
     import lightningIcon from 'src/assets/solar-bold/lightning-bold.svg'
     import { language } from 'src/lang'
+    import type { StoryNodeTag } from 'src/ts/risubard/memorySaveSlots'
+    import RisuBardQuickCheckpointPopover from './RisuBardQuickCheckpointPopover.svelte'
 
     interface Props {
         saving?: boolean
@@ -27,6 +29,12 @@
         onNextPage?: () => void | Promise<void>
         onFindReplace?: () => void
         findReplaceDisabled?: boolean
+        storyTreeEnabled?: boolean
+        quickCheckpointOpen?: boolean
+        activeNodeLabel?: string
+        onCloseQuickCheckpoint?: () => void
+        onOpenStoryTree?: () => void
+        onSubmitQuickCheckpoint?: (payload: { name?: string; nodeTag: StoryNodeTag; memo?: string }) => Promise<void> | void
     }
 
     let {
@@ -46,6 +54,12 @@
         onNextPage = () => {},
         onFindReplace = () => {},
         findReplaceDisabled = false,
+        storyTreeEnabled = false,
+        quickCheckpointOpen = false,
+        activeNodeLabel = '',
+        onCloseQuickCheckpoint = () => {},
+        onOpenStoryTree = () => {},
+        onSubmitQuickCheckpoint = () => {},
     }: Props = $props()
 
     // The jump button follows whichever field was typed in last.
@@ -54,6 +68,18 @@
 
 </script>
 
+<div class="save-load-toolbar-wrap">
+{#if storyTreeEnabled}
+    <RisuBardQuickCheckpointPopover
+        open={quickCheckpointOpen}
+        {saving}
+        {turnCount}
+        {activeNodeLabel}
+        onClose={onCloseQuickCheckpoint}
+        onOpenTree={onOpenStoryTree}
+        onSubmit={onSubmitQuickCheckpoint}
+    />
+{/if}
 <div class="save-load-toolbar" data-chat-file-shortcuts data-composer-save-toolbar role="group" aria-label={language.risuBardShowSaveLoadShortcuts}>
     <button type="button" class="toolbar-button" data-shortcut-save-chat disabled={saving} aria-label={language.saveChatFileAction} title={language.saveChatFileAction} onclick={() => void onSave()}>
         {#if saving}<LoaderCircleIcon size={18} class="animate-spin" />{:else}<SolarAssetIcon src={feedIcon} name="feed-bold" size={19} />{/if}
@@ -135,8 +161,10 @@
         <ArrowRightToLineIcon size={18} />
     </button>
 </div>
+</div>
 
 <style>
+    .save-load-toolbar-wrap { position: relative; width: fit-content; max-width: 100%; margin: 0 auto; }
     /* One row at every width: a narrow screen scrolls the row sideways instead of wrapping it. */
     .save-load-toolbar { display: flex; flex-wrap: nowrap; width: fit-content; max-width: 100%; align-items: center; gap: .25rem; margin: 0 auto .5rem; padding: .25rem .5rem; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; border: 1px solid var(--color-darkborderc); border-radius: var(--risu-radius-3xl); background: var(--color-bgcolor); transition: border-color .14s ease; }
     .save-load-toolbar > * { flex-shrink: 0; }
