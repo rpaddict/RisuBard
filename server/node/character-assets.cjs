@@ -67,7 +67,7 @@ function referenceIndex(text) {
     };
 }
 
-function createCharacterAssets({ dataRoot, sourceSize, readOriginal, sourceVersion, sourcePath,
+function createCharacterAssets({ dataRoot, sourceSize, readOriginal, sourceVersion, sourcePath, restoreMissing,
     folderReads = process.env.RISUBARD_ASSET_FOLDER_READS !== '0' }) {
     let state = { schemaVersion: 1, characters: {} };
     let moduleState = { schemaVersion: 1, modules: {} };
@@ -327,9 +327,43 @@ function createCharacterAssets({ dataRoot, sourceSize, readOriginal, sourceVersi
                     continue;
                 }
                 // A copy belongs to this folder; even shared KV originals remain untouched.
-                if (sourceSize(key) > 64 * 1024 * 1024) throw new Error('Oversized source');
-                const bytes = readOriginal(key);
-                if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > 64 * 1024 * 1024) throw new Error('Missing or oversized source');
+                let size = sourceSize(key);
+                if (size === 0 && restoreMissing?.(key)) {
+                    size = sourceSize(key);
+                }
+                if (size > 64 * 1024 * 1024) throw new Error(`Oversized source: ${key}`);
+                let bytes = readOriginal(key);
+                if ((!Buffer.isBuffer(bytes) || !bytes.length) && restoreMissing?.(key)) {
+                    bytes = readOriginal(key);
+                }
+                if (!Buffer.isBuffer(bytes) || !bytes.length) {
+                    // Preserve an already-verified folder copy if present; otherwise record the
+                    // missing source instead of blocking every subsequent chat or DB save.
+                    if (existing && validFilename(existing[0])) {
+                        const existingTarget = safePath(`${relative}/${existing[0]}`);
+                        if (fs.existsSync(existingTarget)) {
+                            try {
+                                const existingBytes = fs.readFileSync(existingTarget);
+                                if (existingBytes.length > 0 && existingBytes.length <= 64 * 1024 * 1024 && hash(existingBytes) === existing[1].hash) {
+                                    kept.add(existing[0]);
+                                    record.entries.push({
+                                        key,
+                                        filename: existing[0],
+                                        sourceName: allocateSegment(sourceName, new Set(), true),
+                                        hash: existing[1].hash,
+                                        size: existingBytes.length,
+                                        readFromKv: false,
+                                    });
+                                    record.copied++;
+                                    continue;
+                                }
+                            } catch {}
+                        }
+                    }
+                    record.failed++;
+                    continue;
+                }
+                if (bytes.length > 64 * 1024 * 1024) throw new Error(`Missing or oversized source: ${key}`);
                 const digest = hash(bytes);
                 let filename = existing?.[1].hash === digest ? existing[0] : undefined;
                 if (filename) {

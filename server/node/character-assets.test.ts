@@ -791,4 +791,33 @@ it('V4 ignores copies recorded for characters that no longer exist', () => {
     const withoutTwo = { ...value.db, characters: [value.db.characters[0]] }
     expect(value.store.characterAssets.retirementCandidates(withoutTwo, 'one')).toMatchObject({ shared: 0, sharedBy: {} })
 })
+it('sync auto-restores a trashed content-addressed asset and keeps saving when a source is permanently missing', () => {
+    const value = mappedFixture()
+    const bytes = Buffer.from('trashed-asset-bytes')
+    const digest = crypto.createHash('sha256').update(bytes).digest('hex')
+    const key = `assets/${digest}.png`
+    value.store.kvSet(key, bytes)
+    value.db.characters[0].additionalAssets.push(['Trashed', key, 'png'])
+    expect(value.store.characterAssets.sync(value.db).changed).toBe(true)
+
+    // Move the asset into asset-store-trash (simulates stale client removal)
+    value.store.kvDel(key)
+    expect(value.store.kvGet(key)).toBeNull()
+
+    // Next sync restores the verified asset from asset-store-trash instead of throwing
+    expect(value.store.characterAssets.sync(value.db).changed).toBe(true)
+    expect(value.store.kvGet(key)?.equals(bytes)).toBe(true)
+    expect(value.store.characterAssets.status('one').failed).toBe(0)
+
+    // If a newly referenced asset is permanently missing everywhere, sync records failed instead of bricking saves
+    const missingKey = `assets/${crypto.createHash('sha256').update('gone-forever').digest('hex')}.png`
+    value.db.characters[0].additionalAssets.push(['Missing', missingKey, 'png'])
+    expect(value.store.characterAssets.sync(value.db).changed).toBe(true)
+    expect(value.store.characterAssets.status('one').failed).toBe(1)
+
+    // Removing the broken asset reference from the character succeeds cleanly on the next save
+    value.db.characters[0].additionalAssets = value.db.characters[0].additionalAssets.filter((entry: string[]) => entry[1] !== missingKey)
+    expect(value.store.characterAssets.sync(value.db).changed).toBe(true)
+    expect(value.store.characterAssets.status('one').failed).toBe(0)
+})
 

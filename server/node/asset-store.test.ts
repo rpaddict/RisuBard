@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+const { createAssetStore } = require('./asset-store.cjs')
 const { createFileKv } = require('./file-kv.cjs')
 
 const roots: string[] = []
@@ -310,5 +311,41 @@ describe('asset store conversion', () => {
         expect(kv.retiredSummary()).toEqual({})
         expect(kv.kvGet(retired.key)?.equals(retired.value)).toBe(true)
         expect(kv.assetStoreStatus()).toMatchObject({ unconvertible: 1 })
+    })
+
+    it('restores verified content-addressed assets from asset-store-trash', () => {
+        const dataRoot = root()
+        const digest = (buf: Buffer) => crypto.createHash('sha256').update(buf).digest('hex')
+        const store = createAssetStore({ dataRoot, digest })
+        const bytesA = Buffer.from('character portrait bytes A')
+        const bytesB = Buffer.from('character portrait bytes B')
+        const keyA = `assets/${sha(bytesA)}.png`
+        const keyB = `assets/${sha(bytesB)}.png`
+        expect(store.write(keyA, bytesA, sha(bytesA))).toBe(true)
+        expect(store.write(keyB, bytesB, sha(bytesB))).toBe(true)
+
+        // Single-file trash batch
+        store.remove([keyA])
+        expect(store.has(keyA)).toBe(false)
+        expect(store.restoreFromTrash(keyA)).toBe(true)
+        expect(store.read(keyA)?.equals(bytesA)).toBe(true)
+
+        // Whole-folder trash batch (when all stored keys are removed at once)
+        store.remove([keyA, keyB])
+        expect(store.has(keyB)).toBe(false)
+        expect(store.restoreFromTrash(keyB)).toBe(true)
+        expect(store.read(keyB)?.equals(bytesB)).toBe(true)
+
+        // Corrupt trashed bytes are never restored
+        store.remove([keyB])
+        const batches = fs.readdirSync(path.join(dataRoot, 'asset-store-trash'))
+        for (const batch of batches) {
+            const p = path.join(dataRoot, 'asset-store-trash', batch, sha(bytesB).slice(0, 2), `${sha(bytesB)}.png`)
+            if (fs.existsSync(p)) fs.writeFileSync(p, Buffer.from('tampered'))
+            const p2 = path.join(dataRoot, 'asset-store-trash', batch, 'asset-store', sha(bytesB).slice(0, 2), `${sha(bytesB)}.png`)
+            if (fs.existsSync(p2)) fs.writeFileSync(p2, Buffer.from('tampered'))
+        }
+        expect(store.restoreFromTrash(keyB)).toBe(false)
+        expect(store.has(keyB)).toBe(false)
     })
 })

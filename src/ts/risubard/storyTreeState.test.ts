@@ -341,4 +341,37 @@ describe('storyTreeState', () => {
             isInherited: true,
         })
     })
+
+    test('uses main fallback label for unnamed main-path nodes instead of branch', () => {
+        const mainRoot = makeSlot('root', {
+            sourceChatName: '새 채팅',
+            nodeName: '',
+            nodeRole: 'checkpoint',
+            isMainPath: true,
+            turnCount: 1,
+        })
+        const mainChild = makeSlot('child', {
+            parentSaveId: 'root',
+            sourceChatName: '새 채팅',
+            nodeName: '',
+            nodeRole: 'checkpoint',
+            turnCount: 2,
+        })
+
+        expect(resolveNodeDisplayName(mainRoot, [mainRoot], '새 채팅')).toEqual({
+            label: '메인',
+            explicit: '',
+            isInherited: false,
+        })
+        expect(resolveNodeDisplayName(mainChild, [mainRoot, mainChild], '새 채팅', 'main')).toEqual({
+            label: '메인',
+            explicit: '',
+            isInherited: false,
+        })
+        expect(resolveNodeDisplayName(mainChild, [mainRoot, mainChild], '새 채팅', 'branch')).toEqual({
+            label: '분기',
+            explicit: '',
+            isInherited: false,
+        })
+    })
 })

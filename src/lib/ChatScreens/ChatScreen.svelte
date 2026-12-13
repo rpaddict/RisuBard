@@ -144,17 +144,29 @@
             const targetSaveId = saveId ?? v4()
             const isManualTreeNode = storyTreeEnabled && classifyMemorySaveId(targetSaveId).kind === 'manual'
             let parentSaveId = checkpointOptions?.parentSaveId
-            if(parentSaveId === undefined
-                && storyTreeEnabled
-                && !overwrite
-                && chat.risuBardActiveSaveId
-                && chat.risuBardActiveSaveId !== targetSaveId){
-                const existingSlots = await currentSaveSlots(character.chaId, chat.id)
-                const activeNode = existingSlots.find((slot) => slot.saveId === chat.risuBardActiveSaveId)
-                parentSaveId = resolveBranchParentForCurrentState({
-                    activeNode,
-                    currentTurnCount: countChatTurns(chat.message),
-                })
+            let nodeTag = checkpointOptions?.nodeTag
+            let isMainPath = checkpointOptions?.isMainPath
+            if(isManualTreeNode && !overwrite){
+                const shouldLookupSlots =
+                    (parentSaveId === undefined && Boolean(chat.risuBardActiveSaveId) && chat.risuBardActiveSaveId !== targetSaveId)
+                    || nodeTag === undefined
+                    || isMainPath === undefined
+                if(shouldLookupSlots){
+                    const existingSlots = await currentSaveSlots(character.chaId, chat.id)
+                    if(parentSaveId === undefined
+                        && chat.risuBardActiveSaveId
+                        && chat.risuBardActiveSaveId !== targetSaveId){
+                        const activeNode = existingSlots.find((slot) => slot.saveId === chat.risuBardActiveSaveId)
+                        parentSaveId = resolveBranchParentForCurrentState({
+                            activeNode,
+                            currentTurnCount: countChatTurns(chat.message),
+                        })
+                    }
+                    if(!existingSlots.some(isTreeNodeSlot)){
+                        nodeTag ??= 'main'
+                        isMainPath ??= true
+                    }
+                }
             }
             const saved = await createMemorySaveSlot({
                 characterId: character.chaId,
@@ -165,9 +177,9 @@
                 ...(checkpointOptions?.name ? { name: checkpointOptions.name } : {}),
                 ...(parentSaveId ? { parentSaveId } : {}),
                 ...(isManualTreeNode ? { nodeRole: checkpointOptions?.nodeRole ?? 'checkpoint' } : {}),
-                ...(checkpointOptions?.nodeTag ? { nodeTag: checkpointOptions.nodeTag } : {}),
+                ...(nodeTag ? { nodeTag } : {}),
                 ...(checkpointOptions?.memo ? { memo: checkpointOptions.memo } : {}),
-                ...(checkpointOptions?.isMainPath !== undefined ? { isMainPath: checkpointOptions.isMainPath } : {}),
+                ...(isMainPath !== undefined ? { isMainPath } : {}),
                 fetchImpl: fetch,
                 createAuth: () => forageStorage.createAuth(),
             })

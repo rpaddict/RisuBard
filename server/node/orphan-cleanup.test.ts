@@ -123,4 +123,23 @@ describe('orphan cleanup planning', () => {
         expect(route).toContain('kvDelMany')
         expect(route).toContain('gcChunks()')
     })
+
+    it('guards /api/remove against deleting referenced assets and settles canonical writes on asset-sync error', () => {
+        const server = fs.readFileSync(path.join(process.cwd(), 'server/node/server.cjs'), 'utf8')
+        const removeStart = server.indexOf("app.get('/api/remove'")
+        expect(removeStart).toBeGreaterThan(-1)
+        const removeRoute = server.slice(removeStart, server.indexOf('\n});', removeStart) + 4)
+        expect(removeRoute).toContain('checkActiveSession')
+        expect(removeRoute).toContain('collectLiveReferencedAssets')
+        expect(removeRoute).toContain('ASSET_REFERENCED')
+        expect(removeRoute).toContain('ASSET_REFERENCE_CHECK_FAILED')
+
+        const persistStart = server.indexOf('function persistCanonicalProjection(')
+        expect(persistStart).toBeGreaterThan(-1)
+        const persistEnd = server.indexOf('function adoptExternallyChangedCanonicalProjection(', persistStart)
+        expect(persistEnd).toBeGreaterThan(persistStart)
+        const persistBody = server.slice(persistStart, persistEnd)
+        expect(persistBody).toContain("errorStage === 'character-assets'")
+        expect(persistBody).toContain('save.settle()')
+    })
 })

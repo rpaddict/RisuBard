@@ -295,6 +295,42 @@ function createAssetStore({ dataRoot, digest }) {
         return release(keys, (_key, file) => fs.unlinkSync(file));
     }
 
+    // Restores a content-addressed asset from asset-store-trash if a verified copy exists.
+    function restoreFromTrash(key) {
+        const parsed = parseStoreKey(key);
+        if (!parsed) return false;
+        if (has(key)) return true;
+        if (!fs.existsSync(trashRoot)) return false;
+        const prefix = parsed.digest.slice(0, 2);
+        const filename = `${parsed.digest}.${parsed.ext}`;
+        let batches;
+        try {
+            batches = fs.readdirSync(trashRoot, { withFileTypes: true })
+                .filter(entry => entry.isDirectory())
+                .map(entry => entry.name)
+                .sort((left, right) => right.localeCompare(left));
+        } catch {
+            return false;
+        }
+        for (const name of batches) {
+            const candidates = [
+                path.join(trashRoot, name, prefix, filename),
+                path.join(trashRoot, name, STORE_DIR, prefix, filename),
+            ];
+            for (const candidate of candidates) {
+                if (!fs.existsSync(candidate)) continue;
+                let data;
+                try { data = fs.readFileSync(candidate); } catch { continue; }
+                if (!data.length || digest(data) !== parsed.digest) continue;
+                if (write(key, data, parsed.digest)) {
+                    try { fs.unlinkSync(candidate); } catch {}
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     // Deletes trash older than the grace period, at most `maxDeletes` files per call.
     function sweepTrash({ minAgeMs = 0, now = Date.now(), maxDeletes = Number.POSITIVE_INFINITY } = {}) {
         let removed = 0;
@@ -349,7 +385,7 @@ function createAssetStore({ dataRoot, digest }) {
 
     return {
         pathOf, reload, has, size, updatedAt, list, count, bytes, read, write, writeAsync,
-        adopt, syncDirectories, remove, purge, sweepTrash,
+        adopt, syncDirectories, remove, purge, restoreFromTrash, sweepTrash,
     };
 }
 

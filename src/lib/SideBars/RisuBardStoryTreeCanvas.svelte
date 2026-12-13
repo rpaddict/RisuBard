@@ -306,6 +306,7 @@
 
     function startInlineRename(nodeId: string, event?: MouseEvent): void {
         event?.stopPropagation()
+        if (!onUpdateMeta || busy) return
         if (editingNodeId === nodeId) {
             void commitInlineRename(nodeId)
             return
@@ -725,7 +726,7 @@
         <div class="tree-help-banner" data-story-tree-help-card data-canvas-controls>
             <div class="tree-help-banner__items">
                 <span><strong>클릭</strong> 노드 아래 액션 바 및 우측 하단 최근 메시지 보기</span>
-                <span><strong>더블클릭</strong> 선택한 분기로 즉시 이동</span>
+                <span><strong>더블클릭</strong> 노드 이름 인라인 편집</span>
                 <span><strong>드래그 / 휠</strong> 캔버스 이동 및 확대/축소</span>
                 <span><strong>- / +N</strong> 하위 분기 접기 및 펼치기</span>
                 <span><strong>선택 모드</strong> 손 아이콘 클릭 후 다중 선택 및 일괄 삭제</span>
@@ -986,7 +987,7 @@
                         </button>
                     {:else if node.slot}
                         {@const effectiveTag = node.slot.nodeTag ?? (node.isMainPath ? 'main' : 'branch')}
-                        {@const display = resolveNodeDisplayName(node.slot, slots, currentChatName)}
+                        {@const display = resolveNodeDisplayName(node.slot, slots, currentChatName, effectiveTag)}
                         {@const descendants = findNodeDescendants(slots.filter(isTreeNodeSlot), node.id)}
                         {@const canOverwriteHead = node.isActive && hasUnsavedProgress && (liveTurnCount === node.slot.turnCount || (descendants.size === 0 && liveTurnCount > node.slot.turnCount))}
                         {@const overwriteLabel = liveTurnCount > node.slot.turnCount ? `현재 진행분(T${liveTurnCount})으로 덮어쓰기` : '현재 턴 갱신'}
@@ -1170,7 +1171,12 @@
                                         if (editingNodeId && editingNodeId !== node.id) editingNodeId = ''
                                         onSelect(node.id)
                                     }}
-                                    ondblclick={() => { if (!selectionMode && !reparentSourceId) onSwitch(node.id) }}
+                                    ondblclick={(event) => {
+                                        if (!selectionMode && !reparentSourceId && onUpdateMeta && !busy) {
+                                            event.preventDefault()
+                                            startInlineRename(node.id, event)
+                                        }
+                                    }}
                                 >
                                     {#if multiSelectedIds.has(node.id)}
                                         <span class="tree-node__check" aria-hidden="true"><CheckIcon size={11} /></span>
@@ -1325,7 +1331,8 @@
         {/if}
 
         {#if !selectionMode && selectedNodeSlot}
-            {@const selectedDisplay = resolveNodeDisplayName(selectedNodeSlot, slots, currentChatName)}
+            {@const selectedEffectiveTag = selectedNodeSlot.nodeTag ?? (layout.mainPathIds.has(selectedNodeSlot.saveId) ? 'main' : 'branch')}
+            {@const selectedDisplay = resolveNodeDisplayName(selectedNodeSlot, slots, currentChatName, selectedEffectiveTag)}
             <aside class="corner-preview" data-story-node-bubble data-canvas-controls>
                 <div class="node-bubble__head">
                     <strong>T{selectedNodeSlot.turnCount} {selectedDisplay.label}</strong>

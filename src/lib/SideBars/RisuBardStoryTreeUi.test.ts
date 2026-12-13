@@ -918,4 +918,152 @@ describe('Story Tree Svelte UI components', () => {
         expect(document.querySelector('[data-story-node="n2"]')).toBeNull()
         expect(document.querySelector('[data-story-chain-expand]')).not.toBeNull()
     })
+
+    test('saves the first story tree node as main instead of branch even when autosaves exist', async () => {
+        const auto0 = autoSaveId('chat-1', 1, 1)
+        mocks.listMemorySaveSlots.mockReset().mockResolvedValue([
+            {
+                saveId: auto0,
+                sourceChatId: 'chat-1',
+                sourceChatName: '모험',
+                createdAt: '2026-12-02T08:00:00.000Z',
+                turnCount: 2,
+            },
+        ])
+        const onSave = vi.fn(async (_saveId?: string, _overwrite?: boolean, options?: {
+            nodeRole?: 'checkpoint' | 'auto_tip'
+            nodeTag?: 'main' | 'branch' | 'side' | 'ending' | 'bad_ending'
+            isMainPath?: boolean
+        }) => ({
+            saveId: 'node-first',
+            sourceChatId: 'chat-1',
+            sourceChatName: '모험',
+            nodeName: '',
+            createdAt: '2026-12-02T09:00:00.000Z',
+            turnCount: 3,
+            nodeRole: options?.nodeRole ?? 'checkpoint',
+            ...(options?.nodeTag ? { nodeTag: options.nodeTag } : {}),
+            ...(options?.isMainPath ? { isMainPath: true } : {}),
+        }))
+
+        mounted = mount(RisuBardSaveSlotsDialog, {
+            target: document.body,
+            props: {
+                open: true,
+                characterId: 'char-1',
+                characterName: '리리아',
+                currentChatId: 'chat-1',
+                currentChatName: '모험',
+                storyTreeEnabled: true,
+                activeSaveId: '',
+                hasUnsavedProgress: true,
+                liveTurnCount: 3,
+                onOpenChange: () => {},
+                onLoad: async () => {},
+                onSave,
+            },
+        })
+        await settle()
+
+        const saveBtn = document.querySelector<HTMLButtonElement>('[data-story-tree-save-new]')
+        expect(saveBtn).toBeTruthy()
+        saveBtn!.click()
+        await settle()
+
+        expect(onSave).toHaveBeenCalledWith(undefined, false, {
+            nodeRole: 'checkpoint',
+            nodeTag: 'main',
+            isMainPath: true,
+        })
+        const firstNode = document.querySelector('[data-story-node="node-first"]') as HTMLElement
+        expect(firstNode).not.toBeNull()
+        expect(firstNode.querySelector('.tree-node__label')?.textContent?.trim()).toBe('메인')
+        expect(document.querySelector('[data-story-node-bubble]')?.textContent).toContain('T3 메인')
+    })
+
+    test('double-clicking a story tree node opens inline rename mode instead of loading the slot', async () => {
+        const slots: MemorySaveSlotSummary[] = [
+            {
+                saveId: 'node-root',
+                sourceChatId: 'chat-1',
+                sourceChatName: '모험',
+                nodeName: '성문 앞',
+                createdAt: '2026-12-01T01:00:00.000Z',
+                turnCount: 10,
+                nodeRole: 'checkpoint',
+                nodeTag: 'main',
+                isMainPath: true,
+            },
+            {
+                saveId: 'node-branch',
+                sourceChatId: 'chat-1',
+                sourceChatName: '모험',
+                nodeName: '지하 통로',
+                createdAt: '2026-12-01T02:00:00.000Z',
+                turnCount: 12,
+                parentSaveId: 'node-root',
+                nodeRole: 'checkpoint',
+                nodeTag: 'branch',
+            },
+        ]
+        mocks.listMemorySaveSlots.mockReset().mockResolvedValue(slots)
+        mocks.updateMemorySaveSlotMeta.mockReset().mockImplementation(async (input: {
+            saveId: string
+            name?: string | null
+        }) => {
+            const target = slots.find((s) => s.saveId === input.saveId)!
+            return {
+                ...target,
+                ...(input.name !== undefined ? { nodeName: input.name ?? '' } : {}),
+            }
+        })
+        const onLoad = vi.fn(async () => {})
+
+        mounted = mount(RisuBardSaveSlotsDialog, {
+            target: document.body,
+            props: {
+                open: true,
+                characterId: 'char-1',
+                characterName: '모험가',
+                currentChatId: 'chat-1',
+                currentChatName: '모험',
+                storyTreeEnabled: true,
+                activeSaveId: 'node-root',
+                hasUnsavedProgress: false,
+                liveTurnCount: 10,
+                onOpenChange: () => {},
+                onLoad,
+                onSave: async () => slots[0],
+            },
+        })
+        await settle()
+
+        // Help banner reflects double-click inline rename
+        ;(document.querySelector('[data-story-tree-help-toggle]') as HTMLButtonElement).click()
+        await settle()
+        expect(document.querySelector('[data-story-tree-help-card]')?.textContent).toContain('노드 이름 인라인 편집')
+
+        const branchBtn = document.querySelector<HTMLButtonElement>('[data-story-node="node-branch"]')!
+        branchBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+        await settle()
+
+        // Must NOT load the slot on double-click
+        expect(onLoad).not.toHaveBeenCalled()
+
+        // Must enter inline title editing mode for the double-clicked node
+        const inlineInput = document.querySelector<HTMLInputElement>('[data-story-node-inline-title="node-branch"]')
+        expect(inlineInput).not.toBeNull()
+        expect(inlineInput?.value).toBe('지하 통로')
+
+        inlineInput!.value = '비밀 배수로'
+        inlineInput!.dispatchEvent(new Event('input', { bubbles: true }))
+        inlineInput!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+        await settle()
+
+        expect(mocks.updateMemorySaveSlotMeta).toHaveBeenCalledWith(
+            expect.objectContaining({ saveId: 'node-branch', name: '비밀 배수로' }),
+        )
+        expect(document.querySelector('[data-story-node-inline-title="node-branch"]')).toBeNull()
+        expect(document.querySelector('[data-story-node="node-branch"] .tree-node__label')?.textContent?.trim()).toBe('비밀 배수로')
+    })
 })

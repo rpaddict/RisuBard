@@ -1259,7 +1259,10 @@ function persistCanonicalProjection(databaseObject, observationContext = {}) {
     } catch (error) {
         // A file changed by another program stopped the save. Accept what this
         // save already wrote and leave that file pending, so the review opens.
-        if (error?.code === 'CANONICAL_FILES_CHANGED' && errorStage === 'transaction' && save) {
+        if (save && (
+            (error?.code === 'CANONICAL_FILES_CHANGED' && errorStage === 'transaction')
+            || errorStage === 'character-assets'
+        )) {
             try { save.settle() } catch {}
         }
         const writeMeta = error?.canonicalWriteMeta
@@ -3168,7 +3171,7 @@ app.get('/', async (req, res, next) => {
         const mainIndex = await fs.readFile(path.join(process.cwd(), 'dist', 'index.html'))
         const root = htmlparser.parse(mainIndex)
         const head = root.querySelector('head')
-        head.innerHTML = `<script>globalThis.__NODE__ = true; globalThis.__PATCH_SYNC__ = ${enablePatchSync}</script>` + head.innerHTML
+        head.innerHTML = `<script>globalThis.__NODE__ = true; globalThis.__PATCH_SYNC__ = true</script>` + head.innerHTML
 
         // index.html은 해시 없는 진입점이다. 캐시되면 업데이트 후에도 예전 번들을 불러
         // 이미 지워진 해시 자산을 요청하게 되므로(404), 매번 ETag로 재검증하게 한다.
@@ -4455,6 +4458,34 @@ app.post('/api/bardwiki-vectors/clear', async (req, res, next) => {
     }
 });
 
+async function collectLiveReferencedAssets() {
+    await flushPendingDbWithinQueue({ materialize: false, deferCompatibility: true });
+    await ensureChatStore();
+    let database = null;
+    if (canonicalProjectionReady) {
+        database = userDataRepository.exportLegacyDatabase();
+    } else {
+        const raw = kvGet(DB_BLOB_KEY);
+        database = raw ? await decodeRisuSave(raw) : {};
+    }
+    const referencedAssets = collectDatabaseAssetReferences(database);
+    collectNestedAssetReferences(database, referencedAssets);
+    collectNestedAssetReferences(fullChatStore, referencedAssets);
+    for (const pluginKey of kvList('cache/plugin-storage/')) {
+        if (!pluginKey.endsWith('.json')) continue;
+        const value = kvGet(pluginKey);
+        if (!value) throw new Error(`Plugin storage is unavailable: ${pluginKey}`);
+        let payload;
+        try {
+            payload = JSON.parse(value.toString('utf-8'));
+        } catch {
+            throw new Error(`Plugin storage is invalid: ${pluginKey}`);
+        }
+        collectNestedAssetReferences(payload, referencedAssets);
+    }
+    return referencedAssets;
+}
+
 app.get('/api/remove', async (req, res, next) => {
     if(!await checkAuth(req, res)){
         return;
@@ -4492,6 +4523,23 @@ app.get('/api/remove', async (req, res, next) => {
                 }
                 if (ifMatch !== currentEtag) {
                     sendStorageEtagConflict(res, currentEtag);
+                    return;
+                }
+            }
+            if (key.startsWith('assets/')) {
+                const basename = key.replace(/\\/g, '/').split('/').pop() || '';
+                let referenced = true;
+                try {
+                    const referencedAssets = await collectLiveReferencedAssets();
+                    referenced = referencedAssets.has(basename);
+                } catch (refError) {
+                    logger.warn('[Remove] Refused to delete asset because reference scan failed', { key, error: refError?.message });
+                    res.status(409).json({ error: 'Cannot verify asset references before removal', code: 'ASSET_REFERENCE_CHECK_FAILED', key });
+                    return;
+                }
+                if (referenced) {
+                    logger.warn('[Remove] Refused to delete in-use asset', { key });
+                    res.status(409).json({ error: 'Asset is still referenced by current data', code: 'ASSET_REFERENCED', key });
                     return;
                 }
             }

@@ -279,9 +279,10 @@ export interface ResolvedNodeDisplayName {
  * 3) Clean fallback from nodeRole / nodeTag (turn number is shown separately as the primary anchor)
  */
 export function resolveNodeDisplayName(
-    slot: Pick<MemorySaveSlotSummary, 'saveId' | 'parentSaveId' | 'sourceChatName' | 'nodeName' | 'turnCount' | 'nodeRole' | 'nodeTag'>,
+    slot: Pick<MemorySaveSlotSummary, 'saveId' | 'parentSaveId' | 'sourceChatName' | 'nodeName' | 'turnCount' | 'nodeRole' | 'nodeTag' | 'isMainPath'>,
     allSlots: readonly MemorySaveSlotSummary[] = [],
     currentChatName = '',
+    fallbackTag?: StoryNodeTag,
 ): ResolvedNodeDisplayName {
     const own = explicitNodeName(slot, currentChatName)
     if (own) {
@@ -310,12 +311,13 @@ export function resolveNodeDisplayName(
     if (slot.nodeRole === 'auto_tip') {
         return { label: '자동 보존', explicit: '', isInherited: false }
     }
-    const fallback = slot.nodeTag ? STORY_NODE_TAG_LABELS[slot.nodeTag] : '분기'
+    const resolvedTag: StoryNodeTag = slot.nodeTag ?? fallbackTag ?? (slot.isMainPath ? 'main' : 'branch')
+    const fallback = STORY_NODE_TAG_LABELS[resolvedTag]
     return { label: fallback, explicit: '', isInherited: false }
 }
 
 export function defaultNodeTitle(
-    slot: Pick<MemorySaveSlotSummary, 'saveId' | 'parentSaveId' | 'sourceChatName' | 'nodeName' | 'turnCount' | 'nodeRole' | 'nodeTag'>,
+    slot: Pick<MemorySaveSlotSummary, 'saveId' | 'parentSaveId' | 'sourceChatName' | 'nodeName' | 'turnCount' | 'nodeRole' | 'nodeTag' | 'isMainPath'>,
     currentChatName = '',
     allSlots: readonly MemorySaveSlotSummary[] = [],
 ): string {

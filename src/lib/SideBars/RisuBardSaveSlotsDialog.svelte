@@ -523,7 +523,14 @@
 
     async function saveNewTreeCheckpoint(): Promise<void> {
         if (loading || loadingId || !onSave) return
-        await save(undefined, false)
+        const isFirstTreeNode = !slots.some(isTreeNodeSlot)
+        await save(
+            undefined,
+            false,
+            isFirstTreeNode
+                ? { nodeRole: 'checkpoint', nodeTag: 'main', isMainPath: true }
+                : undefined,
+        )
     }
 
     async function saveTreeCheckpointUnderParent(parentSaveId: string): Promise<void> {

@@ -142,6 +142,7 @@ function createFileKv(options = {}) {
     const assetStore = createAssetStore({ dataRoot, digest });
     const characterAssets = createCharacterAssets({ dataRoot, sourceSize: kvSize, readOriginal: kvGetOriginal,
         sourceVersion: key => entryOf(key)?.object,
+        restoreMissing: key => assetStore.restoreFromTrash(key),
         sourcePath: (key, expectedDigest) => {
             const entry = entryOf(key);
             if (!/^[a-f0-9]{64}$/.test(expectedDigest) || entry?.object !== expectedDigest) {
