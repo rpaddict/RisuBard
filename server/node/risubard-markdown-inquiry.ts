@@ -1,4 +1,4 @@
-import { eventSequences } from '../../packages/risubard-core/src/eventSequence'
+import { eventSequences, eventStoryOrders } from '../../packages/risubard-core/src/eventSequence'
 import { basename } from 'node:path'
 import { countCl100kTokens } from '../../packages/risubard-core/src/tiktoken'
 import type { MarkdownWikiDocument } from './risubard-markdown-wiki'
@@ -574,11 +574,15 @@ export function inquireMarkdownDocuments(
 
     const base = catalogBase(input.documents)
     const sequences = eventSequences(input.documents)
+    const storyOrders = eventStoryOrders(input.documents, sequences)
     const latestSequence = Math.max(0, ...sequences.values())
     const eventTimes = new Map<number, MemoryStoryTime>()
+    const eventOrdersBySequence = new Map<number, number>()
     const sourceMessageTimes = new Map<string, MemoryStoryTime>()
     for (const document of input.documents) {
         const sequence = sequences.get(document.id)
+        const order = storyOrders.get(document.id)
+        if (sequence !== undefined && order !== undefined) eventOrdersBySequence.set(sequence, order)
         const time = document.retrievalMetadata?.storyTime
         if (sequence !== undefined && time) eventTimes.set(sequence, time)
         if (document.type === 'event' && time) {
@@ -587,7 +591,7 @@ export function inquireMarkdownDocuments(
             }
         }
     }
-    const presentTime = latestPresentStoryTime(eventTimes)
+    const presentTime = latestPresentStoryTime(eventTimes, eventOrdersBySequence)
     // Hub pages link to many events; expand toward relevant, then recent ones.
     const neighborRank = new Map<string, number>()
     const rankNeighbor = (id: string): number => {
@@ -882,7 +886,7 @@ export function inquireMarkdownDocuments(
     )
     const pageTokenCap = wikiPageTokenCap(tokenBudget)
     let ledgers: Map<string, LedgerEntry[]> | undefined
-    const characterLedgers = () => ledgers ??= buildCharacterLedgers(eligibleDocuments, sequences)
+    const characterLedgers = () => ledgers ??= buildCharacterLedgers(eligibleDocuments, sequences, storyOrders)
     const prepared = [
         ...(input.contextSelection === 'auto' ? [] : requiredDocuments).map((document) => ({
             document,

@@ -19,7 +19,7 @@ import {
 
 import { normalizeWikiLinkKey } from '../../src/ts/risubard/wikiLink'
 
-export { eventSequences } from '../../packages/risubard-core/src/eventSequence'
+export { eventSequences, eventStoryOrders } from '../../packages/risubard-core/src/eventSequence'
 
 export interface MarkdownWikiDocument {
     id: string
@@ -36,6 +36,8 @@ export interface MarkdownWikiDocument {
     created?: string
     /** Story order of an event, assigned once when it is first saved. */
     sequence?: number
+    /** Fractional chronological rank when a historical event is backfilled between existing events. */
+    storyOrder?: number
     authoring?: 'automatic' | 'ai-assisted' | 'manual'
     contextMode: MarkdownWikiContextMode
     /** Optional importance score 0-9 (0-1 none, 2-3 D, 4-5 C, 6 B, 7 A, 8 S, 9 EX). */
@@ -409,6 +411,9 @@ function serializeDocument(
         ...(document.sequence !== undefined
             ? [`sequence: ${document.sequence}`]
             : []),
+        ...(document.storyOrder !== undefined && Number.isFinite(document.storyOrder) && document.storyOrder > 0
+            ? [`story_order: ${document.storyOrder}`]
+            : []),
         `updated: ${yamlString(document.updated)}`,
         ...(document.authoring
             ? [`authoring: ${document.authoring}`]
@@ -488,6 +493,7 @@ function parseDocument(
     }
     const updated = scalar('updated')
     const sequence = Number(optionalScalar('sequence'))
+    const storyOrder = Number(optionalScalar('story_order'))
     const authoring = optionalScalar('authoring')
     const context = optionalScalar('context')
     const reviewStatus = optionalScalar('review_status')
@@ -536,6 +542,7 @@ function parseDocument(
         links: list('links'),
         created: optionalScalar('created') ?? updated,
         ...(type === 'event' && Number.isSafeInteger(sequence) && sequence > 0 ? { sequence } : {}),
+        ...(type === 'event' && Number.isFinite(storyOrder) && storyOrder > 0 ? { storyOrder } : {}),
         authoring: (['automatic', 'ai-assisted', 'manual'].includes(
             authoring ?? ''
         ) ? authoring : type === 'event' ? 'automatic' : 'ai-assisted') as
@@ -1604,6 +1611,7 @@ export function createMarkdownNarrativeWiki(
             append?: boolean
             writingLanguage?: WikiWritingLanguage
             retrievalMetadata?: MemoryRetrievalMetadata
+            storyOrder?: number
         }): Promise<MarkdownWikiDocument> {
             const sourceMessageIds = input.sourceMessageIds.map((id) =>
                 required(id, 'sourceMessageId')
@@ -1647,6 +1655,12 @@ export function createMarkdownNarrativeWiki(
                 ].filter(Boolean).join('\n\n'))
             }
             const sequence = existingEvent?.sequence ?? nextEventSequence(knownDocuments)
+            const requestedStoryOrder = input.storyOrder !== undefined
+                && Number.isFinite(input.storyOrder)
+                && input.storyOrder > 0
+                ? input.storyOrder
+                : undefined
+            const storyOrder = existingEvent?.storyOrder ?? requestedStoryOrder
             normalized = normalizeMarkdown(distinctEventTitle(
                 normalized.content, knownDocuments, `event.${suffix}`, sequence))
             normalized = normalizeMarkdown(appendKnownDocumentLinks(
@@ -1658,6 +1672,7 @@ export function createMarkdownNarrativeWiki(
             const prepared = prepareDocument({
                 id: `event.${suffix}`,
                 sequence,
+                ...(storyOrder !== undefined ? { storyOrder } : {}),
                 type: 'event',
                 status: 'active',
                 title: normalized.title,
@@ -1997,6 +2012,7 @@ export function createMarkdownNarrativeWiki(
                 sourceMessageIds: existing?.sourceMessageIds ?? [],
                 created: existing?.created ?? operationTime,
                 ...(existing?.sequence !== undefined ? { sequence: existing.sequence } : {}),
+                ...(existing?.storyOrder !== undefined ? { storyOrder: existing.storyOrder } : {}),
                 updated: operationTime,
                 authoring: 'manual',
                 content,

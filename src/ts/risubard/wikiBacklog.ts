@@ -15,6 +15,16 @@ export interface WikiBacklogMessage {
     disabled?: unknown
     risubardMemoryConfirmed?: unknown
     risubardWikiPending?: WikiAnalysisPending
+    risubardWikiMissingDismissed?: unknown
+}
+
+export interface WikiMissingTurn {
+    messageId: string
+    index: number
+    responseNumber: number
+    preview: string
+    betweenConfirmed: boolean
+    confirmed: boolean
 }
 
 /**
@@ -77,6 +87,93 @@ export function summarizeWikiAnalysisGap(
     const startResponseNumber = startIndex < 0 ? 0 : messages.slice(0, startIndex + 1)
         .filter((message) => message.role === 'char' && !message.isComment).length
     return { messageIds, startResponseNumber }
+}
+
+/**
+ * Unconfirmed, unqueued assistant turns stranded strictly between the first
+ * and last confirmed turns (middle holes that summarizeWikiAnalysisGap misses).
+ */
+export function summarizeWikiMissingTurns(
+    messages: readonly WikiBacklogMessage[],
+    options: { ignoreOocTurns?: boolean; includeDismissed?: boolean } = {},
+): WikiMissingTurn[] {
+    const isTurn = (message: WikiBacklogMessage) => message.role === 'char'
+        && !message.isComment && !message.disabled
+    const firstConfirmed = messages.findIndex((message) =>
+        isTurn(message) && message.risubardMemoryConfirmed === true)
+    if (firstConfirmed < 0) return []
+    const lastConfirmed = messages.findLastIndex((message) =>
+        isTurn(message) && message.risubardMemoryConfirmed === true)
+    if (lastConfirmed <= firstConfirmed + 1) return []
+    const excluded = oocTurnIndices(messages, options.ignoreOocTurns !== false)
+    const missing: WikiMissingTurn[] = []
+    let responseNumber = 0
+    for (let index = 0; index < messages.length; index += 1) {
+        const message = messages[index]
+        if (message.role === 'char' && !message.isComment) responseNumber += 1
+        if (index <= firstConfirmed || index >= lastConfirmed) continue
+        if (!isTurn(message) || excluded.has(index)
+            || typeof message.chatId !== 'string' || message.chatId.trim().length === 0
+            || message.risubardMemoryConfirmed === true
+            || message.risubardWikiPending !== undefined
+            || (!options.includeDismissed && message.risubardWikiMissingDismissed === true)) {
+            continue
+        }
+        const preview = typeof message.data === 'string'
+            ? message.data.replace(/\s+/gu, ' ').trim().slice(0, 90)
+            : ''
+        missing.push({
+            messageId: message.chatId,
+            index,
+            responseNumber,
+            preview,
+            betweenConfirmed: true,
+            confirmed: false,
+        })
+    }
+    return missing
+}
+
+/**
+ * Active non-OOC assistant turns that currently have no active wiki event
+ * bound to their message ID, ordered oldest first for event-only backfill.
+ */
+export function listEventBackfillTurns(
+    messages: readonly WikiBacklogMessage[],
+    activeEventSourceIds: ReadonlySet<string>,
+    options: { ignoreOocTurns?: boolean } = {},
+): WikiMissingTurn[] {
+    const isTurn = (message: WikiBacklogMessage) => message.role === 'char'
+        && !message.isComment && !message.disabled
+    const firstConfirmed = messages.findIndex((message) =>
+        isTurn(message) && message.risubardMemoryConfirmed === true)
+    const lastConfirmed = messages.findLastIndex((message) =>
+        isTurn(message) && message.risubardMemoryConfirmed === true)
+    const excluded = oocTurnIndices(messages, options.ignoreOocTurns !== false)
+    const turns: WikiMissingTurn[] = []
+    let responseNumber = 0
+    for (let index = 0; index < messages.length; index += 1) {
+        const message = messages[index]
+        if (message.role === 'char' && !message.isComment) responseNumber += 1
+        if (!isTurn(message) || excluded.has(index)
+            || typeof message.chatId !== 'string' || message.chatId.trim().length === 0) {
+            continue
+        }
+        if (activeEventSourceIds.has(message.chatId)) continue
+        const preview = typeof message.data === 'string'
+            ? message.data.replace(/\s+/gu, ' ').trim().slice(0, 90)
+            : ''
+        turns.push({
+            messageId: message.chatId,
+            index,
+            responseNumber,
+            preview,
+            betweenConfirmed: firstConfirmed >= 0 && lastConfirmed > firstConfirmed
+                && index > firstConfirmed && index < lastConfirmed,
+            confirmed: message.risubardMemoryConfirmed === true,
+        })
+    }
+    return turns
 }
 
 /** The waiting turns, and where and why the oldest one stopped, for the dock banner. */

@@ -572,7 +572,7 @@ export async function executeDirectWikiCommand(input: {
                     throw new Error('같은 제목의 대상 문서가 여러 개라 안전하게 선택할 수 없습니다.')
                 }
                 if (operation.type === 'event' && !requestedTarget) {
-                    throw new Error('사건 수정에는 기존 사건의 정확한 문서 ID가 필요합니다.')
+                    throw new Error('사건 수정에는 기존 사건의 정확한 문서 ID가 필요합니다. 새 사건은 위키 도구의 \'빠진 턴 사건 보충\'이나 채팅 메시지의 \'이 턴 바드위키 재분석\'으로 생성해 주세요.')
                 }
                 if (operation.type === 'event' && target?.type !== 'event') {
                     throw new Error('기존 사건만 사건 유형으로 수정할 수 있습니다.')

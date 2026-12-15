@@ -1,6 +1,7 @@
 import { wikiPageTokenCap } from '../wikiRetrievalLimits'
 import { countCl100kTokens } from '../../../../packages/risubard-core/src/tiktoken'
 import { createEventOrder, type EventOrderMessage } from '../eventOrder'
+import { eventStoryOrders } from '../../../../packages/risubard-core/src/eventSequence'
 import { Sha256 } from '@aws-crypto/sha256-js'
 import {
     ModelOutputError,
@@ -30,9 +31,11 @@ import {
     buildCanonicalBatchSchema,
     hasMemoryWriterContent,
     knowledgeGaps,
+    memoryWriterDraftSchema,
     parseCanonicalBatch,
     parseCanonicalBatchIsolated,
     parseCanonicalSingle,
+    parseMemoryWriterDraft,
     buildRebootBatchDraftSchema,
     MEMORY_BATCH_MAX_TURNS,
     parseRebootBatchDraft,
@@ -271,6 +274,8 @@ export interface MemoryAnalysisInput {
     loreReference?: readonly AnalysisLoreReference[]
     additionalAnalysis?: boolean
     historicalReanalysis?: boolean
+    /** Backfill only the turn's event from prior events and earlier messages without touching canonical documents. */
+    eventOnly?: boolean
     excludeCanonicalDocumentIds?: readonly string[]
     previousCanonicalReceipt?: CanonicalTurnReceipt
     rebootTurns?: readonly {
@@ -339,6 +344,7 @@ export interface NarrativeMarkdownWikiWriteService {
         append?: boolean
         writingLanguage?: WikiWritingLanguage
         retrievalMetadata?: MemoryRetrievalMetadata
+        storyOrder?: number
     }, signal?: AbortSignal): Promise<MarkdownWikiDocument>
     recordRebootBatchReceipt?(input: {
         characterId: string
@@ -361,6 +367,11 @@ export interface NarrativeMarkdownWikiWriteService {
         sourceMessageIds: string[]
         contentHash: string
         retrievalMetadata?: MemoryRetrievalMetadata
+        created?: string
+        updated?: string
+        sequence?: number
+        storyOrder?: number
+        status?: 'active' | 'superseded' | 'retracted'
     }>>
     saveCanonicalDocument?(input: {
         characterId: string
@@ -565,6 +576,9 @@ function snapshotInput(value: MemoryAnalysisInput): MemoryAnalysisInput {
         ...(value.historicalReanalysis === undefined
             ? []
             : ['historicalReanalysis']),
+        ...(value.eventOnly === undefined
+            ? []
+            : ['eventOnly']),
         ...(value.excludeCanonicalDocumentIds === undefined
             ? []
             : ['excludeCanonicalDocumentIds']),
@@ -696,6 +710,10 @@ function snapshotInput(value: MemoryAnalysisInput): MemoryAnalysisInput {
         && typeof value.historicalReanalysis !== 'boolean') {
         throw new Error('Analysis historicalReanalysis must be boolean')
     }
+    if (value.eventOnly !== undefined
+        && typeof value.eventOnly !== 'boolean') {
+        throw new Error('Analysis eventOnly must be boolean')
+    }
     let excludeCanonicalDocumentIds: string[] | undefined
     if (value.excludeCanonicalDocumentIds !== undefined) {
         if (!Array.isArray(value.excludeCanonicalDocumentIds)) {
@@ -804,6 +822,9 @@ function snapshotInput(value: MemoryAnalysisInput): MemoryAnalysisInput {
         ...(value.historicalReanalysis === undefined ? {} : {
             historicalReanalysis: value.historicalReanalysis,
         }),
+        ...(value.eventOnly === undefined ? {} : {
+            eventOnly: value.eventOnly,
+        }),
         ...(excludeCanonicalDocumentIds ? {
             excludeCanonicalDocumentIds,
         } : {}),
@@ -822,6 +843,9 @@ type LoadedCanonicalDocument = AutomaticWikiDocumentDescriptor & {
     contentHash: string
     retrievalMetadata?: MemoryRetrievalMetadata
     created?: string
+    updated?: string
+    sequence?: number
+    storyOrder?: number
     status?: 'active' | 'superseded' | 'retracted'
 }
 
@@ -1326,20 +1350,50 @@ export function createMemoryAnalysisRunner(
                 const position = sourceOrder.position(document)
                 return currentPosition !== undefined && position !== undefined && position < currentPosition
             }).sort((a, b) => sourceOrder.compare(a, b))
-            const inquiry = await options.markdownWikiService.inquire({
-                characterId: snapshot.characterId,
-                chatId: snapshot.chatId,
-                currentInput: analysisQuery,
-                ...(snapshot.inquiryTokenBudget ? {
-                    tokenBudget: snapshot.inquiryTokenBudget,
-                } : {}),
-            }, ...optionalSignalArgument(signal))
-            let candidateDocuments = resolveInquiryDocuments(
-                inquiry.sources,
-                documents,
-                excludedDocumentIds
-            )
-            if (inquiry.sources.length === 0) {
+            const existingStoryOrders = eventStoryOrders(documents.map((document) => ({
+                id: document.id,
+                type: document.type,
+                status: document.status ?? 'active',
+                sequence: document.sequence,
+                storyOrder: document.storyOrder,
+                created: document.created,
+                updated: document.updated ?? document.created ?? '',
+            })))
+            const insertedStoryOrderFor = (eventSourceIds: readonly string[]): number | undefined => {
+                if (snapshot.sourceMessageOrder === undefined) return undefined
+                const eventPosition = sourceOrder.position({ sourceMessageIds: eventSourceIds })
+                if (eventPosition === undefined) return undefined
+                let priorMax = 0
+                let nextMin = Infinity
+                for (const document of otherEvents) {
+                    const position = sourceOrder.position(document)
+                    const order = existingStoryOrders.get(document.id)
+                    if (position === undefined || order === undefined) continue
+                    if (position < eventPosition && order > priorMax) priorMax = order
+                    else if (position > eventPosition && order < nextMin) nextMin = order
+                }
+                if (!Number.isFinite(nextMin)) return undefined
+                const candidate = priorMax < nextMin ? (priorMax + nextMin) / 2 : nextMin / 2
+                return Number.isFinite(candidate) && candidate > 0 ? candidate : undefined
+            }
+            const inquiry = snapshot.eventOnly
+                ? { graphRevision: 0, sources: [] as readonly { id: string; content: string }[] }
+                : await options.markdownWikiService.inquire({
+                    characterId: snapshot.characterId,
+                    chatId: snapshot.chatId,
+                    currentInput: analysisQuery,
+                    ...(snapshot.inquiryTokenBudget ? {
+                        tokenBudget: snapshot.inquiryTokenBudget,
+                    } : {}),
+                }, ...optionalSignalArgument(signal))
+            let candidateDocuments = snapshot.eventOnly
+                ? []
+                : resolveInquiryDocuments(
+                    inquiry.sources,
+                    documents,
+                    excludedDocumentIds
+                )
+            if (!snapshot.eventOnly && inquiry.sources.length === 0) {
                 // Lookup unavailable or empty: keep documents named in the turn.
                 candidateDocuments = documentsNamedIn(analysisQuery, documents, excludedDocumentIds)
             }
@@ -1386,9 +1440,11 @@ export function createMemoryAnalysisRunner(
                     rebootBatchOutputContract,
                     combinedWikiPromptGuide,
                     // The canonical policy opens with the event policy; sending both repeated it.
-                    ...(turnGroups ? [eventWritingPolicy] : [combinedMemoryInstruction, canonicalWritingPolicy]),
+                    ...(turnGroups || snapshot.eventOnly ? [eventWritingPolicy] : [combinedMemoryInstruction, canonicalWritingPolicy]),
                     snapshot.loreReference ? settingReferenceInstruction : '',
-                    snapshot.historicalReanalysis
+                    snapshot.eventOnly
+                        ? 'This is an event-only backfill for a missing historical turn. Write ONLY the event record for confirmedMessages using earlier messages and priorEvents as context; never project later events, later character states, or future knowledge into this event. Always return an empty canonicalUpdateCandidates array and do not update canonical documents.'
+                        : snapshot.historicalReanalysis
                         ? 'This is a historical-turn reanalysis. Replace the selected event from the supplied saved text, use earlier messages only as context, and do not project later knowledge into that event.'
                         : '',
                     ...(validationError === undefined ? [
@@ -1406,9 +1462,33 @@ export function createMemoryAnalysisRunner(
                 structuredOutputMode,
                 ...(turnGroups ? {
                     responseSchema: buildRebootBatchDraftSchema(turnGroups.length),
+                } : snapshot.eventOnly ? {
+                    responseSchema: memoryWriterDraftSchema,
                 } : { responseSchema: combinedMemorySchema() }),
                 inputTokenLimit: snapshot.analysisTokenLimit,
-                input: JSON.stringify({
+                input: JSON.stringify(snapshot.eventOnly ? {
+                    entityCatalog: documents
+                        .filter((document) => document.type !== 'event' && document.status !== 'retracted')
+                        .slice(0, 80)
+                        .map((document) => ({
+                            type: document.type,
+                            title: document.title,
+                            ...(document.aliases?.length ? { aliases: document.aliases } : {}),
+                        })),
+                    priorEvents: priorEvents.slice(-6).map((document) => ({
+                        title: document.title,
+                        storyTime: document.retrievalMetadata?.storyTime ?? null,
+                        summary: document.content.slice(-1_200),
+                    })),
+                    confirmedMessages: snapshot.messages,
+                    ...(snapshot.loreReference ? { settingReference: snapshot.loreReference } : {}),
+                    ...(priorEvents.length > 0 ? {
+                        previousStoryEvent: {
+                            summary: priorEvents.at(-1)!.content.slice(-1_200),
+                            storyTime: priorEvents.at(-1)!.retrievalMetadata?.storyTime ?? null,
+                        },
+                    } : {}),
+                } : {
                     existingNotes: notesForAnalysis(),
                     alreadyAppliedCanon: documents
                         .filter((document) => excludedDocumentIds.has(
@@ -1453,6 +1533,9 @@ export function createMemoryAnalysisRunner(
                         draft: rebootBatchToMemoryDraft(rebootDraft),
                     }
                 }
+                if (snapshot.eventOnly) {
+                    return { output, draft: parseMemoryWriterDraft(output), patches: new Map<MemoryWriterDraft['canonicalUpdateCandidates'][number], CanonicalSectionPatch[]>() }
+                }
                 return { output, ...parseCombinedMemory(output) }
             }
             const analyzeParsedDraft = () => runStructuredModelRequest({
@@ -1463,7 +1546,7 @@ export function createMemoryAnalysisRunner(
             let modelOutput = analyzedDraft.output
             let draft = analyzedDraft.draft
             for (let search = 0;
-                search < (snapshot.additionalSearchLimit ?? 1);
+                !snapshot.eventOnly && search < (snapshot.additionalSearchLimit ?? 1);
                 search += 1) {
                 const unresolved = draft.canonicalUpdateCandidates.filter(
                     (candidate) => candidate.confidence < 0.75
@@ -1509,15 +1592,19 @@ export function createMemoryAnalysisRunner(
                 modelOutput = analyzedDraft.output
                 draft = analyzedDraft.draft
             }
-            const recoveredStateCandidates = recoverCharacterStateCandidates(
-                draft,
-                documents,
-                excludedDocumentIds
-            )
-            const recoveredNewCharacters = recoverNewKnowledgeCharacters(
-                draft, documents, snapshot.messages
-            )
-            if (recoveredStateCandidates.candidates.length > 0 || recoveredNewCharacters.length > 0) {
+            const recoveredStateCandidates = snapshot.eventOnly
+                ? { candidates: [], ambiguousCount: 0 }
+                : recoverCharacterStateCandidates(
+                    draft,
+                    documents,
+                    excludedDocumentIds
+                )
+            const recoveredNewCharacters = snapshot.eventOnly
+                ? []
+                : recoverNewKnowledgeCharacters(
+                    draft, documents, snapshot.messages
+                )
+            if (!snapshot.eventOnly && (recoveredStateCandidates.candidates.length > 0 || recoveredNewCharacters.length > 0)) {
                 draft = {
                     ...draft,
                     canonicalUpdateCandidates: [
@@ -1532,9 +1619,11 @@ export function createMemoryAnalysisRunner(
                 // The runtime owns the reserved map and its checkpoint cadence.
                 // A model-proposed copy must not create duplicates or rewrite it
                 // on every confirmed turn.
-                canonicalUpdateCandidates: draft.canonicalUpdateCandidates
-                    .filter((candidate) => !isStoryArcCandidate(candidate)
-                        && !isStoryArcChapterTitle(candidate.title)),
+                canonicalUpdateCandidates: snapshot.eventOnly
+                    ? []
+                    : draft.canonicalUpdateCandidates
+                        .filter((candidate) => !isStoryArcCandidate(candidate)
+                            && !isStoryArcChapterTitle(candidate.title)),
             }
             if (!hasMemoryWriterContent(draft)) {
                 if (!turnGroups) return emptyNativeState()
@@ -1605,7 +1694,7 @@ export function createMemoryAnalysisRunner(
                     : existingEvent
                 const retrievalMetadata = event.draft.keywords === undefined && event.draft.temporalHint === undefined
                     ? undefined
-                    : snapshot.historicalReanalysis
+                    : (!snapshot.eventOnly && snapshot.historicalReanalysis)
                     || snapshot.additionalAnalysis || previousVersion
                     ? (event.draft.keywords ? {
                         keywords: event.draft.keywords,
@@ -1617,6 +1706,7 @@ export function createMemoryAnalysisRunner(
                         temporalHint: groundedHint,
                         priorTimeline,
                     })
+                const storyOrder = previousVersion?.storyOrder ?? insertedStoryOrderFor(event.sourceMessageIds)
                 const savedEvent = await options.markdownWikiService
                     .saveConfirmedTurn({
                     characterId: snapshot.characterId,
@@ -1625,6 +1715,7 @@ export function createMemoryAnalysisRunner(
                     markdown: serializeMemoryWriterDraft(event.draft, snapshot.wikiWritingLanguage),
                     writingLanguage: snapshot.wikiWritingLanguage,
                     ...(retrievalMetadata ? { retrievalMetadata } : {}),
+                    ...(storyOrder !== undefined ? { storyOrder } : {}),
                     ...(snapshot.additionalAnalysis ? { append: true } : {}),
                     }, ...optionalSignalArgument(signal))
                 if (savedEvent && typeof savedEvent.id === 'string') {
@@ -1632,6 +1723,15 @@ export function createMemoryAnalysisRunner(
                     priorTimeline.push(savedEvent.retrievalMetadata?.storyTime
                         ?? retrievalMetadata?.storyTime ?? { day: null, precision: 'unknown' })
                 }
+            }
+            if (snapshot.eventOnly) {
+                return emptyNativeState({
+                    sourceMessageIds,
+                    eventIds: savedEvents.map((event) => event.id),
+                    changes: [],
+                    warnings: [],
+                    recordedAt: new Date().toISOString(),
+                })
             }
             // A re-analysed turn renames its event, and saving it rewrites the links in the cards
             // that named the old title. Read those cards again so their update builds on that rewrite.

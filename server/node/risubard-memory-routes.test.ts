@@ -200,6 +200,29 @@ describe('RisuBard memory routes', () => {
         expect(harness.response.statusCode).toBe(400)
         expect(persist).not.toHaveBeenCalled()
     })
+    test('validates optional positive finite storyOrder through wiki/save', async () => {
+        const { registerRisuBardMemoryRoutes } = require('./risubard-memory-routes.cjs')
+        const harness = createHarness()
+        const persist = vi.fn(async () => ({ ok: true }))
+        registerRisuBardMemoryRoutes(harness.app, {
+            auth: async () => true,
+            service: { saveMarkdownWikiTurn: persist },
+        })
+        const body = {
+            characterId: 'character', chatId: 'chat', sourceMessageIds: ['turn-2'],
+            markdown: '## 끼워넣은 사건\n\n내용.', storyOrder: 1.5,
+        }
+        const next = vi.fn()
+        await harness.routes.get('/api/risubard/memory/wiki/save')!({ body }, harness.response, next)
+        expect(persist).toHaveBeenCalledWith(body)
+        expect(next).not.toHaveBeenCalled()
+        persist.mockClear()
+        await harness.routes.get('/api/risubard/memory/wiki/save')!({
+            body: { ...body, storyOrder: 0 },
+        }, harness.response, next)
+        expect(harness.response.statusCode).toBe(400)
+        expect(persist).not.toHaveBeenCalled()
+    })
     test('routes BARDCHAT undo lifecycle calls through the authenticated service', async () => {
         const service = {
             beginBardChatUndo: vi.fn(async () => ({ started: true })),

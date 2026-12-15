@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { parseWikiGapPrompt, summarizeWikiAnalysisGap, WIKI_GAP_PROMPT_TTL_MS, summarizeWikiBacklog, wikiBacklogInterrupted, wikiBacklogMessages } from './wikiBacklog'
+import { listEventBackfillTurns, parseWikiGapPrompt, summarizeWikiAnalysisGap, summarizeWikiMissingTurns, WIKI_GAP_PROMPT_TTL_MS, summarizeWikiBacklog, wikiBacklogInterrupted, wikiBacklogMessages } from './wikiBacklog'
 
 const reply = (index: number, extra: Record<string, unknown> = {}) => ({
     role: 'char', data: `reply ${index}`, chatId: `assistant-${index}`, ...extra,
@@ -103,5 +103,50 @@ describe('parseWikiGapPrompt', () => {
         expect(parseWikiGapPrompt('{"characterId":"c","chatId":"h","targetMessageId":"m"}', now)).toBeUndefined()
         expect(parseWikiGapPrompt(`{"characterId":"c","chatId":"h","targetMessageId":"m","at":${now - WIKI_GAP_PROMPT_TTL_MS}}`, now))
             .toBeUndefined()
+    })
+})
+
+describe('summarizeWikiMissingTurns and listEventBackfillTurns', () => {
+    test('detects unconfirmed turns stranded strictly between confirmed turns', () => {
+        const messages = [
+            ask(1), reply(1), // before first confirmed: not a middle hole
+            ask(2), reply(2, { risubardMemoryConfirmed: true }),
+            ask(3), reply(3), // missing middle turn
+            ask(4), reply(4, { risubardWikiPending: { reason: 'failed' } }), // already in backlog banner
+            ask(5), reply(5, { risubardWikiMissingDismissed: true }), // dismissed
+            ask(6), reply(6, { risubardMemoryConfirmed: true }),
+            ask(7), reply(7), // after last confirmed: handled by gap catch-up
+        ]
+
+        expect(summarizeWikiMissingTurns(messages)).toEqual([
+            {
+                messageId: 'assistant-3',
+                index: 5,
+                responseNumber: 3,
+                preview: 'reply 3',
+                betweenConfirmed: true,
+                confirmed: false,
+            },
+        ])
+    })
+
+    test('lists all active non-OOC turns that lack an active wiki event', () => {
+        const messages = [
+            ask(1), reply(1, { risubardMemoryConfirmed: true }),
+            ask(2), reply(2),
+            ask(3), reply(3, { risubardMemoryConfirmed: true }),
+        ]
+        const activeEventSources = new Set(['assistant-1', 'assistant-3'])
+
+        expect(listEventBackfillTurns(messages, activeEventSources)).toEqual([
+            {
+                messageId: 'assistant-2',
+                index: 3,
+                responseNumber: 2,
+                preview: 'reply 2',
+                betweenConfirmed: true,
+                confirmed: false,
+            },
+        ])
     })
 })

@@ -617,6 +617,7 @@ export function createStoredResponseMemoryAnalysis(
             append?: boolean
             writingLanguage?: WikiWritingLanguage
             retrievalMetadata?: import('../../../packages/risubard-core/src/memoryMetadata').MemoryRetrievalMetadata
+            storyOrder?: number
         }, signal?: AbortSignal) {
             const document = await readJson(await postJson(
                 options.fetchImpl,

@@ -17,3 +17,25 @@ export function eventSequences(documents: readonly Pick<MarkdownWikiDocument, 'i
     }
     return sequences
 }
+
+/**
+ * Chronological rank of every active event. Normally equals `sequence`,
+ * except backfilled historical events store a fractional `storyOrder`
+ * between their neighboring events so they never outrank later turns.
+ */
+export function eventStoryOrders(
+    documents: readonly Pick<MarkdownWikiDocument, 'id' | 'type' | 'status' | 'sequence' | 'storyOrder' | 'created' | 'updated'>[],
+    sequences: ReadonlyMap<string, number> = eventSequences(documents),
+): Map<string, number> {
+    const orders = new Map<string, number>()
+    for (const document of documents) {
+        if (document.type !== 'event' || document.status === 'retracted') continue
+        const sequence = sequences.get(document.id)
+        if (sequence === undefined) continue
+        const order = document.storyOrder !== undefined && Number.isFinite(document.storyOrder) && document.storyOrder > 0
+            ? document.storyOrder
+            : sequence
+        orders.set(document.id, order)
+    }
+    return orders
+}

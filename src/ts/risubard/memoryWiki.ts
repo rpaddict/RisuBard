@@ -29,6 +29,7 @@ export interface NarrativeMemoryWikiMarkdown {
         links: string[]
         created?: string
         sequence?: number
+        storyOrder?: number
         authoring?: 'automatic' | 'ai-assisted' | 'manual'
         contextMode: MarkdownWikiContextMode
         grade?: number
@@ -105,7 +106,7 @@ function parseMarkdownWikiDocument(document: unknown, catalog = false): WikiCata
     if (!isRecord(document)
         || !documentKeys.every((key) => key in document)
         || Object.keys(document).some((key) => ![
-            ...documentKeys, 'created', 'sequence', 'authoring', 'grade', 'gradeBy',
+            ...documentKeys, 'created', 'sequence', 'storyOrder', 'authoring', 'grade', 'gradeBy',
             'supersededBy', 'reviewStatus',
             'reviewBaseContent', 'aliases', 'retrievalMetadata',
         ].includes(key))
@@ -136,6 +137,8 @@ function parseMarkdownWikiDocument(document: unknown, catalog = false): WikiCata
             && typeof document.created !== 'string')
         || (document.sequence !== undefined
             && (!Number.isSafeInteger(document.sequence) || (document.sequence as number) < 1))
+        || (document.storyOrder !== undefined
+            && (typeof document.storyOrder !== 'number' || !Number.isFinite(document.storyOrder) || document.storyOrder <= 0))
         || (document.authoring !== undefined
             && !['automatic', 'ai-assisted', 'manual'].includes(
                 String(document.authoring)

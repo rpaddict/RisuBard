@@ -2,7 +2,11 @@
     import { onDestroy, onMount, tick, untrack } from 'svelte'
     import { startPointerDrag } from 'src/ts/risubard/pointerDrag'
     import { resolveDynamicMemorySettings } from 'src/ts/risubard/dynamicMemoryBudget'
-    import { summarizeWikiBacklog } from 'src/ts/risubard/wikiBacklog'
+    import {
+        listEventBackfillTurns,
+        summarizeWikiBacklog,
+        summarizeWikiMissingTurns,
+    } from 'src/ts/risubard/wikiBacklog'
     import { painterInsertionRequest } from 'src/ts/bardPainter/selectionState'
     import {
         BookOpenIcon,
@@ -103,6 +107,12 @@
         characterId: string
         chatId: string
         onForceWikiUpdate?: () => Promise<boolean | null>
+        onBackfillMissingEvents?: (
+            messageIds: readonly string[],
+            onProgress?: (done: number, total: number, turn: number) => void,
+            signal?: AbortSignal
+        ) => Promise<{ completed: number; failed: number; firstError?: string }>
+        onDismissMissingTurns?: (messageIds: readonly string[]) => boolean
         onRetryWikiBacklog?: () => Promise<void>
         onSkipWikiBacklogTurn?: (messageId: string) => boolean
         rebootJob?: WikiRebootJob
@@ -143,6 +153,8 @@
         characterId,
         chatId,
         onForceWikiUpdate,
+        onBackfillMissingEvents,
+        onDismissMissingTurns,
         onRetryWikiBacklog,
         onSkipWikiBacklogTurn,
         rebootJob,
@@ -557,6 +569,91 @@
     // Shown only once a waiting turn has actually failed, not while it is being analyzed.
     let wikiBacklog = $derived(currentChat?.message ? summarizeWikiBacklog(currentChat.message) : { count: 0 })
     let wikiBacklogBusy = $state(false)
+    let missingTurns = $derived(currentChat?.message ? summarizeWikiMissingTurns(currentChat.message) : [])
+    let activeEventSourceIds = $derived(new Set(
+        markdownDocuments
+            .filter((document) => document.type === 'event' && document.status !== 'retracted')
+            .flatMap((document) => document.sourceMessageIds)
+    ))
+    let eventBackfillCandidates = $derived(
+        currentChat?.message ? listEventBackfillTurns(currentChat.message, activeEventSourceIds) : []
+    )
+    type EventBackfillPhase = 'select' | 'running' | 'done'
+    let eventBackfillOpen = $state(false)
+    let eventBackfillPhase = $state<EventBackfillPhase>('select')
+    let eventBackfillChecked = $state<Record<string, boolean>>({})
+    let eventBackfillProgress = $state('')
+    let eventBackfillMessage = $state('')
+    let eventBackfillStop: AbortController | null = null
+    let eventBackfillSelectedIds = $derived(
+        eventBackfillCandidates
+            .filter((turn) => eventBackfillChecked[turn.messageId])
+            .map((turn) => turn.messageId)
+    )
+    let missingTurnSummary = $derived.by(() => {
+        if (missingTurns.length === 0) return ''
+        const shown = missingTurns.slice(0, 5).map((turn) => `${turn.responseNumber}턴`).join(', ')
+        return missingTurns.length > 5 ? `${shown} 외 ${missingTurns.length - 5}개` : shown
+    })
+    function openEventBackfill(presetIds?: readonly string[]) {
+        if (!onBackfillMissingEvents) return
+        const preset = presetIds ? new Set(presetIds) : null
+        const next: Record<string, boolean> = {}
+        for (const turn of eventBackfillCandidates) {
+            next[turn.messageId] = preset
+                ? preset.has(turn.messageId)
+                : (turn.betweenConfirmed && !turn.confirmed)
+        }
+        eventBackfillChecked = next
+        eventBackfillMessage = eventBackfillCandidates.length === 0
+            ? '사건이 비어 있는 턴이 없습니다.'
+            : ''
+        eventBackfillPhase = eventBackfillCandidates.length > 0 ? 'select' : 'done'
+        eventBackfillOpen = true
+    }
+    async function runEventBackfill(explicitIds?: readonly string[]) {
+        const targetIds = explicitIds ? [...explicitIds] : [...eventBackfillSelectedIds]
+        if (!onBackfillMissingEvents || targetIds.length === 0) return
+        eventBackfillOpen = true
+        eventBackfillPhase = 'running'
+        eventBackfillStop = new AbortController()
+        eventBackfillProgress = `0 / ${targetIds.length}`
+        eventBackfillMessage = ''
+        try {
+            const result = await onBackfillMissingEvents(
+                targetIds,
+                (done, total, turn) => {
+                    eventBackfillProgress = turn > 0 && done < total
+                        ? `${done} / ${total} (${turn}턴 분석 중)`
+                        : `${done} / ${total}`
+                },
+                eventBackfillStop.signal,
+            )
+            if (eventBackfillStop.signal.aborted) {
+                eventBackfillMessage = `중단했습니다. 이미 보충한 사건 ${result.completed}개는 저장되어 있습니다.`
+            }
+            else {
+                eventBackfillMessage = [
+                    `사건 ${result.completed}개를 보충했습니다. 캐릭터 등 정본 문서는 변경하지 않았습니다.`,
+                    result.failed > 0
+                        ? `턴 ${result.failed}개는 보충하지 못했습니다${result.firstError ? `: ${result.firstError}` : ''}`
+                        : '',
+                ].filter(Boolean).join('\n')
+            }
+        }
+        catch (cause) {
+            eventBackfillMessage = eventBackfillStop.signal.aborted
+                ? '중단했습니다.'
+                : `사건 보충에 실패했습니다: ${cause instanceof Error ? cause.message : String(cause)}`
+        }
+        eventBackfillStop = null
+        eventBackfillPhase = 'done'
+        await loadWiki()
+    }
+    function dismissMissingTurns() {
+        if (!onDismissMissingTurns || missingTurns.length === 0) return
+        onDismissMissingTurns(missingTurns.map((turn) => turn.messageId))
+    }
     async function retryWikiBacklog() {
         if (!onRetryWikiBacklog || wikiBacklogBusy) return
         wikiBacklogBusy = true
@@ -1287,6 +1384,7 @@
                         </ShDropdownMenuItem>
                         <ShDropdownMenuItem data-wiki-compress disabled={!onPreviewCanonCompression || !!rebootJob || transferBlocked || compressibleCharacters.length === 0} onclick={() => openCompression()}>정본 압축</ShDropdownMenuItem>
                         <ShDropdownMenuItem data-wiki-story-time-backfill disabled={!onPrepareStoryTimeBackfill || !!rebootJob || transferBlocked} onclick={() => void openStoryTimeBackfill()}>사건 날짜 다시 매기기</ShDropdownMenuItem>
+                        <ShDropdownMenuItem data-wiki-event-backfill disabled={!onBackfillMissingEvents || !!rebootJob || transferBlocked} onclick={() => openEventBackfill()}>빠진 턴 사건 보충</ShDropdownMenuItem>
                         <ShDropdownMenuItem data-wiki-new-chat disabled={transferBlocked} onclick={startWithWiki}>이 위키로 새 챗 시작</ShDropdownMenuItem>
                         <ShDropdownMenuItem data-wiki-export disabled={transferBlocked} onclick={() => { exportScope = `${characterId}\u0000${chatId}`; exportOpen = true }}>위키 내보내기</ShDropdownMenuItem>
                         <ShDropdownMenuItem data-wiki-import disabled={transferBlocked} onclick={() => { importScope = { characterId, chatId }; importInput?.click() }}>위키 들여오기</ShDropdownMenuItem>
@@ -1437,6 +1535,26 @@
                 <button type="button" class="status-action" data-wiki-backlog-skip
                     disabled={wikiBacklogBusy || $isWikiGenerating || !!rebootJob || !onSkipWikiBacklogTurn}
                     onclick={skipWikiBacklogTurn}>{language.risuBardWikiBacklogSkip}</button>
+            </span>
+        </div>
+    {/if}
+    {#if missingTurns.length > 0}
+        <div class="force-update-status missing-turns-banner" role="status" data-wiki-missing-turns>
+            <span class="wiki-backlog-copy">
+                <strong>중간에 빠진 턴 {missingTurns.length.toLocaleString()}개가 있습니다 ({missingTurnSummary})</strong>
+                <span>캐릭터 등 정본은 건드리지 않고 빠진 턴의 사건만 순서대로 보충할 수 있습니다.</span>
+            </span>
+            <span class="wiki-backlog-actions">
+                {#if onNavigateOocMessage}
+                    <button type="button" class="status-action" data-wiki-missing-view
+                        onclick={() => onNavigateOocMessage(missingTurns[0].index)}>해당 턴 보기</button>
+                {/if}
+                <button type="button" class="status-action" data-wiki-missing-backfill
+                    disabled={eventBackfillPhase === 'running' || $isWikiGenerating || $isAnyGenerating || !!rebootJob || !onBackfillMissingEvents}
+                    onclick={() => void runEventBackfill(missingTurns.map((turn) => turn.messageId))}>빠진 사건만 보충</button>
+                <button type="button" class="status-action" data-wiki-missing-dismiss
+                    disabled={!onDismissMissingTurns}
+                    onclick={dismissMissingTurns}>숨기기</button>
             </span>
         </div>
     {/if}
@@ -1725,6 +1843,55 @@
             {:else}
                 <p class="compress-result" data-wiki-story-time-result>{storyTimeMessage}</p>
                 <div class="compress-actions"><ShButton size="sm" onclick={() => storyTimeOpen = false}>닫기</ShButton></div>
+            {/if}
+        </div>
+    </ShDialog>
+{/if}
+
+{#if eventBackfillOpen}
+    <ShDialog
+        open={true}
+        onOpenChange={(value) => { if (!value && eventBackfillPhase !== 'running') eventBackfillOpen = false }}
+        closable={eventBackfillPhase !== 'running'}
+        closeOnOutsideClick={eventBackfillPhase !== 'running'}
+        size="default"
+        tier="top"
+    >
+        {#snippet title()}빠진 턴 사건 보충{/snippet}
+        <div class="compress-dialog" data-wiki-event-backfill-dialog>
+            {#if eventBackfillPhase === 'select'}
+                <p>선택한 턴과 그 이전 턴의 사건만 분석해 새 사건을 끼워넣습니다. 캐릭터 등 정본 문서는 건드리지 않으며, 기존 사건 번호도 유지됩니다.</p>
+                <ul class="compress-list">
+                    {#each eventBackfillCandidates as turn (turn.messageId)}
+                        <li>
+                            <label>
+                                <input type="checkbox" bind:checked={eventBackfillChecked[turn.messageId]} />
+                                <strong>{turn.responseNumber}턴</strong>
+                                {#if turn.betweenConfirmed && !turn.confirmed}
+                                    <span class="missing-turn-badge">중간 누락</span>
+                                {/if}
+                            </label>
+                            <small>{turn.preview || '(본문 미리보기 없음)'}</small>
+                        </li>
+                    {/each}
+                </ul>
+                <div class="compress-actions">
+                    <ShButton size="sm" variant="ghost" onclick={() => eventBackfillOpen = false}>취소</ShButton>
+                    <ShButton size="sm" data-wiki-event-backfill-run disabled={eventBackfillSelectedIds.length === 0} onclick={() => void runEventBackfill()}>
+                        선택한 {eventBackfillSelectedIds.length}턴 사건 보충
+                    </ShButton>
+                </div>
+            {:else if eventBackfillPhase === 'running'}
+                <div class="ledger-state" role="status">
+                    <LoaderCircleIcon class="animate-spin" size={24} />
+                    <span>빠진 턴 사건을 보충하는 중... {eventBackfillProgress}</span>
+                </div>
+                <div class="compress-actions">
+                    <ShButton size="sm" variant="ghost" data-wiki-event-backfill-stop onclick={() => eventBackfillStop?.abort()}>중단</ShButton>
+                </div>
+            {:else}
+                <p class="compress-result" data-wiki-event-backfill-result>{eventBackfillMessage}</p>
+                <div class="compress-actions"><ShButton size="sm" onclick={() => eventBackfillOpen = false}>닫기</ShButton></div>
             {/if}
         </div>
     </ShDialog>
@@ -2575,6 +2742,21 @@
     .ledger-error small {
         max-width: 36rem;
         color: var(--risu-theme-textcolor2);
+    }
+    .missing-turns-banner {
+        border-color: color-mix(in srgb, var(--risu-theme-warning, #f59e0b) 45%, var(--risu-theme-darkborderc));
+        background: color-mix(in srgb, var(--risu-theme-warning, #f59e0b) 10%, var(--risu-theme-darkbg));
+    }
+    .missing-turn-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.08rem 0.4rem;
+        border-radius: 999px;
+        font-size: 0.72rem;
+        font-weight: 600;
+        color: #fef3c7;
+        background: rgba(217, 119, 6, 0.35);
+        border: 1px solid rgba(245, 158, 11, 0.55);
     }
     @media (max-width: 640px) {
     }

@@ -41,6 +41,8 @@
         prepareCurrentStoryTimeBackfill,
         runCurrentStoryTimeBackfill,
         forceCurrentNarrativeWikiUpdate,
+        backfillMissingNarrativeEvents,
+        dismissMissingWikiTurns,
         retryNarrativeBacklog,
         skipNarrativeBacklogTurn,
         resumeCurrentWikiReboot,
@@ -2180,6 +2182,8 @@ import { isMobile } from 'src/ts/platform'
             characterId={currentCharacter.chaId}
             chatId={currentChatSlot.id}
             onForceWikiUpdate={forceCurrentNarrativeWikiUpdate}
+            onBackfillMissingEvents={backfillMissingNarrativeEvents}
+            onDismissMissingTurns={dismissMissingWikiTurns}
             onRetryWikiBacklog={retryNarrativeBacklog}
             onSkipWikiBacklogTurn={skipNarrativeBacklogTurn}
             rebootJob={currentChatSlot.risuBardWikiReboot}

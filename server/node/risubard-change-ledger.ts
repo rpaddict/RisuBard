@@ -74,6 +74,7 @@ export function eventLedgerChanges(document: MarkdownWikiDocument): LedgerChange
 export function buildCharacterLedgers(
     documents: readonly MarkdownWikiDocument[],
     sequences: ReadonlyMap<string, number>,
+    storyOrders?: ReadonlyMap<string, number>,
 ): Map<string, LedgerEntry[]> {
     const characters = documents.filter((document) => document.type === 'character')
         .map((document) => ({
@@ -81,11 +82,12 @@ export function buildCharacterLedgers(
             identities: [...new Set([document.title, ...(document.aliases ?? [])]
                 .map(normalizedIdentity).filter((identity) => identity.length >= 2))],
         }))
-    const ledgers = new Map<string, Map<string, LedgerEntry>>()
+    const ledgers = new Map<string, Map<string, LedgerEntry & { order: number }>>()
     if (characters.length === 0) return new Map()
     for (const event of documents) {
         const sequence = sequences.get(event.id)
         if (sequence === undefined) continue
+        const order = storyOrders?.get(event.id) ?? sequence
         for (const change of eventLedgerChanges(event)) {
             const subject = normalizedIdentity(change.subject)
             let best = 0
@@ -104,17 +106,19 @@ export function buildCharacterLedgers(
             if (owners.length !== 1) continue
             const item = change.attribute ?? change.subject
             const key = normalizedIdentity(item)
-            const ledger = ledgers.get(owners[0]) ?? new Map<string, LedgerEntry>()
+            const ledger = ledgers.get(owners[0]) ?? new Map<string, LedgerEntry & { order: number }>()
             const previous = ledger.get(key)
-            if (!previous || previous.sequence <= sequence) {
-                ledger.set(key, { item, after: change.after, sequence })
+            if (!previous || previous.order < order || (previous.order === order && previous.sequence <= sequence)) {
+                ledger.set(key, { item, after: change.after, sequence, order })
             }
             ledgers.set(owners[0], ledger)
         }
     }
     return new Map([...ledgers].map(([id, ledger]) => [id,
-        [...ledger.values()].sort((left, right) => right.sequence - left.sequence)
-            .slice(0, MAX_LEDGER_ENTRIES)]))
+        [...ledger.values()]
+            .sort((left, right) => right.order - left.order || right.sequence - left.sequence)
+            .slice(0, MAX_LEDGER_ENTRIES)
+            .map(({ item, after, sequence }) => ({ item, after, sequence }))]))
 }
 
 export function formatCharacterLedger(

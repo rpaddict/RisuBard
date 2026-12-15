@@ -1845,4 +1845,23 @@ describe('Markdown narrative wiki link upkeep', () => {
         expect(after).toContain(`- [[${kept.title}]]에서 하루를 만났다.`)
         expect(await dangling()).toEqual([])
     })
+
+    test('persists and reloads fractional storyOrder for backfilled historical events', async () => {
+        const { wiki, scope } = await setup()
+        await wiki.saveConfirmedTurn({ ...scope, sourceMessageIds: ['assistant-1'], markdown: '## 첫 사건\n\n시작.' })
+        await wiki.saveConfirmedTurn({ ...scope, sourceMessageIds: ['assistant-3'], markdown: '## 셋째 사건\n\n전개.' })
+        const backfilled = await wiki.saveConfirmedTurn({
+            ...scope,
+            sourceMessageIds: ['assistant-2'],
+            markdown: '## 끼워넣은 둘째 사건\n\n보충.',
+            storyOrder: 1.5,
+        })
+
+        expect(backfilled.sequence).toBe(3)
+        expect(backfilled.storyOrder).toBe(1.5)
+        const reloaded = (await wiki.loadView(scope.characterId, scope.chatId)).documents
+            .find((document) => document.id === backfilled.id)
+        expect(reloaded?.storyOrder).toBe(1.5)
+        expect(reloaded?.sequence).toBe(3)
+    })
 })

@@ -51,6 +51,8 @@ export interface NotifyOptions {
     description?: string
     source?: string
     duration?: number
+    id?: string | number
+    className?: string
 }
 
 type AlertGenerationInfoStoreData = {
@@ -244,7 +246,17 @@ export function notifyError(msg: unknown, opts?: NotifyOptions) {
     const { message, stack } = normalizeErrorMessage(msg)
     const description = opts?.description ?? stack
     addLog({ level: 'error', message, description, source: opts?.source })
-    toast.error(message, description ? { description } : undefined)
+    const toastOpts = {
+        ...(description ? { description } : {}),
+        ...(opts?.duration !== undefined ? { duration: opts.duration } : {}),
+        ...(opts?.id !== undefined ? { id: opts.id } : {}),
+        ...(opts?.className ? { class: opts.className } : {}),
+    }
+    toast.error(message, Object.keys(toastOpts).length > 0 ? toastOpts : undefined)
+}
+
+export function dismissNotify(id: string | number) {
+    toast.dismiss(id)
 }
 
 export function notifyWarning(msg: unknown, opts?: NotifyOptions) {

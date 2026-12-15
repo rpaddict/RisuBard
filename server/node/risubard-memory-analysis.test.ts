@@ -3454,3 +3454,132 @@ describe('canonical maintenance during turn analysis', () => {
         expect(maintenanceCalls(analyze)).toBe(0)
     })
 })
+
+describe('event-only historical backfill', () => {
+    test('creates a missing historical event from prior events only without reading or modifying canonical documents', async () => {
+        const inquire = vi.fn(async () => ({ graphRevision: 1, sources: [] }))
+        const saveCanonicalDocument = vi.fn(async () => {
+            throw new Error('canonical save must not run in eventOnly mode')
+        })
+        const saveConfirmedTurn = vi.fn(async (input: Record<string, unknown>) => ({
+            id: 'event.turn2',
+            type: 'event' as const,
+            status: 'active' as const,
+            title: '골목길 조우',
+            aliases: [],
+            relativePath: 'events/turn-turn2.md',
+            sourceMessageIds: input.sourceMessageIds as string[],
+            updated: '2026-12-15T00:00:00.000Z',
+            content: input.markdown as string,
+            links: [],
+            sequence: 31,
+            ...(typeof input.storyOrder === 'number' ? { storyOrder: input.storyOrder } : {}),
+            contextMode: 'auto' as const,
+            contentHash: 'hash-turn2',
+            ...(input.retrievalMetadata ? { retrievalMetadata: input.retrievalMetadata as never } : {}),
+        }))
+        const analyze = vi.fn(async () => JSON.stringify({
+            title: '골목길 조우',
+            establishedEvents: ['유나가 골목길에서 미나와 마주쳤다.'],
+            stateChanges: [{ subject: '유나', attribute: '위치', before: '광장', after: '골목길' }],
+            characterKnowledge: [],
+            persistentFacts: [],
+            openContinuity: [],
+            keywords: ['골목길', '미나'],
+            temporalHint: { timeline: 'present', elapsedDays: 1, evidence: '다음 날' },
+            canonicalUpdateCandidates: [
+                { type: 'character', title: '유나', action: 'update', targetDocumentId: 'character.yuna', confidence: 0.95, reason: 'should be ignored' },
+            ],
+        }))
+
+        const runner = createMemoryAnalysisRunner({
+            analyze,
+            onError: () => {},
+            markdownWikiService: {
+                inquire,
+                saveConfirmedTurn,
+                saveCanonicalDocument,
+                loadDocuments: async () => [
+                    {
+                        id: 'character.yuna',
+                        type: 'character',
+                        title: '유나',
+                        aliases: ['Yuna'],
+                        relativePath: 'characters/yuna.md',
+                        content: '## 유나\n\n### 현재 상태\n\n미래 스포일러: 32턴에 왕궁에 도착했다.',
+                        sourceMessageIds: ['m3'],
+                        contentHash: 'hash-yuna',
+                        status: 'active',
+                    },
+                    {
+                        id: 'event.turn1',
+                        type: 'event',
+                        title: '광장 출발',
+                        aliases: [],
+                        relativePath: 'events/turn-1.md',
+                        content: '## 광장 출발\n\n### 이야기 요약\n\n- 유나가 광장을 나섰다.',
+                        sourceMessageIds: ['m1'],
+                        contentHash: 'hash-e1',
+                        sequence: 1,
+                        status: 'active',
+                        retrievalMetadata: {
+                            keywords: ['광장'],
+                            storyTime: { day: 0, precision: 'origin', evidence: 'start' },
+                        },
+                    },
+                    {
+                        id: 'event.turn3',
+                        type: 'event',
+                        title: '왕궁 도착',
+                        aliases: [],
+                        relativePath: 'events/turn-3.md',
+                        content: '## 왕궁 도착\n\n### 이야기 요약\n\n- 유나가 왕궁에 도착했다.',
+                        sourceMessageIds: ['m3'],
+                        contentHash: 'hash-e3',
+                        sequence: 2,
+                        status: 'active',
+                        retrievalMetadata: {
+                            keywords: ['왕궁'],
+                            storyTime: { day: 5, precision: 'explicit', evidence: '5일 후' },
+                        },
+                    },
+                ],
+            },
+        })
+
+        const result = await runner.run({
+            characterId: 'char-1',
+            chatId: 'chat-1',
+            historicalReanalysis: true,
+            eventOnly: true,
+            messages: [
+                { messageId: 'm2', role: 'assistant', content: '다음 날, 유나는 골목길에서 미나와 마주쳤다.' },
+            ],
+            sourceMessageOrder: [
+                { chatId: 'm1', role: 'char' },
+                { chatId: 'm2', role: 'char' },
+                { chatId: 'm3', role: 'char' },
+            ],
+        })
+
+        expect(inquire).not.toHaveBeenCalled()
+        expect(saveCanonicalDocument).not.toHaveBeenCalled()
+        expect(analyze).toHaveBeenCalledTimes(1)
+        const request = analyze.mock.calls[0][0] as MemoryAnalysisModelRequest
+        const payload = JSON.parse(request.input)
+        // Must not leak future canonical text or later events.
+        expect(request.input).not.toContain('미래 스포일러')
+        expect(request.input).not.toContain('왕궁 도착')
+        expect(payload.priorEvents).toHaveLength(1)
+        expect(payload.priorEvents[0].title).toBe('광장 출발')
+        expect(payload.previousStoryEvent.storyTime.day).toBe(0)
+        expect(payload.entityCatalog).toEqual([{ type: 'character', title: '유나', aliases: ['Yuna'] }])
+
+        expect(saveConfirmedTurn).toHaveBeenCalledTimes(1)
+        const savedCall = saveConfirmedTurn.mock.calls[0][0]
+        expect(savedCall.storyOrder).toBe(1.5)
+        expect((savedCall.retrievalMetadata as { storyTime?: { day?: number } })?.storyTime?.day).toBe(1)
+        expect(result.canonicalReceipt?.eventIds).toEqual(['event.turn2'])
+        expect(result.canonicalReceipt?.changes).toEqual([])
+    })
+})

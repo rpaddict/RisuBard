@@ -45,6 +45,8 @@ const mocks = vi.hoisted(() => ({
                     chatId?: string
                     disabled?: boolean
                     isComment?: boolean
+                    risubardMemoryConfirmed?: boolean
+                    risubardWikiMissingDismissed?: boolean
                 }>
             }>
         }>
@@ -1242,7 +1244,7 @@ describe('RisuBardMemoryWiki', () => {
         await vi.waitFor(() => expect(document.querySelector('[data-wiki-export]')).not.toBeNull())
         const toolLabels = [...document.querySelectorAll('[data-slot="dropdown-menu-item"]')].map(item => item.textContent?.trim())
         expect(document.querySelector('[data-slot="dropdown-menu-item"]')?.hasAttribute('data-risubard-wiki-reboot')).toBe(true)
-        expect(toolLabels.slice(1, 6)).toEqual(['정본 압축', '사건 날짜 다시 매기기', '이 위키로 새 챗 시작', '위키 내보내기', '위키 들여오기'])
+        expect(toolLabels.slice(1, 7)).toEqual(['정본 압축', '사건 날짜 다시 매기기', '빠진 턴 사건 보충', '이 위키로 새 챗 시작', '위키 내보내기', '위키 들여오기'])
         const exportItem = document.querySelector<HTMLElement>('[data-wiki-export]')!
         exportItem.focus()
         exportItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
@@ -1853,6 +1855,66 @@ describe('RisuBardMemoryWiki', () => {
             vi.mocked(alertConfirm).mockResolvedValueOnce(true)
             view('story').click()
             await vi.waitFor(() => expect(view('story').getAttribute('aria-pressed')).toBe('true'))
+        })
+
+        test('shows a middle missing-turns banner and backfills events without touching canon', async () => {
+            mocks.db.characters = [{
+                chaId: 'character',
+                chats: [{
+                    id: 'chat',
+                    message: [
+                        { role: 'user', data: '1번', chatId: 'u1' },
+                        { role: 'char', data: '첫 응답', chatId: 'a1', risubardMemoryConfirmed: true },
+                        { role: 'user', data: '2번', chatId: 'u2' },
+                        { role: 'char', data: '빠진 중간 응답', chatId: 'a2' },
+                        { role: 'user', data: '3번', chatId: 'u3' },
+                        { role: 'char', data: '세번째 응답', chatId: 'a3', risubardMemoryConfirmed: true },
+                    ],
+                }],
+            }]
+            mocks.loadNarrativeMemoryWiki.mockResolvedValue({
+                mode: 'markdown', wikiPath: 'C:\\wiki',
+                health: { danglingLinks: [], unlinkedDocumentIds: [] },
+                documents: [
+                    {
+                        id: 'event.a1', type: 'event', status: 'active',
+                        title: '첫 사건', relativePath: 'events/a1.md',
+                        sourceMessageIds: ['a1'], updated: '2026-12-15T00:00:00.000Z',
+                        content: '## 첫 사건', links: [], contextMode: 'auto', contentHash: 'h1',
+                    },
+                    {
+                        id: 'event.a3', type: 'event', status: 'active',
+                        title: '셋째 사건', relativePath: 'events/a3.md',
+                        sourceMessageIds: ['a3'], updated: '2026-12-15T00:00:00.000Z',
+                        content: '## 셋째 사건', links: [], contextMode: 'auto', contentHash: 'h3',
+                    },
+                ],
+            })
+            const onBackfillMissingEvents = vi.fn(async (ids: readonly string[]) => {
+                expect(ids).toEqual(['a2'])
+                return { completed: 1, failed: 0 }
+            })
+            const onDismissMissingTurns = vi.fn(() => true)
+            mounted = mount(RisuBardMemoryWiki, {
+                target: document.body,
+                props: {
+                    open: true,
+                    characterId: 'character',
+                    chatId: 'chat',
+                    onBackfillMissingEvents,
+                    onDismissMissingTurns,
+                },
+            })
+
+            await vi.waitFor(() => expect(document.querySelector('[data-wiki-missing-turns]')).not.toBeNull())
+            const banner = document.querySelector('[data-wiki-missing-turns]')!
+            expect(banner.textContent).toContain('중간에 빠진 턴 1개가 있습니다 (2턴)')
+
+            document.querySelector<HTMLButtonElement>('[data-wiki-missing-backfill]')!.click()
+            await vi.waitFor(() => expect(document.querySelector('[data-wiki-event-backfill-result]')).not.toBeNull())
+            expect(onBackfillMissingEvents).toHaveBeenCalledTimes(1)
+            expect(document.querySelector('[data-wiki-event-backfill-result]')!.textContent)
+                .toContain('사건 1개를 보충했습니다. 캐릭터 등 정본 문서는 변경하지 않았습니다.')
         })
 
         test('status banners can be dismissed and are cleared on chat switch', () => {

@@ -11,7 +11,7 @@ import { DBState } from '../stores.svelte';
 import { alertStore, CharEmotion, selectedCharID } from "../stores.svelte";
 import { ChatTokenizer, tokenize, tokenizeNum } from "../tokenizer";
 import { language } from "../../lang";
-import { alertConfirmMultiOutcome, alertError, notifyError, notifyWarning } from "../alert";
+import { alertConfirmMultiOutcome, alertError, dismissNotify, notifyError, notifyWarning } from "../alert";
 import { countStoryReplies, shouldKeepLatestReply } from "../risubard/historyBudget";
 import { parseChatML } from "../parser/chatML";
 import { loadLoreBookV3Prompt } from "./lorebook.svelte";
@@ -272,6 +272,7 @@ async function confirmProjectedNarrativeTurn(input: {
     messages: readonly MemoryAnalysisMessage[]
     additionalAnalysis?: boolean
     historicalReanalysis?: boolean
+    eventOnly?: boolean
     excludeCanonicalDocumentIds?: readonly string[]
     /** Two or more waiting turns analyzed in one call; messages and target cover them all. */
     batch?: readonly NarrativeTurn[]
@@ -445,6 +446,7 @@ async function runNarrativeConfirmation(
                 ? { previousCanonicalReceipt } : {}),
             ...(batchTurns ? { batchTurns } : {}),
             ...(input.historicalReanalysis ? { historicalReanalysis: true } : {}),
+            ...(input.eventOnly ? { eventOnly: true } : {}),
             ...(input.excludeCanonicalDocumentIds ? {
                 excludeCanonicalDocumentIds:
                     input.excludeCanonicalDocumentIds,
@@ -454,6 +456,7 @@ async function runNarrativeConfirmation(
                     .map(({ chatId, role }) => ({ chatId, role })),
             } : {}),
         }, generationSignal)
+        const failureToastId = `bardwiki-canonical-fail:${input.characterId}:${input.chatId}`
         const retryWarning = receipt
             ? canonicalTurnFailureWarning(receipt)
             : undefined
@@ -465,6 +468,18 @@ async function runNarrativeConfirmation(
                 timestamp: Date.now(),
                 message: retryWarning,
             })
+            if (!input.eventOnly) {
+                notifyError('바드위키 정본 작업 실패 (누락 주의)', {
+                    description: `${retryWarning} 이대로 다음 턴을 진행하면 위키 정본에 누락이 생길 수 있습니다.`,
+                    source: 'bardwiki-canonical-failure',
+                    duration: 12_000,
+                    id: failureToastId,
+                    className: 'risu-toast-wiki-danger',
+                })
+            }
+        }
+        else if (!input.eventOnly) {
+            dismissNotify(failureToastId)
         }
         for (const turn of turns) {
             const message = chat?.message.find(
@@ -490,6 +505,7 @@ async function runNarrativeConfirmation(
                 else {
                     message.risubardMemoryConfirmed = true
                     delete message.risubardWikiPending
+                    delete message.risubardWikiMissingDismissed
                 }
                 if (receipt) {
                     message.risubardCanonicalReceipt = mergeCanonicalTurnReceipts(
@@ -526,6 +542,15 @@ async function runNarrativeConfirmation(
             timestamp: Date.now(),
             message: `위키 갱신 실패: ${reason || '알 수 없는 오류'}`,
         })
+        if (!input.eventOnly) {
+            notifyError('바드위키 정본 작업 실패 (누락 주의)', {
+                description: `이 턴의 위키와 정본 반영에 실패했습니다 (${reason || '알 수 없는 오류'}). 이대로 다음 턴을 진행하면 누락이 예상되니 위키에서 다시 시도해 주세요.`,
+                source: 'bardwiki-canonical-failure',
+                duration: 12_000,
+                id: `bardwiki-canonical-fail:${input.characterId}:${input.chatId}`,
+                className: 'risu-toast-wiki-danger',
+            })
+        }
         throw error
     }
     finally {
@@ -974,6 +999,90 @@ export async function reanalyzeNarrativeMessage(
         historicalReanalysis: true,
         ...projected,
     })
+}
+
+export async function backfillNarrativeEventOnly(
+    messageId: string
+): Promise<boolean> {
+    const character = DBState.db.characters[get(selectedCharID)]
+    const chat = character?.chats[character.chatPage]
+    if (!character || !chat) return false
+    const projected = projectConfirmedMemoryTurn(
+        chat.message,
+        messageId,
+        { includeConfirmed: true, ignoreOocTurns: true }
+    )
+    if (!projected) return false
+    return confirmProjectedNarrativeTurn({
+        characterId: character.chaId,
+        chatId: ensureNarrativeSessionChatId(chat, v4),
+        historicalReanalysis: true,
+        eventOnly: true,
+        ...projected,
+    })
+}
+
+export async function backfillMissingNarrativeEvents(
+    messageIds: readonly string[],
+    onProgress?: (done: number, total: number, turn: number) => void,
+    signal?: AbortSignal,
+): Promise<{ completed: number; failed: number; firstError?: string }> {
+    const character = DBState.db.characters[get(selectedCharID)]
+    const chat = character?.chats[character.chatPage]
+    if (!character || !chat) return { completed: 0, failed: 0 }
+    const requested = new Set(messageIds)
+    const ordered: Array<{ messageId: string; responseNumber: number }> = []
+    let responseNumber = 0
+    for (const message of chat.message) {
+        if (message.role === 'char' && !message.isComment) responseNumber += 1
+        if (message.role === 'char' && !message.isComment && !message.disabled
+            && typeof message.chatId === 'string' && requested.has(message.chatId)) {
+            ordered.push({ messageId: message.chatId, responseNumber })
+        }
+    }
+    const chatId = ensureNarrativeSessionChatId(chat, v4)
+    let completed = 0
+    let failed = 0
+    let firstError: string | undefined
+    for (const [index, entry] of ordered.entries()) {
+        if (signal?.aborted) break
+        onProgress?.(index, ordered.length, entry.responseNumber)
+        try {
+            const ok = await backfillNarrativeEventOnly(entry.messageId)
+            if (ok) {
+                completed += 1
+            }
+            else {
+                failed += 1
+                firstError ??= `${entry.responseNumber}턴 사건 보충 대상이 아닙니다.`
+            }
+        }
+        catch (cause) {
+            if (signal?.aborted) break
+            failed += 1
+            firstError ??= cause instanceof Error ? cause.message : String(cause)
+        }
+    }
+    onProgress?.(ordered.length, ordered.length, ordered.at(-1)?.responseNumber ?? 0)
+    if (completed > 0) {
+        announceRisuBardMemoryUpdated({ characterId: character.chaId, chatId })
+    }
+    return { completed, failed, ...(firstError ? { firstError } : {}) }
+}
+
+export function dismissMissingWikiTurns(messageIds: readonly string[]): boolean {
+    const character = DBState.db.characters[get(selectedCharID)]
+    const chat = character?.chats[character.chatPage]
+    if (!character || !chat || messageIds.length === 0) return false
+    const targets = new Set(messageIds)
+    let changed = false
+    for (const message of chat.message) {
+        if (message.role === 'char' && typeof message.chatId === 'string' && targets.has(message.chatId)) {
+            message.risubardWikiMissingDismissed = true
+            changed = true
+        }
+    }
+    return changed
 }
 
 export async function forceCurrentNarrativeWikiUpdate(): Promise<boolean | null> {

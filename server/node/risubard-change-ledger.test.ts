@@ -75,4 +75,32 @@ describe('change ledger', () => {
         const source = after.sources.find((item) => item.content.includes('카요는 기숙사'))!
         expect(source.content.indexOf('- 위치: 행방불명 (#2)')).toBeLessThan(source.content.indexOf('카요는 기숙사'))
     })
+
+    test('backfilled historical event with higher sequence but lower storyOrder never overrides later state or present time', () => {
+        const kayo = document({ id: 'kayo', type: 'character', title: '카요', content: '## 카요\n\n### 현재 상태\n카요는 서울에 있다.' })
+        const turn1 = document({
+            id: 'e1', type: 'event', title: '첫날', sequence: 1,
+            retrievalMetadata: { keywords: [], storyTime: { day: 0, precision: 'origin', evidence: 'start' } },
+            content: '## 첫날\n\n### 이야기 요약\n\n- 도착\n\n### 상태 변화\n\n- 카요 / 위치: 기숙사',
+        })
+        const turn3 = document({
+            id: 'e3', type: 'event', title: '나중', sequence: 2,
+            retrievalMetadata: { keywords: [], storyTime: { day: 5, precision: 'explicit', evidence: '5일 후' } },
+            content: '## 나중\n\n### 이야기 요약\n\n- 이동\n\n### 상태 변화\n\n- 카요 / 위치: 서울',
+        })
+        const backfilledTurn2 = document({
+            id: 'e2', type: 'event', title: '끼워넣은 사건', sequence: 31, storyOrder: 1.5,
+            retrievalMetadata: { keywords: [], storyTime: { day: 1, precision: 'explicit', evidence: '다음 날' } },
+            content: '## 끼워넣은 사건\n\n### 이야기 요약\n\n- 경유\n\n### 상태 변화\n\n- 카요 / 위치: 대전',
+        })
+        const inquired = inquireMarkdownDocuments({
+            documents: [kayo, turn1, turn3, backfilledTurn2],
+            currentInput: '카요',
+        })
+        const card = inquired.sources.find((item) => item.content.includes('카요는 서울에 있다'))!
+        expect(card.content).toContain('- 위치: 서울 (#2')
+        expect(card.content).not.toContain('- 위치: 대전')
+        // Present day stays day 5 (turn3), not day 1 (backfilledTurn2).
+        expect(card.content).not.toContain('4 days ago')
+    })
 })

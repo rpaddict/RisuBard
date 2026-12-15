@@ -292,14 +292,17 @@ export interface PresentStoryTime {
 /** Latest non-flashback dated event in story order, used to compute elapsed days for older memories. */
 export function latestPresentStoryTime(
     eventTimes: ReadonlyMap<number, MemoryStoryTime>,
+    eventOrders?: ReadonlyMap<number, number>,
 ): PresentStoryTime | undefined {
-    let latestSequence = -1
+    const rankOf = (sequence: number) => eventOrders?.get(sequence) ?? sequence
+    let latestRank = -1
     let latest: PresentStoryTime | undefined
     for (const [sequence, time] of eventTimes) {
         if (time.day === null) continue
         if (time.precision !== 'origin' && time.precision !== 'explicit' && time.precision !== 'after') continue
-        if (sequence > latestSequence) {
-            latestSequence = sequence
+        const rank = rankOf(sequence)
+        if (rank > latestRank) {
+            latestRank = rank
             latest = {
                 day: time.day,
                 precision: time.precision,
@@ -309,10 +312,11 @@ export function latestPresentStoryTime(
     }
     if (!latest) return undefined
     if (!latest.calendar) {
-        let bestCalendarSeq = -1
+        let bestCalendarRank = -1
         for (const [sequence, time] of eventTimes) {
-            if (time.day === latest.day && time.calendar && sequence > bestCalendarSeq) {
-                bestCalendarSeq = sequence
+            const rank = rankOf(sequence)
+            if (time.day === latest.day && time.calendar && rank > bestCalendarRank) {
+                bestCalendarRank = rank
                 latest = { ...latest, calendar: time.calendar }
             }
         }

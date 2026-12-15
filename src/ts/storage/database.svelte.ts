@@ -3128,6 +3128,8 @@ export interface Message{
     risubardCanonicalReceipt?: CanonicalTurnReceipt
     /** Queued for wiki analysis and not yet confirmed; reason holds the last failure. */
     risubardWikiPending?: { reason?: string, failedAt?: string }
+    /** User dismissed the missing-turn backfill banner for this turn. */
+    risubardWikiMissingDismissed?: boolean
 }
 
 export interface MessageGenerationInfo{

@@ -876,10 +876,14 @@ function registerRisuBardMemoryRoutes(app, options) {
                 'sourceMessageIds',
                 'markdown',
             ]
-            const optionalKeys = ['append', 'writingLanguage', 'retrievalMetadata']
+            const optionalKeys = ['append', 'writingLanguage', 'retrievalMetadata', 'storyOrder']
                 .filter((key) => req.body?.[key] !== undefined)
             if (!hasExactKeys(req.body, [...keys, ...optionalKeys])
                 || !validRetrievalMetadata(req.body.retrievalMetadata)
+                || (req.body.storyOrder !== undefined
+                    && (typeof req.body.storyOrder !== 'number'
+                        || !Number.isFinite(req.body.storyOrder)
+                        || req.body.storyOrder <= 0))
                 || (req.body.writingLanguage !== undefined
                     && !validWikiWritingLanguage(req.body.writingLanguage))
                 || !hasBoundedId(req.body.characterId)
