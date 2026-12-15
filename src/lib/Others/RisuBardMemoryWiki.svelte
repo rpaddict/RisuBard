@@ -2744,8 +2744,8 @@
         color: var(--risu-theme-textcolor2);
     }
     .missing-turns-banner {
-        border-color: color-mix(in srgb, var(--risu-theme-warning, #f59e0b) 45%, var(--risu-theme-darkborderc));
-        background: color-mix(in srgb, var(--risu-theme-warning, #f59e0b) 10%, var(--risu-theme-darkbg));
+        border-color: color-mix(in srgb, var(--color-warning) 45%, var(--risu-theme-darkborderc));
+        background: color-mix(in srgb, var(--color-warning) 10%, var(--risu-theme-darkbg));
     }
     .missing-turn-badge {
         display: inline-flex;
@@ -2754,9 +2754,9 @@
         border-radius: 999px;
         font-size: 0.72rem;
         font-weight: 600;
-        color: #fef3c7;
-        background: rgba(217, 119, 6, 0.35);
-        border: 1px solid rgba(245, 158, 11, 0.55);
+        color: var(--color-warning);
+        background: color-mix(in srgb, var(--color-warning) 18%, var(--risu-theme-darkbg));
+        border: 1px solid color-mix(in srgb, var(--color-warning) 50%, var(--risu-theme-darkborderc));
     }
     @media (max-width: 640px) {
     }

@@ -42,18 +42,18 @@
         font-weight: 500;
     }
     :global([data-sonner-toast].risu-toast-wiki-danger) {
-        background: #7f1d1d !important;
-        border: 1.5px solid #f87171 !important;
-        border-left: 5px solid #ef4444 !important;
-        color: #fef2f2 !important;
-        box-shadow: 0 12px 30px rgba(127, 29, 29, 0.45);
+        background: color-mix(in srgb, var(--color-danger) 28%, var(--risu-theme-darkbg)) !important;
+        border: 1.5px solid var(--color-danger) !important;
+        border-left: 5px solid var(--color-danger) !important;
+        color: var(--risu-theme-textcolor) !important;
+        box-shadow: var(--risu-shadow-floating);
     }
     :global([data-sonner-toast].risu-toast-wiki-danger .risu-toast-title) {
-        color: #ffffff !important;
+        color: var(--risu-theme-textcolor) !important;
         font-weight: 700;
     }
     :global([data-sonner-toast].risu-toast-wiki-danger .risu-toast-description) {
-        color: #fecaca !important;
+        color: color-mix(in srgb, var(--risu-theme-textcolor) 88%, var(--color-danger)) !important;
         line-height: 1.45;
     }
 </style>
