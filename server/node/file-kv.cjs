@@ -50,7 +50,11 @@ async function mapWithConcurrency(items, concurrency, mapper) {
 function writeObject(dataRoot, hash, data) {
     const directory = path.join(dataRoot, 'kv', 'objects');
     const target = path.join(directory, hash);
-    if (fs.existsSync(target)) return;
+    if (fs.existsSync(target)) {
+        try {
+            if (digest(fs.readFileSync(target)) === hash) return;
+        } catch {}
+    }
     fs.mkdirSync(directory, { recursive: true });
     const temp = path.join(directory, `.${hash}.${crypto.randomUUID()}.tmp`);
     const fd = fs.openSync(temp, 'wx', 0o600);
@@ -67,8 +71,13 @@ function writeObject(dataRoot, hash, data) {
     try {
         fs.renameSync(temp, target);
     } catch (error) {
-        if (fs.existsSync(target)) fs.unlinkSync(temp);
-        else throw error;
+        let verifiedExisting = false;
+        try { verifiedExisting = digest(fs.readFileSync(target)) === hash; } catch {}
+        if (verifiedExisting) fs.unlinkSync(temp);
+        else {
+            try { fs.unlinkSync(temp); } catch {}
+            throw error;
+        }
     }
 }
 
@@ -76,8 +85,7 @@ async function writeObjectAsync(dataRoot, hash, data) {
     const directory = path.join(dataRoot, 'kv', 'objects');
     const target = path.join(directory, hash);
     try {
-        await fsp.access(target);
-        return;
+        if (await digestAsync(await fsp.readFile(target)) === hash) return;
     } catch {}
     await fsp.mkdir(directory, { recursive: true });
     const temp = path.join(directory, `.${hash}.${crypto.randomUUID()}.tmp`);
@@ -95,10 +103,12 @@ async function writeObjectAsync(dataRoot, hash, data) {
     try {
         await fsp.rename(temp, target);
     } catch (error) {
-        try {
-            await fsp.access(target);
+        let verifiedExisting = false;
+        try { verifiedExisting = await digestAsync(await fsp.readFile(target)) === hash; } catch {}
+        if (verifiedExisting) {
             await fsp.unlink(temp);
-        } catch {
+        } else {
+            try { await fsp.unlink(temp); } catch {}
             throw error;
         }
     }
@@ -283,7 +293,13 @@ function createFileKv(options = {}) {
             // A missing object is served from a store file with the same digest, if one exists.
             return parseStoreKey(key)?.digest === entry.object ? assetStore.read(key) : null;
         }
-        if (digest(value) !== entry.object) throw new Error(`Content object checksum mismatch for ${key}`);
+        if (digest(value) !== entry.object) {
+            throw Object.assign(new Error(`Content object checksum mismatch for ${key}`), {
+                code: 'KV_CHECKSUM_MISMATCH',
+                key,
+                expectedObject: entry.object,
+            });
+        }
         return value;
     }
 

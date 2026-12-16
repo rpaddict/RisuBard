@@ -12,8 +12,10 @@ const path = require('path');
 
 const dataRoot = resolveDataRoot();
 const store = createFileKv({ dataRoot });
-if (!store.kvGet('database/database.bin') && fs.existsSync(path.join(dataRoot, 'risuai.db'))) {
-    migrateLegacySqlite({ dataRoot, store, sqlitePath: path.join(dataRoot, 'risuai.db') });
+const sqlitePath = path.join(dataRoot, 'risuai.db');
+const hasCanonical = fs.existsSync(path.join(dataRoot, 'index', 'sidebar.json'));
+if (fs.existsSync(sqlitePath) && !hasCanonical && !store.kvGet('database/database.bin')) {
+    migrateLegacySqlite({ dataRoot, store, sqlitePath });
 }
 const repository = createUserDataRepository({
     dataRoot,

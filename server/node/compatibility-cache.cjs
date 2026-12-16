@@ -35,8 +35,21 @@ function attachCompatibilityCache({ store, repository, dataRoot, enabled = false
         return rebuild(trigger);
     }
 
+    const isChecksumMismatch = error =>
+        error?.code === 'KV_CHECKSUM_MISMATCH'
+        || /^Content object checksum mismatch for /.test(String(error?.message || ''));
+
     store.kvGet = key => {
-        const value = original.kvGet(key);
+        let value;
+        try {
+            value = original.kvGet(key);
+        } catch (error) {
+            if (key === DATABASE_KEY && isChecksumMismatch(error) && hasCanonical()) {
+                console.warn(`[CompatibilityCache] Rebuilding ${DATABASE_KEY} after checksum mismatch`);
+                return rebuild('checksum-mismatch');
+            }
+            throw error;
+        }
         return value || key !== DATABASE_KEY ? value : rebuild('read');
     };
     for (const name of ['kvSize', 'kvGetUpdatedAt']) {
@@ -49,7 +62,7 @@ function attachCompatibilityCache({ store, repository, dataRoot, enabled = false
         };
     }
     store.kvCopyValue = (source, destination) => {
-        if (source === DATABASE_KEY) materialize('copy');
+        if (source === DATABASE_KEY) store.kvGet(DATABASE_KEY);
         return original.kvCopyValue(source, destination);
     };
 

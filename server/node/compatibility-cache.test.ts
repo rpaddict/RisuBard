@@ -123,4 +123,19 @@ describe('P1 regenerable compatibility cache', () => {
         expect(JSON.parse(output)).toEqual(f.database)
         expect(fs.readdirSync(path.join(f.root,'.journal'))).toEqual([])
     })
+
+    it('rebuilds and repairs a corrupted database.bin object on read and copy', async () => {
+        const f = fixture()
+        const oldEntry = JSON.parse(fs.readFileSync(path.join(f.root, 'kv/manifest.json'), 'utf8')).entries['database/database.bin']
+        fs.writeFileSync(path.join(f.root, 'kv/objects', oldEntry.object), Buffer.from('corrupt-cache-bytes'))
+
+        f.store.kvCopyValue('database/database.bin', 'database/dbbackup-repaired.bin')
+        expect(await decodeRisuSave(f.store.kvGet('database/dbbackup-repaired.bin'))).toEqual(f.database)
+        expect(await decodeRisuSave(f.store.kvGet('database/database.bin'))).toEqual(f.database)
+        expect(f.observation).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'compatibility-materialize',
+            trigger: 'checksum-mismatch',
+            outcome: 'success',
+        }))
+    })
 })
