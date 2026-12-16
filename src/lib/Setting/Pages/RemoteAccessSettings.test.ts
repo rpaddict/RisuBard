@@ -10,7 +10,8 @@ vi.mock('src/lang', () => ({
     }
 }))
 vi.mock('src/ts/globalApi.svelte', () => ({ forageStorage: { createAuth: async () => 'test-auth' } }))
-vi.mock('src/ts/alert', () => ({ alertConfirm: async () => true }))
+vi.mock('src/ts/alert', () => ({ alertConfirm: async () => true, alertInput: async () => '' }))
+vi.mock('src/ts/storage/nodeStorage', () => ({ digestPassword: async (pw: string) => `hashed:${pw}` }))
 vi.mock('src/ts/secureContext', () => ({ isSecureContext: true }))
 vi.mock('qrcode', () => ({ default: { toDataURL: async () => 'data:image/png;base64,test' } }))
 
