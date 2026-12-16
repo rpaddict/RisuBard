@@ -85,6 +85,7 @@ const { spawn, execSync } = require('child_process');
 const os = require('os');
 const { Readable, Transform } = require('stream');
 const { createProxyAbortController } = require('./proxy-abort-controller.cjs');
+const { classifyProxyError, createProxyErrorLogThrottle } = require('./proxy-error.cjs');
 
 // Install process-level error handlers before any other init so early crashes get logged.
 installProcessHandlers();
@@ -3286,6 +3287,8 @@ async function checkAuth(req, res, returnOnlyStatus = false, {allowExpired = fal
     }
 }
 
+const proxyLoopbackRefusedLogThrottle = createProxyErrorLogThrottle();
+
 const reverseProxyFunc = async (req, res, next) => {
     if(!await checkAuth(req, res)){
         return;
@@ -3388,6 +3391,28 @@ const reverseProxyFunc = async (req, res, next) => {
                     error: timeoutMs
                         ? `Proxy request timed out after ${timeoutMs}ms`
                         : 'Proxy request aborted'
+                });
+            } else {
+                res.end();
+            }
+            return;
+        }
+        const classified = classifyProxyError(err, urlParam);
+        if (classified.handled) {
+            if (classified.isLoopbackRefused) {
+                const throttleKey = `${req.method} ${urlParam} ${classified.code}`;
+                const { emit, suppressed } = proxyLoopbackRefusedLogThrottle.shouldLog(throttleKey);
+                if (emit) {
+                    const repeatNote = suppressed > 0 ? ` (${suppressed} similar attempt(s) suppressed)` : '';
+                    logger.warn(`[Proxy] ${req.method} ${urlParam} unreachable (${classified.code}; local service is not running)${repeatNote}`);
+                }
+            } else {
+                logger.error(`[Proxy] ${req.method} ${urlParam}`, err);
+            }
+            if (!res.headersSent) {
+                res.status(classified.status).json({
+                    error: classified.message,
+                    code: classified.code,
                 });
             } else {
                 res.end();
@@ -3681,22 +3706,57 @@ modelJobs.registerRoutes(app, { auth: checkProxyAuth });
 //     }
 // })
 
+function getServerBindHost() {
+    return String(process.env.RISUBARD_HOST || '').trim() || '127.0.0.1';
+}
+
+function isLoopbackAddress(remote) {
+    const addr = String(remote || '').trim();
+    return addr === '::1' || addr.startsWith('127.') || addr.startsWith('::ffff:127.');
+}
+
+// The sidebar's stop button and local auto-auth both need to verify loopback hosts.
+// The tunnel and the dev proxy also connect from loopback, so Host/Origin checks matter.
+function isLoopbackHostname(hostname) {
+    const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    return host === 'localhost' || host === '::1' || host.startsWith('127.');
+}
+
+function isLocalAutoAuthAllowed(req) {
+    if (password !== '') return false;
+    if (!isLoopbackHostname(getServerBindHost())) return false;
+    if (tunnelStatus !== 'off') return false;
+    if (!isLoopbackAddress(req.socket?.remoteAddress)) return false;
+    if (req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']) return false;
+    const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+    if (hostHeader) {
+        let reqHostname = '';
+        try { reqHostname = new URL(`http://${hostHeader}`).hostname; } catch { return false; }
+        if (!isLoopbackHostname(reqHostname)) return false;
+    }
+    return true;
+}
+
 app.get('/api/test_auth', async(req, res) => {
 
     if(!password){
-        res.send({status: 'unset'})
+        if (isLocalAutoAuthAllowed(req)) {
+            res.send({status: 'success', token: createServerJwt(), passwordSet: false})
+        } else {
+            res.send({status: 'unset'})
+        }
     }
     else if(!await checkAuth(req, res, true)){
         // JWT missing/invalid – fall back to session cookie (survives page refresh)
         const sessionToken = parseSessionCookie(req)
         if (sessionToken && (sessions.get(sessionToken) ?? 0) > Date.now()) {
-            res.send({status: 'success', token: createServerJwt()})
+            res.send({status: 'success', token: createServerJwt(), passwordSet: true})
         } else {
             res.send({status: 'incorrect'})
         }
     }
     else{
-        res.send({status: 'success', token: createServerJwt()})
+        res.send({status: 'success', token: createServerJwt(), passwordSet: true})
     }
 })
 
@@ -7819,12 +7879,16 @@ app.get('/api/tunnel/status', async (req, res) => {
         url: tunnelUrl,
         error: tunnelError,
         platform: process.platform,
+        passwordSet: password !== '',
     });
 });
 
 app.post('/api/tunnel/start', async (req, res) => {
     if (!await checkAuth(req, res)) return;
     if (TUNNEL_DISABLED) return res.status(403).json({ error: 'Tunnel is disabled via RISU_TUNNEL_DISABLED' });
+    if (!password) {
+        return res.status(400).json({ error: 'Password must be set before starting remote access.', code: 'PASSWORD_REQUIRED' });
+    }
     if (tunnelStatus === 'running' || tunnelStatus === 'starting' || tunnelStatus === 'downloading') {
         return res.status(409).json({ error: 'Tunnel is already ' + tunnelStatus });
     }
@@ -7963,14 +8027,9 @@ app.post('/api/local-shutdown', (req, res) => {
 // The sidebar's stop button. The tunnel and the dev proxy also connect from loopback,
 // so the page itself must be open on a loopback address: a phone or tunnel user cannot
 // start the server again and must not be able to stop it.
-function isLoopbackHostname(hostname) {
-    const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-    return host === 'localhost' || host === '::1' || host.startsWith('127.');
-}
 app.post('/api/shutdown-from-browser', async (req, res) => {
     if (!await checkAuth(req, res)) return;
-    const remote = req.socket.remoteAddress || '';
-    const loopback = remote === '::1' || remote.startsWith('127.') || remote.startsWith('::ffff:127.');
+    const loopback = isLoopbackAddress(req.socket.remoteAddress);
     let originHost = '';
     try { originHost = new URL(String(req.headers.origin || '')).hostname; } catch {}
     if (!loopback || !isLoopbackHostname(originHost)) {
@@ -8041,7 +8100,7 @@ async function startServer() {
         // Listen on this computer only by default. Without a host Node binds every
         // network card, which lets other devices reach the server and its API keys.
         // Set RISUBARD_HOST=0.0.0.0 (or a LAN address) to open it on purpose.
-        const host = String(process.env.RISUBARD_HOST || '').trim() || '127.0.0.1';
+        const host = getServerBindHost();
         const httpsOptions = await getHttpsOptions();
         let server;
 

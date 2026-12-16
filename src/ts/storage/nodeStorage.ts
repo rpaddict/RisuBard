@@ -1553,7 +1553,7 @@ export class NodeStorage{
 
 }
 
-async function digestPassword(message:string) {
+export async function digestPassword(message:string) {
     const res = await fetch('/api/crypto', {
         body: JSON.stringify({
             data: message

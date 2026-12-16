@@ -2,7 +2,8 @@
     import { language } from "src/lang";
     import SettingPage from "src/lib/UI/GUI/SettingPage.svelte";
     import { forageStorage } from "src/ts/globalApi.svelte";
-    import { alertConfirm } from "src/ts/alert";
+    import { alertConfirm, alertInput } from "src/ts/alert";
+    import { digestPassword } from "src/ts/storage/nodeStorage";
     import { isSecureContext } from "src/ts/secureContext";
     import ShButton from "src/lib/UI/GUI/ShButton.svelte";
     import ShInput from "src/lib/UI/GUI/ShInput.svelte";
@@ -16,6 +17,7 @@
     let qrDataUrl = $state<string | null>(null);
     let copied = $state(false);
     let platform = $state<string | null>(null);
+    let passwordSet = $state<boolean>(true);
     let pollTimer: ReturnType<typeof setInterval> | null = null;
 
     async function authHeaders() {
@@ -34,6 +36,9 @@
             if (destroyed) return;
 
             platform = data.platform ?? null;
+            if (typeof data.passwordSet === 'boolean') {
+                passwordSet = data.passwordSet;
+            }
             if (data.disabled) {
                 status = 'disabled';
             } else {
@@ -70,10 +75,30 @@
         }
     }
 
+    async function ensurePasswordBeforeTunnel(): Promise<boolean> {
+        if (passwordSet) return true;
+        const raw = await alertInput(language.setNodePassword);
+        if (destroyed) return false;
+        if (typeof raw !== 'string' || !raw.trim()) return false;
+        const hashed = await digestPassword(raw);
+        const res = await fetch('/api/set_password', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ password: hashed }),
+        });
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({ error: 'Failed to set password' }));
+            throw new Error(data.error || 'Failed to set password');
+        }
+        passwordSet = true;
+        return true;
+    }
+
     async function startTunnel() {
-        status = 'starting';
         tunnelError = null;
         try {
+            if (!await ensurePasswordBeforeTunnel()) return;
+            status = 'starting';
             const res = await fetch('/api/tunnel/start', {
                 method: 'POST',
                 headers: await authHeaders(),
