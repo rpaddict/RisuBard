@@ -103,7 +103,11 @@
         }
     });
 </script>
-<SettingPage title={language.chatBot} showTitle={!embedded}>
+<SettingPage
+    title={language.settingsWorkspace.aiWorkspace.sections['legacy-model'].title}
+    description={language.settingsWorkspace.aiWorkspace.sections['legacy-model'].description}
+    showTitle={!embedded}
+>
 <ShAlert variant="info" className="mb-4">
     {#snippet icon()}<InfoIcon />{/snippet}
     {language.botSettingsPresetMovedDesc}
@@ -118,7 +122,7 @@
     { label: language.model, value: 0 },
     { label: language.parameters, value: 1 },
     { label: language.customModels, value: 2 },
-]} bind:selected={$BotSubmenuIndex} />
+]} bind:selected={$BotSubmenuIndex} variant="prominent" />
 
 {#if $BotSubmenuIndex === 0}
     <ShAlert variant="warning" className="mt-4">

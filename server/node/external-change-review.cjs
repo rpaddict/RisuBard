@@ -8,18 +8,19 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { refreshChecksum } = require('./file-store.cjs');
-const { splitSecrets, COLLECTIONS } = require('./user-data-repository.cjs');
+const { refreshChecksum, resolveInside } = require('./file-store.cjs');
+const { splitSecrets, COLLECTIONS, stableId } = require('./user-data-repository.cjs');
 
 const TEXT_LIMIT = 200_000;
 const IGNORED_FIELDS = new Set(['chats', 'chatPage']);
 const COLLECTION_KINDS = { botPresets: 'preset', modules: 'module', personas: 'persona', loreBook: 'lorebook' };
 const SETTINGS_EXCLUDED = new Set(['characters', ...COLLECTIONS.map(([legacyName]) => legacyName)]);
 const SECRET_MASK = '••••••';
-// Collections whose edited items replace the app copy in place, without a page reload.
+// Collections whose edited, added or removed items update the app copy in place, without a page reload.
 const IN_PLACE = {
-    lorebooks: { legacyName: 'loreBook', directory: 'lorebooks', kind: 'lorebook', loreField: 'data' },
-    modules: { legacyName: 'modules', directory: 'modules', kind: 'module', loreField: 'lorebook' },
+    lorebooks: { legacyName: 'loreBook', directory: 'lorebooks', kind: 'lorebook', loreField: 'data', prefix: 'lorebook' },
+    modules: { legacyName: 'modules', directory: 'modules', kind: 'module', loreField: 'lorebook', prefix: 'module' },
+    personas: { legacyName: 'personas', directory: 'personas', kind: 'persona', loreField: null, prefix: 'persona' },
 };
 const IN_PLACE_KINDS = new Set(['character', ...Object.values(IN_PLACE).map(collection => collection.kind)]);
 const toPosix = value => String(value).split(path.sep).join('/');
@@ -39,6 +40,25 @@ function describeJsonError(text, error) {
     return `line ${line}, column ${column}: ${reason}`;
 }
 
+function findDisallowedKey(value) {
+    const seen = new Set();
+    const stack = [value];
+    while (stack.length) {
+        const current = stack.pop();
+        if (!current || typeof current !== 'object' || seen.has(current)) continue;
+        seen.add(current);
+        if (Array.isArray(current)) {
+            for (const item of current) stack.push(item);
+            continue;
+        }
+        for (const key of Object.keys(current)) {
+            if (key === '__proto__' || key === 'prototype' || key === 'constructor') return key;
+            stack.push(current[key]);
+        }
+    }
+    return null;
+}
+
 // Read one canonical file without blessing its checksum. By default only files
 // whose bytes no longer match their .sha256 sidecar are returned.
 function readEdited(root, relativePath, { all = false } = {}) {
@@ -55,6 +75,8 @@ function readEdited(root, relativePath, { all = false } = {}) {
     try {
         const value = JSON.parse(text);
         if (!isPlainObject(value)) return { path: relativePath, error: 'JSON root must be an object' };
+        const badKey = findDisallowedKey(value);
+        if (badKey) return { path: relativePath, error: `"${badKey}" is not allowed` };
         return { path: relativePath, value };
     } catch (error) {
         return { path: relativePath, error: describeJsonError(text, error) };
@@ -129,7 +151,12 @@ function createExternalChangeReview({ repository, dataRoot }) {
             const edited = read(toPosix(repository.collectionItemPath(collection.directory, id)));
             return edited ? [{ id, ...edited }] : [];
         });
-        return { characters, lorebooks: items(IN_PLACE.lorebooks), modules: items(IN_PLACE.modules) };
+        return {
+            characters,
+            lorebooks: items(IN_PLACE.lorebooks),
+            modules: items(IN_PLACE.modules),
+            personas: items(IN_PLACE.personas),
+        };
     }
 
     // Summarize differences between the app database and the edited files.
@@ -157,7 +184,12 @@ function createExternalChangeReview({ repository, dataRoot }) {
             const directory = repository.characterDirectoryPath(summary.id);
             return directory ? { id: summary.id, directory: toPosix(directory) } : null;
         }).filter(Boolean);
-        const reviewed = new Set([...review.files.characters, ...review.files.lorebooks, ...review.files.modules].map(file => file.path));
+        const reviewed = new Set([
+            ...review.files.characters,
+            ...(review.files.lorebooks || []),
+            ...(review.files.modules || []),
+            ...(review.files.personas || []),
+        ].map(file => file.path));
         const compared = new Set([
             ...owners.map(owner => `${owner.directory}/metadata.json`),
             ...Object.values(IN_PLACE).flatMap(collection => (index.collections?.[collection.legacyName] || [])
@@ -165,20 +197,29 @@ function createExternalChangeReview({ repository, dataRoot }) {
         ]);
         const changes = [...review.changes];
         const errors = [...review.errors];
+        const files = {
+            characters: [...review.files.characters],
+            lorebooks: [...(review.files.lorebooks || [])],
+            modules: [...(review.files.modules || [])],
+            personas: [...(review.files.personas || [])],
+        };
         const seen = new Set();
         for (const file of changed) {
-            // Characters and lorebooks were compared above; identical ones need nothing.
+            // In-place entities were compared above; identical ones need nothing.
             // Without app state nothing was compared, so every file is listed.
             if (reviewed.has(file.path) || (appDb && file.status === 'changed' && compared.has(file.path))) continue;
             const described = describeFile(file, appDb, index, owners);
             if (described.error) errors.push(described.error);
             else if (!seen.has(described.id)) {
                 seen.add(described.id);
-                changes.push(described);
+                const { inPlaceFile, ...change } = described;
+                changes.push(change);
+                if (inPlaceFile) files[inPlaceFile.collectionKey].push(inPlaceFile);
             }
         }
-        const reload = changes.some(change => change.status || !IN_PLACE_KINDS.has(change.kind));
-        return { ...review, changes, errors, paths: changed.map(file => file.path), reload };
+        const reload = changes.some(change => (change.status && !change.inPlace) || !IN_PLACE_KINDS.has(change.kind));
+        const addedPaths = changed.filter(file => file.status === 'added').map(file => file.path);
+        return { ...review, files, changes, errors, paths: changed.map(file => file.path), addedPaths, reload };
     }
 
     function describeFile(file, appDb, index, owners) {
@@ -204,9 +245,40 @@ function createExternalChangeReview({ repository, dataRoot }) {
         const collection = COLLECTIONS.find(([, directory]) => relativePath.startsWith(`${directory}/`));
         if (collection) {
             const [legacyName, directory] = collection;
-            const appIndex = (index.collections?.[legacyName] || [])
+            const existingIds = index.collections?.[legacyName] || [];
+            const appIndex = existingIds
                 .findIndex(id => toPosix(repository.collectionItemPath(directory, id)) === relativePath);
             const app = appIndex >= 0 ? appDb?.[legacyName]?.[appIndex] : undefined;
+            const inPlaceEntry = Object.entries(IN_PLACE).find(([, col]) =>
+                path.posix.dirname(relativePath) === col.directory && relativePath.endsWith('.json'));
+            if (inPlaceEntry && appDb) {
+                const [collectionKey, col] = inPlaceEntry;
+                const fileId = path.posix.basename(relativePath, '.json');
+                if (status === 'added' && external) {
+                    const validId = stableId(fileId, col.prefix) === fileId
+                        && (!external.id || (typeof external.id === 'string' && stableId(external.id, col.prefix) === fileId));
+                    if (validId) {
+                        const normalized = external.id ? external : { ...external, id: fileId };
+                        return {
+                            ...base,
+                            kind: col.kind,
+                            name: external.name || fileId,
+                            fields: [],
+                            inPlace: true,
+                            inPlaceFile: { collectionKey, id: fileId, path: relativePath, status: 'added', value: normalized },
+                        };
+                    }
+                } else if (status === 'removed' && appIndex >= 0 && app) {
+                    return {
+                        ...base,
+                        kind: col.kind,
+                        name: app.name || fileId,
+                        fields: [],
+                        inPlace: true,
+                        inPlaceFile: { collectionKey, id: existingIds[appIndex], path: relativePath, status: 'removed', index: appIndex },
+                    };
+                }
+            }
             return {
                 ...base, kind: COLLECTION_KINDS[legacyName],
                 name: external?.name || app?.name || path.posix.basename(relativePath, '.json'),
@@ -251,7 +323,7 @@ function createExternalChangeReview({ repository, dataRoot }) {
                 const fields = [...new Set([...Object.keys(app), ...Object.keys(file.value)])]
                     .filter(field => field !== loreField && !same(app[field], file.value[field]))
                     .map(field => ({ field, before: textOf(app[field]), after: textOf(file.value[field]) }));
-                const lore = same(app[loreField], file.value[loreField]) ? null : diffLore(app[loreField], file.value[loreField]);
+                const lore = loreField && !same(app[loreField], file.value[loreField]) ? diffLore(app[loreField], file.value[loreField]) : null;
                 changes.push({ kind, id: file.id, index: appIndex, name: file.value.name || app.name || '', path: file.path, fields, lore });
             }
         }
@@ -263,6 +335,7 @@ function createExternalChangeReview({ repository, dataRoot }) {
                 characters: files.characters.filter(file => relevant.has(file.path)),
                 lorebooks: (files.lorebooks || []).filter(file => relevant.has(file.path)),
                 modules: (files.modules || []).filter(file => relevant.has(file.path)),
+                personas: (files.personas || []).filter(file => relevant.has(file.path)),
             },
         };
     }
@@ -279,12 +352,73 @@ function createExternalChangeReview({ repository, dataRoot }) {
             next.characters[index] = { ...incoming, chats, chatPage };
         }
         const collections = repository.loadSidebarIndex().collections || {};
-        for (const [name, { legacyName }] of Object.entries(IN_PLACE)) {
+        const previousSelectedPersona = Number.isInteger(appDb?.selectedPersona) ? appDb.selectedPersona : 0;
+        const previousSelectedPersonaId = (collections.personas || [])[previousSelectedPersona]
+            ?? appDb?.personas?.[previousSelectedPersona]?.id
+            ?? null;
+        let activePersonaChanged = false;
+        for (const [name, { legacyName, prefix }] of Object.entries(IN_PLACE)) {
+            const entries = review.files[name] || [];
+            if (!entries.length) continue;
+            if (!Array.isArray(next[legacyName])) next[legacyName] = [];
             const order = collections[legacyName] || [];
-            for (const file of review.files[name] || []) {
+            const removedIndices = new Set();
+            for (const file of entries) {
                 if (file.error) continue;
+                if (file.status === 'removed') {
+                    const index = Number.isInteger(file.index) ? file.index : order.indexOf(file.id);
+                    if (index >= 0 && index < next[legacyName].length) removedIndices.add(index);
+                    continue;
+                }
+                if (file.status === 'added') continue;
                 const index = order.indexOf(file.id);
-                if (index >= 0 && next[legacyName]?.[index]) next[legacyName][index] = file.value;
+                if (index >= 0 && next[legacyName][index]) {
+                    next[legacyName][index] = file.value;
+                    if (legacyName === 'personas' && index === previousSelectedPersona) activePersonaChanged = true;
+                }
+            }
+            if (removedIndices.size) {
+                next[legacyName] = next[legacyName].filter((_, index) => !removedIndices.has(index));
+            }
+            for (const file of entries) {
+                if (file.error || file.status !== 'added') continue;
+                const existingIndex = next[legacyName].findIndex(item => item && stableId(item.id, prefix) === file.id);
+                if (existingIndex >= 0) {
+                    next[legacyName][existingIndex] = file.value;
+                    if (legacyName === 'personas' && existingIndex === previousSelectedPersona) activePersonaChanged = true;
+                } else {
+                    next[legacyName].push(file.value);
+                }
+            }
+        }
+        if ((review.files.personas || []).length) {
+            const personas = Array.isArray(next.personas) ? next.personas : [];
+            let nextSelected = previousSelectedPersona;
+            let selectionMovedToOtherPersona = false;
+            if (previousSelectedPersonaId) {
+                const matchedIndex = personas.findIndex(item => item && (
+                    item.id === previousSelectedPersonaId || stableId(item.id, 'persona') === previousSelectedPersonaId
+                ));
+                if (matchedIndex >= 0) {
+                    nextSelected = matchedIndex;
+                } else {
+                    nextSelected = personas.length > 0 ? Math.min(Math.max(previousSelectedPersona, 0), personas.length - 1) : 0;
+                    selectionMovedToOtherPersona = true;
+                }
+            } else {
+                nextSelected = personas.length > 0 ? Math.min(Math.max(previousSelectedPersona, 0), personas.length - 1) : 0;
+            }
+            if (typeof next.selectedPersona === 'number' || nextSelected !== previousSelectedPersona) {
+                next.selectedPersona = nextSelected;
+            }
+            if (activePersonaChanged || selectionMovedToOtherPersona) {
+                const active = personas[nextSelected];
+                if (active) {
+                    next.username = active.name ?? '';
+                    next.userIcon = active.icon ?? '';
+                    next.personaPrompt = active.personaPrompt ?? '';
+                    next.userNote = active.note ?? '';
+                }
             }
         }
         return next;
@@ -293,8 +427,9 @@ function createExternalChangeReview({ repository, dataRoot }) {
     // Keep a copy of discarded external files before the app version replaces them.
     const reviewedPaths = review => [...new Set([
         ...review.files.characters.map(file => file.path),
-        ...review.files.lorebooks.map(file => file.path),
+        ...(review.files.lorebooks || []).map(file => file.path),
         ...(review.files.modules || []).map(file => file.path),
+        ...(review.files.personas || []).map(file => file.path),
         ...(review.paths || []),
     ])];
 
@@ -310,6 +445,15 @@ function createExternalChangeReview({ repository, dataRoot }) {
             fs.copyFileSync(source, destination);
         }
         return path.relative(dataRoot, target).split(path.sep).join('/');
+    }
+
+    // Remove newly added external files after backup() when the user keeps the app version.
+    function discardAdded(review) {
+        for (const relativePath of review.addedPaths || []) {
+            const target = resolveInside(dataRoot, relativePath);
+            fs.rmSync(target, { force: true });
+            fs.rmSync(`${target}.sha256`, { force: true });
+        }
     }
 
     // The reviewed bytes become the transaction baseline, so the decided
@@ -331,7 +475,7 @@ function createExternalChangeReview({ repository, dataRoot }) {
         reloadOnAccept: Boolean(review.reload),
     };
 
-    return { inspect, applyExternal, backup, acknowledge, publicReview, clear: () => { cache = null; } };
+    return { inspect, applyExternal, backup, discardAdded, acknowledge, publicReview, clear: () => { cache = null; } };
 }
 
 module.exports = { createExternalChangeReview, diffCharacter, diffLore, readEdited };

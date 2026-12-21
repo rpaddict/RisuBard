@@ -22,6 +22,7 @@
     import { countChatTurns, createMemorySaveSlot, deleteMemorySaveSlot, latestChatMessageId, listMemorySaveSlots, prepareMemorySaveLoad, shouldConfirmMemorySaveLoad, updateMemorySaveSlotMeta, type MemorySaveSlotSummary, type StoryNodeTag } from 'src/ts/risubard/memorySaveSlots';
     import { autoSaveId, classifyMemorySaveId, normalizeAutosaveInterval, normalizeAutosaveRetention, obsoleteAutosaveIds, quickSaveId, shouldCreateAutosave } from 'src/ts/risubard/memorySavePolicy';
     import { computeChatStoryFingerprint, hasUnsavedStoryProgress, isTreeNodeSlot, resolveBranchParentForCurrentState, resolveCheckpointSaveTarget, resolveSwitchAutoParkAction, shouldShowLiveTreeNode } from 'src/ts/risubard/storyTreeState';
+    import { resolveNewTreeCheckpointMeta } from 'src/ts/risubard/storyTreeLayout';
     import { isWikiGenerating } from 'src/ts/risubard/wikiGenerationState';
     import { resolveChatTextSurface } from 'src/ts/gui/textTheme';
     import { chatGenKey, generationStates } from 'src/ts/process/generationState';
@@ -162,10 +163,14 @@
                             currentTurnCount: countChatTurns(chat.message),
                         })
                     }
-                    if(!existingSlots.some(isTreeNodeSlot)){
-                        nodeTag ??= 'main'
-                        isMainPath ??= true
-                    }
+                    const resolvedMeta = resolveNewTreeCheckpointMeta({
+                        existingSlots,
+                        parentSaveId,
+                        requestedNodeTag: nodeTag,
+                        requestedIsMainPath: isMainPath,
+                    })
+                    nodeTag = resolvedMeta.nodeTag
+                    isMainPath = resolvedMeta.isMainPath
                 }
             }
             const saved = await createMemorySaveSlot({
@@ -219,6 +224,7 @@
                     saveId: target.saveId,
                     nodeRole: 'checkpoint',
                     nodeTag: payload.nodeTag,
+                    ...(payload.nodeTag === 'main' ? { isMainPath: true } : {}),
                     ...(payload.name ? { name: payload.name } : {}),
                     ...(payload.memo ? { memo: payload.memo } : {}),
                     fetchImpl: fetch,
@@ -231,6 +237,7 @@
                     name: payload.name,
                     nodeRole: 'checkpoint',
                     nodeTag: payload.nodeTag,
+                    ...(payload.nodeTag === 'main' ? { isMainPath: true } : {}),
                     memo: payload.memo,
                     parentSaveId: target.parentSaveId,
                 })

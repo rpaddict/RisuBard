@@ -135,7 +135,10 @@ describe('RisuBard mode settings', () => {
         expect(sectionIds.map((id) => settingsData.indexOf(`id: '${id}'`)))
             .toEqual([...sectionIds.map((id) => settingsData.indexOf(`id: '${id}'`))].sort((a, b) => a - b))
         expect(sectionIds.every((id) => settingsData.includes(`id: '${id}'`))).toBe(true)
-        expect(commonPage).toContain('risuBardCommonSettingsItems')
+        expect(commonPage).toContain('risuBardResponseItems')
+        expect(commonPage).toContain('risuBardWikiAnalysisItems')
+        expect(commonPage).toContain('risuBardWikiWritingItems')
+        expect(commonPage).toContain('<RisuBardWikiPromptSettings')
         expect(commonPage).not.toContain('layout="stacked"')
         expect(settingsData).toContain("componentId: 'RisuBardArcPlotterPresets'")
         expect(settingsData).toContain("helpKey: 'risuBardArcPlotter'")
@@ -152,7 +155,7 @@ describe('RisuBard mode settings', () => {
     })
 
     test('exposes one shared canonical writing style page', () => {
-        expect(commonPage).toContain('<SettingRenderer items={section.items}')
+        expect(commonPage).toContain('<SettingRenderer items={risuBardWikiWritingItems}')
         expect(databaseSource).toContain('risuBardCanonicalWritingStyle?:')
         expect(databaseSource).toContain('risuBardCanonicalCustomStyle?: string')
         expect(settingsData).toContain("bindKey: 'risuBardCanonicalWritingStyle'")

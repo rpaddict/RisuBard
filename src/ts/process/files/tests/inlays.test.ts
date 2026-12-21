@@ -3,11 +3,13 @@ import { NodeStorage } from 'src/ts/storage/nodeStorage'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import type { InlayAsset } from '../inlays'
 import {
+    createInlayImage,
     getInlayAsset,
     getInlayAssetBlob,
     getCharacterChatIndex,
     listInlayAssets,
     listInlayExplorerItems,
+    parseInlayImageInput,
     postInlayAsset,
     removeInlayAsset,
     setInlayAsset,
@@ -22,12 +24,14 @@ import {
 const fakeCtx = {
     drawImage: vi.fn(),
 }
+const canvasToBlobCalls: Array<{ type?: string; quality?: number }> = []
 const origCreateElement = document.createElement.bind(document)
 vi.spyOn(document, 'createElement').mockImplementation((tag: string, options?: any) => {
     const el = origCreateElement(tag, options)
     if (tag === 'canvas') {
         ;(el as HTMLCanvasElement).getContext = (() => fakeCtx) as any
-        ;(el as HTMLCanvasElement).toBlob = ((cb: BlobCallback, type?: string) => {
+        ;(el as HTMLCanvasElement).toBlob = ((cb: BlobCallback, type?: string, quality?: number) => {
+            canvasToBlobCalls.push({ type, quality })
             cb(new Blob(['fake-image'], { type: type || 'image/png' }))
         }) as any
     }
@@ -144,6 +148,7 @@ function makeImage(w: number, h: number): HTMLImageElement {
 
 beforeEach(() => {
     vi.clearAllMocks()
+    canvasToBlobCalls.length = 0
     nodeStorageMap.clear()
     inlayMetaMap.clear()
     getDatabaseMock.mockReturnValue({ characters: [] })
@@ -693,4 +698,103 @@ describe('set -> remove -> get', () => {
             }),
         )
     }, 15_000)
+})
+
+function makePngHeaderBytes(width: number, height: number): Uint8Array {
+    // 8-byte PNG signature + 4-byte IHDR length + 'IHDR' + width + height + trailing marker bytes
+    const bytes = new Uint8Array(32)
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+    bytes.set([0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52], 8)
+    bytes[16] = (width >>> 24) & 0xff
+    bytes[17] = (width >>> 16) & 0xff
+    bytes[18] = (width >>> 8) & 0xff
+    bytes[19] = width & 0xff
+    bytes[20] = (height >>> 24) & 0xff
+    bytes[21] = (height >>> 16) & 0xff
+    bytes[22] = (height >>> 8) & 0xff
+    bytes[23] = height & 0xff
+    bytes.set([0x45, 0x58, 0x49, 0x46, 0xde, 0xad, 0xbe, 0xef], 24)
+    return bytes
+}
+
+describe('parseInlayImageInput and createInlayImage', () => {
+    test('rejects invalid input types with upstream-compatible error for feature probes', () => {
+        expect(() => parseInlayImageInput(null)).toThrow('data must be a Uint8Array or an image data URI string')
+        expect(() => parseInlayImageInput(undefined)).toThrow('data must be a Uint8Array or an image data URI string')
+        expect(() => parseInlayImageInput('https://example.com/image.png')).toThrow('data must be a Uint8Array or an image data URI string')
+        expect(() => parseInlayImageInput('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toThrow('Unsupported image format')
+        expect(() => parseInlayImageInput(new Uint8Array())).toThrow('Inlay image data must not be empty')
+    })
+
+    test('parses Uint8Array and base64 image data URI inputs', () => {
+        const pngBytes = makePngHeaderBytes(640, 480)
+        const parsedBytes = parseInlayImageInput(pngBytes, { name: 'argon_1.png', ext: 'png' })
+        expect(parsedBytes).toMatchObject({ ext: 'png', mimeType: 'image/png', name: 'argon_1.png' })
+        expect(parsedBytes.bytes).toBe(pngBytes)
+
+        const b64 = Buffer.from(pngBytes).toString('base64')
+        const parsedUri = parseInlayImageInput(`data:image/png;base64,${b64}`, { name: 'from-uri.png' })
+        expect(parsedUri).toMatchObject({ ext: 'png', mimeType: 'image/png', name: 'from-uri.png' })
+        expect(Array.from(parsedUri.bytes)).toEqual(Array.from(pngBytes))
+    })
+
+    test('preserves raw bytes and dimensions without canvas recompression when inlayImageLossless is true', async () => {
+        getDatabaseMock.mockReturnValue({ characters: [], inlayImageLossless: true })
+        const pngBytes = makePngHeaderBytes(832, 1216)
+        const parsed = parseInlayImageInput(pngBytes, { name: 'argon_1_42.png', ext: 'png' })
+
+        const id = await createInlayImage(parsed, { charId: 'char-a', chatId: 'chat-a' })
+
+        expect(id).toBe('test-uuid-1234')
+        expect(fakeCtx.drawImage).not.toHaveBeenCalled()
+        expect(inlayMetaMap.get(id)).toMatchObject({ charId: 'char-a', chatId: 'chat-a' })
+
+        const stored = await getInlayAssetBlob(id)
+        expect(stored).toMatchObject({
+            ext: 'png',
+            name: 'argon_1_42.png',
+            type: 'image',
+            width: 832,
+            height: 1216,
+        })
+        const storedBytes = new Uint8Array(await (stored!.data as Blob).arrayBuffer())
+        expect(Array.from(storedBytes)).toEqual(Array.from(pngBytes))
+    })
+
+    test('recompresses to WebP 0.85 within 1MP by default when inlayImageLossless is false', async () => {
+        getDatabaseMock.mockReturnValue({ characters: [], inlayImageLossless: false })
+        const originalImage = globalThis.Image
+        class MockDecodedImage {
+            width = 2048
+            height = 2048
+            onload: (() => void) | null = null
+            onerror: (() => void) | null = null
+            set src(_value: string) {
+                queueMicrotask(() => this.onload?.())
+            }
+        }
+        ;(globalThis as any).Image = MockDecodedImage
+
+        try {
+            const pngBytes = makePngHeaderBytes(2048, 2048)
+            const parsed = parseInlayImageInput(pngBytes, { name: 'omni_shot.png' })
+            const id = await createInlayImage(parsed, { charId: 'char-b', chatId: 'chat-b' })
+
+            expect(id).toBe('test-uuid-1234')
+            expect(fakeCtx.drawImage).toHaveBeenCalled()
+            expect(canvasToBlobCalls).toEqual([{ type: 'image/webp', quality: 0.85 }])
+            expect(inlayMetaMap.get(id)).toMatchObject({ charId: 'char-b', chatId: 'chat-b' })
+
+            const stored = await getInlayAssetBlob(id)
+            expect(stored).toMatchObject({
+                ext: 'webp',
+                name: 'omni_shot.png',
+                type: 'image',
+                width: 1024,
+                height: 1024,
+            })
+        } finally {
+            ;(globalThis as any).Image = originalImage
+        }
+    })
 })

@@ -21,8 +21,8 @@ const authoredPalettes = [
     ...['red', 'yellow', 'green', 'blue', 'indigo', 'purple', 'pink'].flatMap((color) => [
         {
             file: 'src/lib/SideBars/SideChatList.svelte',
-            expression: `class:bg-${color}-900={folder.color === '${color}'}`,
-            utilities: [`bg-${color}-900`],
+            expression: `case '${color}': return tile ? 'bg-${color}-900/80' : 'bg-${color}-900'`,
+            utilities: [`bg-${color}-900/80`, `bg-${color}-900`],
             reason: 'The folder surface reflects its explicitly selected named color.',
         },
         {
@@ -44,6 +44,18 @@ const authoredPalettes = [
             reason: 'The character tint reflects its explicitly selected named color.',
         },
     ]),
+    {
+        file: 'src/lib/SideBars/SideChatList.svelte',
+        expression: 'class="chat-thumb-label-tail pointer-events-none absolute inset-x-0 bottom-0 bg-black/65 px-1.5 py-0.5 text-[10px] leading-tight text-white',
+        utilities: ['bg-black/65', 'text-white'],
+        reason: 'Thumbnail captions sit over arbitrary persona photos and require a translucent dark scrim with light text for legibility.',
+    },
+    {
+        file: 'src/lib/SideBars/SideChatList.svelte',
+        expression: 'class="chat-thumb-label-tail pointer-events-none absolute inset-x-0 -bottom-0.5 z-10 mx-auto max-w-full rounded-full bg-black/75 px-1.5 py-0.5 text-[10px] leading-tight text-white',
+        utilities: ['bg-black/75', 'text-white'],
+        reason: 'Round thumbnail captions sit over arbitrary persona photos and require a translucent dark scrim with light text for legibility.',
+    },
     ...[
         ['text-amber-400', '🐉RisuBard🐉'],
         ['text-blue-500', 'P'], ['text-red-500', 'o'], ['text-yellow-500', 'c'],

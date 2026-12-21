@@ -15,8 +15,13 @@
         normalizeInputAssistantSettings,
         resolveInputAssistantPreset,
     } from 'src/ts/risubard/inputAssistant'
-    import { DBState } from 'src/ts/stores.svelte'
+    import { DBState, RisuBardHelperSubmenuIndex } from 'src/ts/stores.svelte'
+    import { RisuBardHelperTab } from 'src/ts/routing'
+    import { risuBardExporterItems } from 'src/ts/setting/risuBardCommonSettingsData'
     import SettingPage from 'src/lib/UI/GUI/SettingPage.svelte'
+    import SettingTabs from 'src/lib/UI/GUI/SettingTabs.svelte'
+    import SettingRenderer from '../SettingRenderer.svelte'
+    import RisuBardAssistantPromptSettings from './RisuBardAssistantPromptSettings.svelte'
     import SegmentedControl from 'src/lib/UI/GUI/SegmentedControl.svelte'
     import NumberInput from 'src/lib/UI/GUI/NumberInput.svelte'
     import CheckInput from 'src/lib/UI/GUI/CheckInput.svelte'
@@ -94,11 +99,27 @@
     }
 </script>
 
-<SettingPage title={text.title} description={text.description}>
-    {#snippet titleSuffix()}
-        <span class="experimental-badge"><FlaskConicalIcon size={13} />{text.experimental}</span>
-    {/snippet}
+<SettingPage
+    title={language.settingsWorkspace.nav.risubardHelpers}
+    description={language.settingsWorkspace.pages.risubardHelpersDesc}
+    fullWidth={$RisuBardHelperSubmenuIndex === RisuBardHelperTab.AssistantPrompt}
+>
+    <SettingTabs
+        tabs={[
+            { label: language.risuBardInputAssistant.title, value: RisuBardHelperTab.InputAssistant },
+            { label: language.risuBardAssistantPrompt.title, value: RisuBardHelperTab.AssistantPrompt },
+            { label: language.settingsWorkspace.tabs.chatExporter, value: RisuBardHelperTab.Exporter },
+        ]}
+        bind:selected={$RisuBardHelperSubmenuIndex}
+        variant="prominent"
+    />
+
+    {#if $RisuBardHelperSubmenuIndex === RisuBardHelperTab.InputAssistant}
     <div class="input-assistant-settings">
+        <div class="input-assistant-intro">
+            <span class="experimental-badge"><FlaskConicalIcon size={13} />{text.experimental}</span>
+            <p class="note">{text.description}</p>
+        </div>
         <section class="panel enable-row">
             <div class="enable-text">
                 <span class="label" id="input-assistant-enable">{text.enable}</span>
@@ -193,10 +214,22 @@
             <small>{text.placeholderHelp}</small>
         </section>
     </div>
+    {:else if $RisuBardHelperSubmenuIndex === RisuBardHelperTab.AssistantPrompt}
+        <div class="helper-assistant-prompt-body">
+            <RisuBardAssistantPromptSettings embedded />
+        </div>
+    {:else}
+        <div class="helper-exporter-body">
+            <SettingRenderer items={risuBardExporterItems} layout="row" compact />
+        </div>
+    {/if}
 </SettingPage>
 
 <style>
-    .input-assistant-settings { display: grid; gap: 1rem; padding-bottom: 1rem; }
+    .input-assistant-settings { display: grid; gap: 1rem; padding-top: 1.25rem; padding-bottom: 1rem; }
+    .input-assistant-intro { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+    .helper-assistant-prompt-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-top: .5rem; }
+    .helper-exporter-body { padding-top: 1.25rem; }
     .panel { display: grid; gap: .9rem; padding: 1rem; border: 1px solid var(--settings-border, var(--risu-theme-darkborderc)); border-radius: var(--risu-radius-xl); background: var(--settings-surface, var(--risu-theme-bgcolor)); }
     .experimental-badge { display: inline-flex; flex-shrink: 0; align-items: center; gap: .3rem; padding: .2rem .55rem; border: 1px solid var(--risu-theme-warning-border); border-radius: 999px; color: var(--risu-theme-warning); background: var(--risu-theme-warning-bg); font-size: .75rem; font-weight: 650; white-space: nowrap; }
     .enable-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }

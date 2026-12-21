@@ -1,6 +1,6 @@
 {
   "id": "anthropic-compatible",
-  "version": 3,
+  "version": 6,
   "displayName": "Anthropic Compatible (Custom)",
   "adapterKind": "anthropic-messages",
   "authKinds": [
@@ -53,6 +53,26 @@
       "description": "Model identifier accepted by the upstream endpoint (e.g. claude-fable-5). Suggestions are first-party Claude IDs; any value the upstream accepts can be typed.",
       "required": true,
       "enum": [
+        {
+          "value": "claude-fable-5-2",
+          "label": "Claude Fable 5.2"
+        },
+        {
+          "value": "claude-opus-5-5",
+          "label": "Claude Opus 5.5"
+        },
+        {
+          "value": "claude-sonnet-5-5",
+          "label": "Claude Sonnet 5.5"
+        },
+        {
+          "value": "claude-haiku-5-5",
+          "label": "Claude Haiku 5.5"
+        },
+        {
+          "value": "claude-fable-5-1",
+          "label": "Claude Fable 5.1"
+        },
         {
           "value": "claude-opus-5",
           "label": "Claude Opus 5"

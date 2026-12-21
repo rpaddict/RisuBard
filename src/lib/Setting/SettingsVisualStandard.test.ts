@@ -41,14 +41,17 @@ describe('settings visual standard', () => {
         expect(alert).not.toContain('bg-blue-900')
     })
 
-    test('routes exceptional workspaces through the shared page and tab primitives', () => {
-        const ai = source('src/lib/Setting/AISettingsWorkspace.svelte')
-        const experience = source('src/lib/Setting/ExperienceSettingsWorkspace.svelte')
+    test('routes top-level settings pages through the shared page and tab primitives', () => {
+        const modelPresets = source('src/lib/Setting/Pages/Model/ModelPresetSettings.svelte')
+        const display = source('src/lib/Setting/Pages/DisplaySettings.svelte')
+        const wiki = source('src/lib/Setting/Pages/RisuBardCommonSettings.svelte')
+        const grimoire = source('src/lib/Setting/Pages/RisuBardGrimoirePromptSettings.svelte')
+        const helpers = source('src/lib/Setting/Pages/RisuBardInputAssistantSettings.svelte')
         const prompt = source('src/lib/Setting/Pages/PromptSettings.svelte')
 
-        expect(ai).toContain('<SettingPage')
-        expect(experience).toContain('<SettingPage')
-        expect(prompt).toContain('<SettingPage')
-        expect(prompt).toContain('<SettingTabs')
+        for (const page of [modelPresets, display, wiki, grimoire, helpers, prompt]) {
+            expect(page).toContain('<SettingPage')
+            expect(page).toContain('<SettingTabs')
+        }
     })
 })

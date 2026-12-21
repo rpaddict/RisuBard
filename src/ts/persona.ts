@@ -54,6 +54,7 @@ interface PersonaCard {
     name: string
     personaPrompt: string
     note?: string
+    customModuleToggle?: string
 }
 
 export async function exportUserPersona(persona?: RisuPersona) {
@@ -83,6 +84,7 @@ export async function exportUserPersona(persona?: RisuPersona) {
         name: current.name,
         personaPrompt: current.personaPrompt,
         note: current.note,
+        ...(current.customModuleToggle ? { customModuleToggle: current.customModuleToggle } : {}),
     })
 
     alertStore.set({
@@ -135,6 +137,9 @@ export async function importUserPersona(target?: RisuPersona[]): Promise<RisuPer
                 icon: await saveImage(await reencodeImage(v.data)),
                 personaPrompt: data.personaPrompt,
                 note: data.note,
+                ...(typeof data.customModuleToggle === 'string' && data.customModuleToggle.length > 0
+                    ? { customModuleToggle: data.customModuleToggle }
+                    : {}),
                 id: v4()
             }
             ;(target ?? db.personas).push(imported)

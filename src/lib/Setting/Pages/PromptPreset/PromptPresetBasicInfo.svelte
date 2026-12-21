@@ -8,6 +8,7 @@
         copyPreset,
         downloadPreset,
         importPreset,
+        importStPreset,
         deleteBotPreset,
     } from "src/ts/storage/database.svelte";
     import { selectSingleFile } from "src/ts/util";
@@ -85,6 +86,16 @@
         }
     }
 
+    async function handleImportSt() {
+        const before = DBState.db.botPresets.length;
+        await importStPreset();
+        const after = DBState.db.botPresets.length;
+        if (after > before) {
+            selectImportedOrDuplicated(after - 1);
+            notifySuccess(language.presetImported);
+        }
+    }
+
     async function handleDelete() {
         if (DBState.db.botPresets.length <= 1) {
             notifyError(language.errors.onlyOnePreset);
@@ -145,22 +156,26 @@
         </label>
     {/if}
 
-    <div class="grid grid-cols-4 gap-2">
+    <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
         <ShButton variant="default" size="default" className="w-full min-w-0" onclick={handleDuplicate} title={language.presetDuplicate}>
             <CopyIcon size={16} />
-            <span class="hidden sm:inline">{language.presetDuplicate}</span>
+            <span class="truncate">{language.presetDuplicate}</span>
         </ShButton>
         <ShButton variant="default" size="default" className="w-full min-w-0" onclick={handleExport} title={language.presetExport}>
             <Share2Icon size={16} />
-            <span class="hidden sm:inline">{language.presetExport}</span>
+            <span class="truncate">{language.presetExport}</span>
         </ShButton>
         <ShButton variant="default" size="default" className="w-full min-w-0" onclick={handleImport} title={language.presetImport}>
             <HardDriveUploadIcon size={16} />
-            <span class="hidden sm:inline">{language.presetImport}</span>
+            <span class="truncate">{language.presetImport}</span>
         </ShButton>
-        <ShButton variant="destructive" size="default" className="w-full min-w-0" onclick={handleDelete} title={language.presetDelete}>
+        <ShButton data-st-preset-import variant="default" size="default" className="w-full min-w-0" onclick={handleImportSt} title={language.presetImportSt}>
+            <HardDriveUploadIcon size={16} />
+            <span class="truncate">{language.presetImportSt}</span>
+        </ShButton>
+        <ShButton variant="destructive" size="default" className="col-span-2 w-full min-w-0 sm:col-span-1" onclick={handleDelete} title={language.presetDelete}>
             <Trash2Icon size={16} />
-            <span class="hidden sm:inline">{language.presetDelete}</span>
+            <span class="truncate">{language.presetDelete}</span>
         </ShButton>
     </div>
 </div>

@@ -12,7 +12,8 @@ import type { RisuPlugin } from '../plugins/plugins.svelte';
 import type {triggerscript as triggerscriptMain} from '../process/triggers';
 import { downloadFile, saveAsset as saveImageGlobal } from '../globalApi.svelte';
 import { defaultAutoSuggestPrompt, defaultJailbreak, defaultMainPrompt } from './defaultPrompts';
-import { notifySuccess } from '../alert';
+import { notifyError, notifySuccess } from '../alert';
+import { convertSillyTavernPreset, isSillyTavernPreset, type SillyTavernPresetData } from '../stPresetImport';
 import type { NAISettings } from '../process/models/nai';
 import { prebuiltNAIpresets, prebuiltPresets } from '../process/templates/templates';
 import { defaultColorScheme, type ColorScheme } from '../gui/colorscheme';
@@ -103,7 +104,7 @@ import {
     normalizeArcPlotterSettings,
     type ArcPlotterPreset,
 } from '../risubard/arcPlotterSettings';
-import { getNewChatPersonaBinding, normalizeSelectedPersonaIndex } from '../personaScopes';
+import { getEffectivePersonaToggleTemplate, getNewChatPersonaBinding, normalizeSelectedPersonaIndex } from '../personaScopes';
 import {
     normalizeArcaChatFontSizePx,
     normalizeArcaChatDialogSize,
@@ -881,6 +882,7 @@ export function setDatabase(data:Database){
     data.showPersonaInSidebar ??= true
     data.pinPersonaOnNewChat ??= true
     data.sidebarMinimalMode ??= false
+    data.sidebarChatListViewMode ??= 'list'
     data.sidebarRecentModelLimit ??= 5
     data.uiSoundEnabled ??= true
     data.uiSoundClick ??= true
@@ -1404,8 +1406,9 @@ export function getToggleKeys(db:Database = getDatabase(), char:character = getC
         .map((module) => module.customModuleToggle ?? '')
         .filter(Boolean)
         .join('\n')
-    // The bot's own toggles are listed too, or pinning a chat drops their values.
-    return parseToggleKeysFromTemplate(`${getActivePromptOverlayToggleTemplate(db)}\n${moduleToggleTemplate}\n${char?.customModuleToggle ?? ''}`)
+    const personaToggleTemplate = getEffectivePersonaToggleTemplate(db, char, chat)
+    // The bot's and active persona's own toggles are listed too, or pinning a chat drops their values.
+    return parseToggleKeysFromTemplate(`${getActivePromptOverlayToggleTemplate(db)}\n${moduleToggleTemplate}\n${char?.customModuleToggle ?? ''}\n${personaToggleTemplate}`)
 }
 
 export function snapshotToggleValues(db:Database = getDatabase()):Record<string, string>{
@@ -1606,6 +1609,7 @@ export interface RisuPersona {
     largePortrait?:boolean
     id?:string
     note?:string
+    customModuleToggle?:string
     embeddedModule?:RisuModule
     portraitPrompt?:import('../bardPainter/personaPortrait').PersonaPortraitPrompt
 }
@@ -2146,6 +2150,7 @@ export interface Database{
     showPersonaInSidebar:boolean
     pinPersonaOnNewChat:boolean
     sidebarMinimalMode?:boolean
+    sidebarChatListViewMode?: 'list' | 'thumbnail'
     sidebarRecentModelLimit?:number
     uiSoundEnabled?:boolean
     uiSoundClick?:boolean
@@ -3029,6 +3034,7 @@ export interface Chat{
     firstMessageDisabled?:boolean
     hypaV3Data?:SerializableHypaV3Data
     folderId?:string
+    thumbnailEmoji?:string
     lastDate?:number
     bookmarks?: string[];
     bookmarkNames?: { [chatId: string]: string };
@@ -3987,6 +3993,50 @@ export async function downloadPreset(id:number, type:'json'|'risupreset'|'return
 }
 
 
+function applyConvertedStPreset(raw: SillyTavernPresetData, fileName?: string){
+    const db = getDatabase()
+    const converted = convertSillyTavernPreset(raw, {
+        baseTemplate: presetTemplate,
+        fileName,
+        id: uuidv4(),
+        toggleGroupLabel: language.presetImportStToggleGroup,
+    })
+    converted.preset.promptTemplate = normalizePromptTemplate(converted.preset.promptTemplate) ?? []
+    if(!Array.isArray(db.botPresets)){
+        db.botPresets = []
+    }
+    db.botPresets.push(converted.preset)
+    db.globalChatVariables ??= {}
+    for(const [key, value] of Object.entries(converted.initialToggleValues)){
+        db.globalChatVariables[key] = value
+    }
+    return converted
+}
+
+export async function importStPreset(f:{
+    name:string
+    data:Uint8Array
+}|null = null){
+    if(!f){
+        f = await selectSingleFile(["json"])
+    }
+    if(!f){
+        return null
+    }
+    let parsed: unknown
+    try {
+        parsed = JSON.parse(Buffer.from(f.data).toString('utf-8'))
+    } catch {
+        notifyError(language.presetImportStInvalid)
+        return null
+    }
+    if(!isSillyTavernPreset(parsed)){
+        notifyError(language.presetImportStInvalid)
+        return null
+    }
+    return applyConvertedStPreset(parsed, f.name)
+}
+
 export async function importPreset(f:{
     name:string
     data:Uint8Array
@@ -3998,6 +4048,7 @@ export async function importPreset(f:{
         return
     }
     let pre:any
+    let rawJson: unknown = null
     if(f.name.endsWith('.risupreset') || f.name.endsWith('.risup')){
         let data = f.data
         if(f.name.endsWith('.risup')){
@@ -4010,7 +4061,8 @@ export async function importPreset(f:{
         }
     }
     else{
-        pre = {...presetTemplate,...(JSON.parse(Buffer.from(f.data).toString('utf-8')))}
+        rawJson = JSON.parse(Buffer.from(f.data).toString('utf-8'))
+        pre = {...presetTemplate,...(rawJson as Record<string, unknown>)}
         console.log(pre)
     }
     if(pre?.promptTemplate !== undefined){
@@ -4042,110 +4094,8 @@ export async function importPreset(f:{
         return
     }
 
-    if(Array.isArray(pre?.prompt_order?.[0]?.order) && Array.isArray(pre?.prompts)){
-        //ST preset
-        const pr = safeStructuredClone(presetTemplate)
-        pr.promptTemplate = []
-
-        function findPrompt(identifier:number){
-            return pre.prompts.find((p:any) => p.identifier === identifier)
-        }
-        pr.temperature = (pre.temperature ?? 0.8) * 100
-        pr.frequencyPenalty = (pre.frequency_penalty ?? 0.7) * 100
-        pr.PresensePenalty = (pre.presence_penalty * 0.7) * 100
-        pr.top_p = pre.top_p ?? 1
-
-        for(const prompt of pre.prompt_order[0].order){
-            if(!prompt?.enabled){
-                continue
-            }
-            const p = findPrompt(prompt?.identifier ?? '')
-            if(p){
-                switch(p.identifier){
-                    case 'main':{
-                        pr.promptTemplate.push({
-                            type: 'plain',
-                            type2: 'main',
-                            text: p.content ?? "",
-                            role: p.role ?? "system"
-                        })
-                        break
-                    }
-                    case 'jailbreak':
-                    case 'nsfw':{
-                        pr.promptTemplate.push({
-                            type: 'jailbreak',
-                            type2: 'normal',
-                            text: p.content ?? "",
-                            role: p.role ?? "system"
-                        })
-                        break
-                    }
-                    case 'dialogueExamples':
-                    case 'charPersonality':
-                    case 'scenario':{
-                        break //ignore
-                    }
-                    case 'chatHistory':{
-                        pr.promptTemplate.push({
-                            type: 'chat',
-                            rangeEnd: 'end',
-                            rangeStart: 0
-                        })
-                        break
-                    }
-                    case 'worldInfoBefore':{
-                        pr.promptTemplate.push({
-                            type: 'lorebook'
-                        })
-                        break
-                    }
-                    case 'worldInfoAfter':{
-                        break
-                    }
-                    case 'charDescription':{
-                        pr.promptTemplate.push({
-                            type: 'description'
-                        })
-                        break
-                    }
-                    case 'personaDescription':{
-                        pr.promptTemplate.push({
-                            type: 'persona'
-                        })
-                        break
-                    }
-                    default:{
-                        console.log(p)
-                        pr.promptTemplate.push({
-                            type: 'plain',
-                            type2: 'normal',
-                            text: p.content ?? "",
-                            role: p.role ?? "system"
-                        })
-                    }
-                }
-            }
-            else{
-                console.log("Prompt not found", prompt)
-
-            }
-        }
-        if(pre?.assistant_prefill){
-            pr.promptTemplate.push({
-                type: 'postEverything'
-            })
-            pr.promptTemplate.push({
-                type: 'plain',
-                type2: 'main',
-                text: `{{#if {{prefill_supported}}}}${pre?.assistant_prefill}{{/if}}`,
-                role: 'bot'
-            })
-        }
-        pr.promptTemplate = normalizePromptTemplate(pr.promptTemplate)
-        pr.name = "Imported ST Preset"
-        pr.id = uuidv4()
-        db.botPresets.push(pr)
+    if(isSillyTavernPreset(rawJson ?? pre)){
+        applyConvertedStPreset((rawJson ?? pre) as SillyTavernPresetData, f.name)
         return
     }
     pre.name ??= "Imported"

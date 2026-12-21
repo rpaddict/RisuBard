@@ -16,6 +16,8 @@ export interface ChatStub {
     lastDate?: number
     folderId?: string
     modules?: string[]
+    bindedPersona?: string
+    thumbnailEmoji?: string
     _stub: true
 }
 

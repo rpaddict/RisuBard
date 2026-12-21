@@ -23,7 +23,15 @@ import type { SettingItem, SettingContext } from './types';
 import { checkCondition, getLabel } from './utils';
 import { language } from 'src/lang';
 import { languageEnglish } from 'src/lang/en';
-import { SettingsRoute, openSettings, type SettingsRouteValue } from '../routing';
+import {
+    SettingsRoute,
+    SystemTab,
+    RisuBardWikiTab,
+    RisuBardGrimoireTab,
+    RisuBardHelperTab,
+    openSettings,
+    type SettingsRouteValue,
+} from '../routing';
 import {
     DisplaySubmenuIndex,
     BotSubmenuIndex,
@@ -34,6 +42,9 @@ import {
     SystemSubmenuIndex,
     AccessibilitySubmenuIndex,
     AdvancedSubmenuIndex,
+    RisuBardWikiSubmenuIndex,
+    RisuBardGrimoireSubmenuIndex,
+    RisuBardHelperSubmenuIndex,
 } from '../stores.svelte';
 import type { Writable } from 'svelte/store';
 
@@ -75,7 +86,14 @@ import {
     promptPresetAdvancedItems,
 } from './promptPresetSettingsData.svelte';
 import { searchManifestEntries } from './searchManifestData';
-import { risuBardCommonSettingsItems } from './risuBardCommonSettingsData';
+import {
+    risuBardResponseItems,
+    risuBardWikiAnalysisItems,
+    risuBardWikiWritingItems,
+    risuBardGrimoireItems,
+    risuBardExporterItems,
+    risuBardSystemSaveItems,
+} from './risuBardCommonSettingsData';
 
 // Intentionally NOT indexed:
 //  - chatFormatSettingsItems: rendered conditionally per model backend
@@ -92,18 +110,23 @@ interface DeclarativeSource {
 }
 
 const declarativeSources: DeclarativeSource[] = [
-    { items: risuBardCommonSettingsItems, route: SettingsRoute.RisuBardCommon },
+    { items: risuBardResponseItems, route: SettingsRoute.RisuBardCommon, subTab: RisuBardWikiTab.Response, tabLabel: () => language.settingsWorkspace.tabs.wikiResponse },
+    { items: risuBardWikiAnalysisItems, route: SettingsRoute.RisuBardCommon, subTab: RisuBardWikiTab.Analysis, tabLabel: () => language.settingsWorkspace.tabs.wikiAnalysis },
+    { items: risuBardWikiWritingItems, route: SettingsRoute.RisuBardCommon, subTab: RisuBardWikiTab.Writing, tabLabel: () => language.settingsWorkspace.tabs.wikiWriting },
+    { items: risuBardGrimoireItems, route: SettingsRoute.RisuBardGrimoirePrompt, subTab: RisuBardGrimoireTab.Settings, tabLabel: () => language.settingsWorkspace.tabs.grimoireSettings },
+    { items: risuBardExporterItems, route: SettingsRoute.RisuBardInputAssistant, subTab: RisuBardHelperTab.Exporter, tabLabel: () => language.settingsWorkspace.tabs.chatExporter },
+    { items: risuBardSystemSaveItems, route: SettingsRoute.System, subTab: SystemTab.Backups, tabLabel: () => language.systemBackups },
     { items: displayThemeSettingsItems, route: SettingsRoute.Display, subTab: 0, tabLabel: () => language.theme },
     { items: displaySizeSettingsItems, route: SettingsRoute.Display, subTab: 1, tabLabel: () => language.sizeAndSpeed },
-    { items: displayOtherHomeItems, route: SettingsRoute.Display, subTab: 2, tabLabel: () => language.others, sectionLabel: () => language.sectionHomeList },
-    { items: displayOtherChatItems, route: SettingsRoute.Display, subTab: 2, tabLabel: () => language.others, sectionLabel: () => language.sectionChatView },
-    { items: displayOtherBubbleItems, route: SettingsRoute.Display, subTab: 2, tabLabel: () => language.others, sectionLabel: () => language.sectionBubble },
-    { items: displayOtherQuoteItems, route: SettingsRoute.Display, subTab: 2, tabLabel: () => language.others, sectionLabel: () => language.sectionQuotes },
-    { items: displayOtherAdvancedItems, route: SettingsRoute.Display, subTab: 2, tabLabel: () => language.others, sectionLabel: () => language.sectionAdvanced },
+    { items: displayOtherHomeItems, route: SettingsRoute.Display, subTab: 2, tabLabel: () => language.settingsWorkspace.tabs.displayLayout, sectionLabel: () => language.sectionHomeList },
+    { items: displayOtherChatItems, route: SettingsRoute.Display, subTab: 2, tabLabel: () => language.settingsWorkspace.tabs.displayLayout, sectionLabel: () => language.sectionChatView },
+    { items: displayOtherBubbleItems, route: SettingsRoute.Display, subTab: 2, tabLabel: () => language.settingsWorkspace.tabs.displayLayout, sectionLabel: () => language.sectionBubble },
+    { items: displayOtherQuoteItems, route: SettingsRoute.Display, subTab: 2, tabLabel: () => language.settingsWorkspace.tabs.displayLayout, sectionLabel: () => language.sectionQuotes },
+    { items: displayOtherAdvancedItems, route: SettingsRoute.Display, subTab: 2, tabLabel: () => language.settingsWorkspace.tabs.displayLayout, sectionLabel: () => language.sectionAdvanced },
     { items: accessibilityEditingItems, route: SettingsRoute.Accessibility, subTab: 0, tabLabel: () => language.accTabEditing },
     { items: accessibilityScrollItems, route: SettingsRoute.Accessibility, subTab: 1, tabLabel: () => language.accTabScroll },
     { items: accessibilitySidebarItems, route: SettingsRoute.Accessibility, subTab: 2, tabLabel: () => language.accTabSidebar },
-    { items: accessibilityOtherItems, route: SettingsRoute.Accessibility, subTab: 3, tabLabel: () => language.others },
+    { items: accessibilityOtherItems, route: SettingsRoute.Accessibility, subTab: 3, tabLabel: () => language.settingsWorkspace.tabs.chatConvenience },
     { items: advancedContextItems, route: SettingsRoute.Advanced, subTab: 0, tabLabel: () => language.settingsWorkspace.advancedWorkspace.tabs.context, sectionLabel: () => language.settingsWorkspace.advancedWorkspace.sections.context.title },
     { items: advancedPromptItems, route: SettingsRoute.Advanced, subTab: 0, tabLabel: () => language.settingsWorkspace.advancedWorkspace.tabs.context, sectionLabel: () => language.settingsWorkspace.advancedWorkspace.sections.prompts.title },
     { items: advancedRequestItems, route: SettingsRoute.Advanced, subTab: 1, tabLabel: () => language.settingsWorkspace.advancedWorkspace.tabs.request, sectionLabel: () => language.settingsWorkspace.advancedWorkspace.sections.request.title },
@@ -130,30 +153,30 @@ const declarativeSources: DeclarativeSource[] = [
 function routeLabel(route: SettingsRouteValue): string {
     switch (route) {
         case SettingsRoute.Migration: return language.migration;
-        case SettingsRoute.ChatBot: return language.chatBot;
-        case SettingsRoute.OtherBots: return language.otherBots;
-        case SettingsRoute.Display: return language.display;
+        case SettingsRoute.ChatBot: return language.settingsWorkspace.aiWorkspace.sections['legacy-model'].title;
+        case SettingsRoute.OtherBots: return language.settingsWorkspace.aiWorkspace.sections['auxiliary-ai'].title;
+        case SettingsRoute.Display: return language.settingsWorkspace.nav.display;
         case SettingsRoute.Plugin: return language.plugin;
         case SettingsRoute.Advanced: return language.advancedSettings;
         case SettingsRoute.SoundAndNotification: return language.soundAndNotification;
         case SettingsRoute.GlobalLoreBook: return language.loreBook;
         case SettingsRoute.GlobalRegex: return language.regexScript;
-        case SettingsRoute.Language: return language.language;
-        case SettingsRoute.Accessibility: return language.accessibility;
+        case SettingsRoute.Language: return language.settingsWorkspace.nav.language;
+        case SettingsRoute.Accessibility: return language.settingsWorkspace.nav.chatControls;
         case SettingsRoute.Persona: return language.persona;
         case SettingsRoute.Prompt: return language.promptTemplate;
         case SettingsRoute.Module: return language.modules;
         case SettingsRoute.Hotkey: return language.hotkey;
-        case SettingsRoute.ModelPreset: return language.modelPresetMenu;
-        case SettingsRoute.PromptPreset: return language.promptPresetMenu;
-        case SettingsRoute.RisuBardCommon: return language.risuBardSettings.common.title;
-        case SettingsRoute.RisuBardChat: return language.risuBardSettings.common.title;
-        case SettingsRoute.RisuBardWikiPrompt: return language.risuBardWikiPrompt.title;
-        case SettingsRoute.RisuBardGrimoirePrompt: return language.risuBardGrimoirePrompt.title;
-        case SettingsRoute.RisuBardInputAssistant: return language.risuBardInputAssistant.title;
-        case SettingsRoute.RisuBardAssistantPrompt: return language.risuBardAssistantPrompt.title;
+        case SettingsRoute.ModelPreset: return language.settingsWorkspace.aiWorkspace.sections['model-presets'].title;
+        case SettingsRoute.PromptPreset: return language.settingsWorkspace.aiWorkspace.sections['chat-prompt-presets'].title;
+        case SettingsRoute.RisuBardCommon: return language.settingsWorkspace.nav.risubardWiki;
+        case SettingsRoute.RisuBardChat: return language.settingsWorkspace.nav.risubardWiki;
+        case SettingsRoute.RisuBardWikiPrompt: return language.settingsWorkspace.nav.risubardWiki;
+        case SettingsRoute.RisuBardGrimoirePrompt: return language.settingsWorkspace.nav.risubardGrimoire;
+        case SettingsRoute.RisuBardInputAssistant: return language.settingsWorkspace.nav.risubardHelpers;
+        case SettingsRoute.RisuBardAssistantPrompt: return language.settingsWorkspace.nav.risubardHelpers;
         case SettingsRoute.RemoteAccess: return language.remoteAccess;
-        case SettingsRoute.System: return language.system;
+        case SettingsRoute.System: return language.settingsWorkspace.nav.system;
         case SettingsRoute.Developer: return language.storageDiagnosticsTitle;
         case SettingsRoute.InlayImageGallery: return language.playground.inlayImageGallery;
         default: return '';
@@ -287,6 +310,12 @@ const submenuStores: Partial<Record<SettingsRouteValue, Writable<number>>> = {
     [SettingsRoute.System]: SystemSubmenuIndex,
     [SettingsRoute.Accessibility]: AccessibilitySubmenuIndex,
     [SettingsRoute.Advanced]: AdvancedSubmenuIndex,
+    [SettingsRoute.RisuBardCommon]: RisuBardWikiSubmenuIndex,
+    [SettingsRoute.RisuBardChat]: RisuBardWikiSubmenuIndex,
+    [SettingsRoute.RisuBardWikiPrompt]: RisuBardWikiSubmenuIndex,
+    [SettingsRoute.RisuBardGrimoirePrompt]: RisuBardGrimoireSubmenuIndex,
+    [SettingsRoute.RisuBardInputAssistant]: RisuBardHelperSubmenuIndex,
+    [SettingsRoute.RisuBardAssistantPrompt]: RisuBardHelperSubmenuIndex,
 };
 
 /**

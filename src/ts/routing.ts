@@ -16,7 +16,17 @@
 // src/ts/setting/searchIndex.ts (declarativeSources), hardcoded pages in
 // src/ts/setting/searchManifestData.ts. Otherwise it won't be findable.
 
-import { settingsOpen, SettingsMenuIndex, SystemSubmenuIndex, AccessibilitySubmenuIndex, ModelPresetListTabIndex, openPersonaManager } from "./stores.svelte";
+import {
+    settingsOpen,
+    SettingsMenuIndex,
+    SystemSubmenuIndex,
+    AccessibilitySubmenuIndex,
+    ModelPresetListTabIndex,
+    RisuBardWikiSubmenuIndex,
+    RisuBardGrimoireSubmenuIndex,
+    RisuBardHelperSubmenuIndex,
+    openPersonaManager,
+} from "./stores.svelte";
 
 export const SettingsRoute = {
     None: -1 as const,
@@ -85,6 +95,30 @@ export const ModelPresetTab = {
 
 export type ModelPresetTabValue = (typeof ModelPresetTab)[keyof typeof ModelPresetTab];
 
+export const RisuBardWikiTab = {
+    Response: 0 as const,
+    Analysis: 1 as const,
+    Writing: 2 as const,
+    Prompt: 3 as const,
+} as const;
+
+export type RisuBardWikiTabValue = (typeof RisuBardWikiTab)[keyof typeof RisuBardWikiTab];
+
+export const RisuBardGrimoireTab = {
+    Settings: 0 as const,
+    Prompt: 1 as const,
+} as const;
+
+export type RisuBardGrimoireTabValue = (typeof RisuBardGrimoireTab)[keyof typeof RisuBardGrimoireTab];
+
+export const RisuBardHelperTab = {
+    InputAssistant: 0 as const,
+    AssistantPrompt: 1 as const,
+    Exporter: 2 as const,
+} as const;
+
+export type RisuBardHelperTabValue = (typeof RisuBardHelperTab)[keyof typeof RisuBardHelperTab];
+
 /**
  * Open the settings panel and navigate to a specific page (and optional
  * System sub-tab). Use this from anywhere in the app that needs to deep-link
@@ -99,6 +133,20 @@ export function openSettings(
     settingsOpen.set(true);
     if (route === SettingsRoute.Persona) {
         openPersonaManager.set(true);
+        return;
+    }
+    if (route === SettingsRoute.RisuBardWikiPrompt) {
+        SettingsMenuIndex.set(SettingsRoute.RisuBardCommon);
+        RisuBardWikiSubmenuIndex.set(RisuBardWikiTab.Prompt);
+        return;
+    }
+    if (route === SettingsRoute.RisuBardChat) {
+        SettingsMenuIndex.set(SettingsRoute.RisuBardCommon);
+        return;
+    }
+    if (route === SettingsRoute.RisuBardAssistantPrompt) {
+        SettingsMenuIndex.set(SettingsRoute.RisuBardInputAssistant);
+        RisuBardHelperSubmenuIndex.set(RisuBardHelperTab.AssistantPrompt);
         return;
     }
     SettingsMenuIndex.set(route);

@@ -123,7 +123,7 @@ describe('persona scope UI connections', () => {
         expect(manager).toContain('data-persona-description-resizer')
         expect(manager).toContain('PERSONA_DESCRIPTION_HEIGHT_KEY')
         expect(manager).toContain('localStorage.setItem')
-        expect(manager).toContain('actionBar={false}')
+        expect(manager).toContain('data-persona-description-source')
         expect(manager).toContain('openDescriptionEditor')
     })
 

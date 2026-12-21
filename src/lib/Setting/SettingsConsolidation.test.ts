@@ -38,24 +38,25 @@ describe('settings consolidation', () => {
         expect(source).toContain('var(--risu-theme-textcolor) 82%')
     })
 
-    test('switches display, language, and accessibility as exclusive tabs', () => {
-        expect(existsSync(environmentPath)).toBe(true)
-        if (!existsSync(environmentPath)) return
-
-        const source = readFileSync(environmentPath, 'utf8')
-        expect(source).toContain("activeRoute === SettingsRoute.Display")
-        expect(source).toContain("activeRoute === SettingsRoute.Language")
-        expect(source).toContain('<DisplaySettings embedded />')
-        expect(source).toContain('<LanguageSettings embedded />')
-        expect(source).toContain('<AccessibilitySettings embedded />')
-        expect(source).not.toContain('scrollIntoView')
-    })
-
-    test('routes all three environment entry points to the combined page', () => {
+    test('removes nested workspace wrappers and renders flattened top-level pages directly', () => {
         const source = readFileSync(settingsPath, 'utf8')
 
-        expect(source).toContain('isExperienceSettingsRoute($SettingsMenuIndex as SettingsRouteValue)')
-        expect(source).toContain('<ExperienceSettingsWorkspace')
+        expect(existsSync(environmentPath)).toBe(false)
+        expect(source).not.toContain('<AISettingsWorkspace')
+        expect(source).not.toContain('<ExperienceSettingsWorkspace')
+        expect(source).toContain('<ModelPresetSettings />')
+        expect(source).toContain('<OtherBotSettings />')
+        expect(source).toContain('<BotSettings />')
+        expect(source).toContain('<DisplaySettings />')
+        expect(source).toContain('<AccessibilitySettings />')
+        expect(source).toContain('<LanguageSettings />')
+    })
+
+    test('keeps system save settings inside the System backup tab', () => {
+        const backup = readFileSync(backupPath, 'utf8')
+
+        expect(backup).toContain('risuBardSystemSaveItems')
+        expect(backup).toContain('data-system-save-settings')
     })
 
     test('keeps persona management as an overlay at the top of the bot sidebar', () => {

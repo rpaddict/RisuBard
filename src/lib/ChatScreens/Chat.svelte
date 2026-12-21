@@ -1,6 +1,6 @@
 <script lang="ts">
     import { isOocAssistantTurn } from 'src/ts/risubard/oocTurns'
-    import { ArrowLeft, ArrowLeftRightIcon, ArrowRight, BookmarkIcon, BotIcon, BookOpenCheck, CopyIcon, PowerOff, GitBranch, HamburgerIcon, LanguagesIcon, MenuIcon, PencilIcon, RefreshCcwIcon, SearchIcon, SplitIcon, TrashIcon, UserIcon, Volume2Icon, Scissors, EyeOff } from "@lucide/svelte"
+    import { ArrowLeft, ArrowLeftRightIcon, ArrowRight, BotIcon, BookOpenCheck, CopyIcon, PowerOff, GitBranch, HamburgerIcon, LanguagesIcon, MenuIcon, PencilIcon, RefreshCcwIcon, SearchIcon, SplitIcon, TrashIcon, UserIcon, Volume2Icon, Scissors, EyeOff } from "@lucide/svelte"
     import ClipboardCopyIcon from '@lucide/svelte/icons/clipboard-copy'
     import { buildArcaClipboardHtml, exportArcaHtml, resolveArcaImageSource, resolveArcaLineHeightRatio } from 'src/ts/arcaExport'
     import { renderArcaComplexBlock } from 'src/ts/arcaSnapshot'
@@ -549,63 +549,6 @@
         const triggerResult = await runLuaInteractionTrigger('form', currentChar, formEvent, triggerScope.chat, { data })
         writeTriggerResult(target, triggerScope, triggerResult)
     }
-
-    let isBookmarked = $derived(
-        DBState.db.characters[selIdState.selId]
-            ?.chats[DBState.db.characters[selIdState.selId].chatPage]
-            ?.bookmarks?.includes(DBState.db.characters[selIdState.selId].chats[DBState.db.characters[selIdState.selId].chatPage].message[idx]?.chatId) ?? false
-    );
-
-    async function toggleBookmark() {
-        const chat = DBState.db.characters[selIdState.selId].chats[DBState.db.characters[selIdState.selId].chatPage];
-        
-        if(!chat.message[idx]) return;
-
-        let messageId = chat.message[idx]?.chatId;
-        const messageContent = chat.message[idx]?.data;
-
-        if (!messageId) {
-            messageId = uuidv4();
-            chat.message[idx].chatId = messageId;
-        }
-
-        chat.bookmarks ??= [];
-        chat.bookmarkNames ??= {};
-
-        const bookmarkIndex = chat.bookmarks.indexOf(messageId);
-
-        if (bookmarkIndex > -1) {
-            chat.bookmarks.splice(bookmarkIndex, 1);
-            delete chat.bookmarkNames[messageId];
-        } else {
-            chat.bookmarks.push(messageId);
-
-            const msgSender = chat.message[idx]?.role === 'user' ? getUserName() : name;
-            const newName= await alertInput(language.bookmarkAskNameOrDefault, [], chat.bookmarkNames[messageId] || '');
-
-            if (newName && newName.trim() !== '') {
-                chat.bookmarkNames[messageId] = newName;
-            } else {
-                let defaultName;
-
-                const blacklist = ['!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '-', '=', '[', ']', '{', '}', '|', ';', ':', '"', "'", ',', '.', '<', '>', '/', '?'];
-                let lines = messageContent.split('\n');
-                lines = lines.splice(Math.floor(lines.length * 0.5));
-                for (const line of lines) {
-                    if (line && !blacklist.some(char => line.startsWith(char))) {
-                        defaultName = line.trim().slice(0, 50) + '...';
-                        break;
-                    }
-                }
-                if (!defaultName) {
-                    defaultName = messageContent.slice(0, 50) + '...';
-                }
-                chat.bookmarkNames[messageId] = msgSender + '| ' + defaultName;
-            }
-        }
-
-        chat.bookmarks = [...chat.bookmarks];
-    }
 </script>
 
 {#snippet turnHeader()}
@@ -743,6 +686,9 @@
             data-painter-message={!readOnly && idx >= 0 && !isOptimizedStreamingMessage && !translated && !editMode ? idx : undefined}
             class:prose-invert={$ColorSchemeTypeStore === 'dark'}
             bind:this={bodyRoot}
+            onmousedown={(event) => {
+                if (inlineEditAllowed()) getInlineEditor()?.handleMouseDown(event)
+            }}
             onclick={(event) => {
             if(inlineEditAllowed() && getInlineEditor()?.handleClick(event)) return
             // Controls a bot draws in the message (tabs as labels, inputs) are not a click on the text.
@@ -1387,17 +1333,6 @@
             {#if showNames}<span class="ml-1">{language.risubardReanalyzeTurn}</span>{/if}
         </button>
     {/if}
-    {#if DBState.db.enableBookmark}
-        <button class="flex items-center hover:text-primary transition-colors button-icon-bookmark {isBookmarked ? 'text-warning' : ''}" onclick={async () => {
-            await sleep(1)
-            toggleBookmark()
-        }}>
-            <BookmarkIcon size={20}/>
-            {#if showNames}
-                <span class="ml-1">{language.bookmark}</span>
-            {/if}
-        </button>
-    {/if}
 
     {#if totalPages > 1 && !memoryConfirmed && !memoryConfirming}
         <button class="flex items-center hover:text-danger/80 transition-colors" onclick={async () => {
@@ -1768,6 +1703,8 @@
 {/if}
 {#if DBState.db.theme === ''}
 <!-- NodeOnly Standard: 전용 외부 구조 -->
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="flex max-w-full justify-center risu-chat"
      data-skin-part="message"
      data-skin-role={role === 'user' ? 'user' : 'bot'}
@@ -1776,6 +1713,11 @@
      style={isLastMemory ? `border-top:${DBState.db.memoryLimitThickness}px solid color-mix(in srgb, var(--color-borderc) 70%, transparent);` : ''}
      onpointerdowncapture={buttonTriggerActivation.pointerdown}
      onclickcapture={buttonTriggerActivation.click}
+     onclick={(event) => {
+        if (inlineEditAllowed() && bodyRoot && !(event.target instanceof Node && bodyRoot.contains(event.target))) {
+            getInlineEditor()?.handleSelectionClick(event)
+        }
+     }}
      onsubmitcapture={handleFormTriggerWithin}>
     <div class="text-textcolor grow max-w-full sm:px-4 py-4">
         {#if !blankMessage}
@@ -1823,6 +1765,8 @@
 </div>
 {:else}
 <!-- 기존 테마: 공유 외부 구조 -->
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="flex max-w-full justify-center risu-chat"
      data-skin-part="message"
      data-skin-role={role === 'user' ? 'user' : 'bot'}
@@ -1831,6 +1775,11 @@
      style={isLastMemory ? `border-top:${DBState.db.memoryLimitThickness}px solid color-mix(in srgb, var(--color-borderc) 70%, transparent);` : ''}
      onpointerdowncapture={buttonTriggerActivation.pointerdown}
      onclickcapture={buttonTriggerActivation.click}
+     onclick={(event) => {
+        if (inlineEditAllowed() && bodyRoot && !(event.target instanceof Node && bodyRoot.contains(event.target))) {
+            getInlineEditor()?.handleSelectionClick(event)
+        }
+     }}
      onsubmitcapture={handleFormTriggerWithin}>
     <div data-skin-part="message-card" class="text-textcolor mt-1 ml-4 mr-4 mb-1 p-2 bg-transparent grow border-t-darkborderc border-opacity/30 border-transparent flexium items-start max-w-full" >
         {#if DBState.db.theme === 'mobilechat' && !blankMessage}

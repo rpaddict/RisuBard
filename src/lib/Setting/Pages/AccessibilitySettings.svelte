@@ -14,15 +14,20 @@
     let { embedded = false }: { embedded?: boolean } = $props();
 </script>
 
-<SettingPage title={language.accessibility} showTitle={!embedded}>
+<SettingPage
+    title={language.settingsWorkspace.nav.chatControls}
+    description={language.settingsWorkspace.experienceWorkspace.sections.accessibility}
+    showTitle={!embedded}
+>
 <SettingTabs
     tabs={[
         { label: language.accTabEditing, value: 0 },
         { label: language.accTabScroll, value: 1 },
         { label: language.accTabSidebar, value: 2 },
-        { label: language.others, value: 3 },
+        { label: language.settingsWorkspace.tabs.chatConvenience, value: 3 },
     ]}
     bind:selected={$AccessibilitySubmenuIndex}
+    variant="prominent"
 />
 
 {#if $AccessibilitySubmenuIndex === 0}

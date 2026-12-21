@@ -8,14 +8,16 @@ const componentPath = resolve(process.cwd(), 'src/lib/Setting/SettingsNavigation
 const workspacePath = resolve(process.cwd(), 'src/lib/Setting/Settings.svelte')
 
 describe('SettingsNavigation', () => {
-    test('places chat prompt presets immediately after AI settings', () => {
-        expect(settingsSections[0].items.slice(0, 2)).toEqual([
-            expect.objectContaining({ id: 'ai-settings', route: SettingsRoute.ModelPreset }),
+    test('places flattened AI pages directly in the AI section', () => {
+        expect(settingsSections[0].items).toEqual([
+            expect.objectContaining({ id: 'model-presets', route: SettingsRoute.ModelPreset }),
             expect.objectContaining({ id: 'chat-prompt-presets', route: SettingsRoute.PromptPreset }),
+            expect.objectContaining({ id: 'auxiliary-ai', route: SettingsRoute.OtherBots }),
+            expect.objectContaining({ id: 'legacy-model', route: SettingsRoute.ChatBot }),
         ])
     })
 
-    test('places the unified RisuBard common page and wiki prompt directly below AI', () => {
+    test('places feature-grouped BardWiki, Grimoire, and Chat Helpers directly below AI', () => {
         expect(settingsSections.map((section) => section.id).slice(0, 3)).toEqual([
             'ai',
             'risubard',
@@ -23,14 +25,16 @@ describe('SettingsNavigation', () => {
         ])
         expect(settingsSections[1].items).toEqual([
             expect.objectContaining({
-                id: 'risubard-common',
+                id: 'risubard-wiki',
                 route: SettingsRoute.RisuBardCommon,
-                aliases: [SettingsRoute.RisuBardChat],
+                aliases: [SettingsRoute.RisuBardChat, SettingsRoute.RisuBardWikiPrompt],
             }),
-            expect.objectContaining({ id: 'risubard-wiki-prompt', route: SettingsRoute.RisuBardWikiPrompt }),
-            expect.objectContaining({ id: 'risubard-grimoire-prompt', route: SettingsRoute.RisuBardGrimoirePrompt }),
-            expect.objectContaining({ id: 'risubard-input-assistant', route: SettingsRoute.RisuBardInputAssistant }),
-            expect.objectContaining({ id: 'risubard-assistant-prompt', route: SettingsRoute.RisuBardAssistantPrompt }),
+            expect.objectContaining({ id: 'risubard-grimoire', route: SettingsRoute.RisuBardGrimoirePrompt }),
+            expect.objectContaining({
+                id: 'risubard-helpers',
+                route: SettingsRoute.RisuBardInputAssistant,
+                aliases: [SettingsRoute.RisuBardAssistantPrompt],
+            }),
         ])
     })
 

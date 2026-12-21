@@ -67,8 +67,9 @@ function tagEnd(source: string, j: number): number {
     return m ? j + m[0].length : -1
 }
 
-/** A whole element (`<img>`, `<a>..</a>`) starting at j. */
+/** A whole element (`<img>`, `<a>..</a>`, `<!--..-->`) starting at j. */
 function elementEnd(source: string, j: number): number {
+    if (source.startsWith('<!--', j)) return tagEnd(source, j)
     const open = /^<([A-Za-z][\w-]*)\b[^<>]*>/.exec(source.slice(j, j + 2000))
     if (!open) return -1
     const openEnd = j + open[0].length
@@ -84,6 +85,23 @@ function elementEnd(source: string, j: number): number {
 function markdownLinkEnd(source: string, j: number): number {
     const m = /^!?\[[^\]\n]*\]\([^)\n]*\)/.exec(source.slice(j, j + 2000))
     return m ? j + m[0].length : -1
+}
+
+/** A bracketed directive such as `[MHA_IMG|...]` or `[MHA_STATUS|...]` starting at j. */
+function bracketTagEnd(source: string, j: number): number {
+    if (source[j] !== '[') return -1
+    let depth = 0
+    const limit = Math.min(source.length, j + 2000)
+    for (let k = j; k < limit; k++) {
+        const ch = source[k]
+        if (ch === '\n' && source[k + 1] === '\n') return -1
+        if (ch === '[') depth++
+        else if (ch === ']') {
+            depth--
+            if (depth === 0) return k + 1
+        }
+    }
+    return -1
 }
 
 function listMarkerEnd(source: string, j: number): number {
@@ -121,8 +139,34 @@ function nextSteps(source: string, plain: string, i: number, j: number): Step[] 
     const s = source[j]
 
     if (p === LOCKED_CHAR) {
-        for (const end of [macroEnd(source, j), elementEnd(source, j), markdownLinkEnd(source, j)]) {
-            if (end > j) steps.push({ i: i + 1, j: end, spans: [{ start: j, end, locked: true }] })
+        const ends = new Set<number>()
+        for (const end of [macroEnd(source, j), elementEnd(source, j), markdownLinkEnd(source, j), bracketTagEnd(source, j)]) {
+            if (end > j && !ends.has(end)) {
+                ends.add(end)
+                steps.push({ i: i + 1, j: end, spans: [{ start: j, end, locked: true }] })
+            }
+        }
+        // A script/regex can inject a locked widget with no source token here, or build it
+        // from custom syntax between two prose runs. Try literal token forms above first.
+        if (i > 0) {
+            steps.push({ i: i + 1, j, spans: [{ start: j, end: j, locked: true }] })
+            let nextIdx = i + 1
+            while (nextIdx < plain.length && (isSpace(plain[nextIdx]) || isZeroWidth(plain[nextIdx]))) nextIdx++
+            const nextCh = plain[nextIdx]
+            if (nextCh && nextCh !== LOCKED_CHAR) {
+                const limit = Math.min(source.length, j + 2000)
+                let added = 0
+                for (let k = j + 1; k < limit && added < 64; k++) {
+                    const ch = source[k]
+                    const canStart = ch === '{' || ch === '&' || canon(ch) === canon(nextCh)
+                        || (nextCh === '\u2026' && ch === '.')
+                    if (canStart && !ends.has(k)) {
+                        ends.add(k)
+                        steps.push({ i: i + 1, j: k, spans: [{ start: j, end: k, locked: true }] })
+                        added++
+                    }
+                }
+            }
         }
     } else if (j < source.length) {
         if (isSpace(p) && isSpace(s)) {
@@ -218,15 +262,15 @@ function mostlyLiteral(found: InlineAlignment, plain: string): boolean {
     return literal > 0 && literal >= macro
 }
 
-/**
- * Every place in `source` that renders as `plain`, in source order.
- * Leading and trailing whitespace of `plain` maps to empty spans at the edges.
- */
-export function findInlineAlignments(source: string, plain: string): InlineAlignment[] {
-    const lead = plain.length - plain.trimStart().length
-    const core = plain.trim()
+function searchCore(
+    source: string,
+    core: string,
+    lead: number,
+    trail: number,
+    leadLocked = false,
+    trailLocked = false,
+): InlineAlignment[] {
     if (!core || core.length > MAX_PLAIN_LENGTH) return []
-    const trail = plain.length - lead - core.length
 
     const failed = new Set<number>()
     const results: InlineAlignment[] = []
@@ -244,14 +288,48 @@ export function findInlineAlignments(source: string, plain: string): InlineAlign
         if (!found || !mostlyLiteral(found, core)) continue
         const lastEnd = found.spans[found.spans.length - 1].end
         const spans = [
-            ...Array.from({ length: lead }, () => ({ start: found.start, end: found.start, locked: false })),
+            ...Array.from({ length: lead }, () => ({ start: found.start, end: found.start, locked: leadLocked })),
             ...found.spans,
-            ...Array.from({ length: trail }, () => ({ start: lastEnd, end: lastEnd, locked: false })),
+            ...Array.from({ length: trail }, () => ({ start: lastEnd, end: lastEnd, locked: trailLocked })),
         ]
         results.push({ start: found.start, end: lastEnd, spans })
         from = lastEnd
     }
     return results
+}
+
+/**
+ * Every place in `source` that renders as `plain`, in source order.
+ * Leading and trailing whitespace of `plain` maps to empty spans at the edges.
+ */
+export function findInlineAlignments(source: string, plain: string): InlineAlignment[] {
+    const lead = plain.length - plain.trimStart().length
+    const core = plain.trim()
+    if (!core || core.length > MAX_PLAIN_LENGTH) return []
+    const trail = plain.length - lead - core.length
+
+    const direct = searchCore(source, core, lead, trail)
+    if (direct.length) return direct
+
+    // A locked illustration or status widget at the edge of a paragraph may come from
+    // script/regex output with no token at that spot in source. Align the prose core
+    // while keeping the edge placeholder locked so edits cannot touch or cross it.
+    let startIdx = lead
+    let hasLeadLocked = false
+    while (startIdx < plain.length - trail && (plain[startIdx] === LOCKED_CHAR || isSpace(plain[startIdx]) || isZeroWidth(plain[startIdx]))) {
+        if (plain[startIdx] === LOCKED_CHAR) hasLeadLocked = true
+        startIdx++
+    }
+    let endIdx = plain.length - trail
+    let hasTrailLocked = false
+    while (endIdx > startIdx && (plain[endIdx - 1] === LOCKED_CHAR || isSpace(plain[endIdx - 1]) || isZeroWidth(plain[endIdx - 1]))) {
+        if (plain[endIdx - 1] === LOCKED_CHAR) hasTrailLocked = true
+        endIdx--
+    }
+    if (!hasLeadLocked && !hasTrailLocked) return []
+    const innerCore = plain.slice(startIdx, endIdx)
+    if (!innerCore) return []
+    return searchCore(source, innerCore, startIdx, plain.length - endIdx, hasLeadLocked, hasTrailLocked)
 }
 
 function countLocked(text: string): number {
@@ -291,10 +369,15 @@ export function applyInlineEdit(
     const spans = alignment.spans
 
     for (let k = prefix; k < removeEnd; k++) if (spans[k].locked) return null
-    if (prefix === removeEnd && prefix > 0 && prefix < spans.length) {
-        const left = spans[prefix - 1]
-        const right = spans[prefix]
-        if (left.locked && right.locked && left.start === right.start && left.end === right.end) return null
+    if (prefix === removeEnd) {
+        if (prefix > 0 && prefix < spans.length) {
+            const left = spans[prefix - 1]
+            const right = spans[prefix]
+            if (left.locked && right.locked && left.start === right.start && left.end === right.end) return null
+        }
+        if (prefix === 0 && spans[0]?.locked && spans[0].start === spans[0].end) return null
+        if (prefix === spans.length && spans[spans.length - 1]?.locked
+            && spans[spans.length - 1].start === spans[spans.length - 1].end) return null
     }
 
     const at = prefix < removeEnd

@@ -200,3 +200,106 @@ test('an edited module lorebook is applied in place without a reload', () => {
         expect(app.modules[0].lorebook[0].content).toBe('old town')
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
+
+test('newly added personas and modules are applied in place without a reload', () => {
+    const { root, repository, review, db } = setup()
+    try {
+        const existingPersona = { id: 'p-1', name: 'Main', icon: 'main.png', personaPrompt: 'main prompt', note: 'main note' }
+        const baseDb = {
+            ...db,
+            modules: [],
+            personas: [existingPersona],
+            selectedPersona: 0,
+            username: 'Main',
+            userIcon: 'main.png',
+            personaPrompt: 'main prompt',
+            userNote: 'main note',
+        }
+        repository.importLegacyDatabase(baseDb, { mode: 'sync' })
+        const app = JSON.parse(JSON.stringify(baseDb))
+
+        fs.mkdirSync(path.join(root, 'modules'), { recursive: true })
+        fs.mkdirSync(path.join(root, 'personas'), { recursive: true })
+        fs.writeFileSync(path.join(root, 'modules/mod-new.json'), JSON.stringify({ id: 'mod-new', name: 'Added Module', description: '', lorebook: [] }))
+        fs.writeFileSync(path.join(root, 'personas/p-new.json'), JSON.stringify({ name: 'Added Persona', icon: '', personaPrompt: 'hello', note: '' }))
+
+        const result = review.inspect('add-1', app, [
+            { path: 'modules/mod-new.json', status: 'added' },
+            { path: 'personas/p-new.json', status: 'added' },
+        ])
+        expect(result.errors).toEqual([])
+        expect(result.reload).toBe(false)
+        expect(result.changes.map((c: any) => ({ kind: c.kind, status: c.status, name: c.name }))).toEqual([
+            { kind: 'module', status: 'added', name: 'Added Module' },
+            { kind: 'persona', status: 'added', name: 'Added Persona' },
+        ])
+
+        const next = review.applyExternal(app, result)
+        expect(next.modules).toHaveLength(1)
+        expect(next.modules[0]).toMatchObject({ id: 'mod-new', name: 'Added Module' })
+        expect(next.personas).toHaveLength(2)
+        expect(next.personas[1]).toMatchObject({ id: 'p-new', name: 'Added Persona', personaPrompt: 'hello' })
+        expect(next.selectedPersona).toBe(0)
+        expect(next.username).toBe('Main')
+        expect(next.personaPrompt).toBe('main prompt')
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('editing or deleting personas keeps selectedPersona and mirrored root fields in sync', () => {
+    const { root, repository, review, db } = setup()
+    try {
+        const p1 = { id: 'p-1', name: 'First', icon: '1.png', personaPrompt: 'first prompt', note: 'n1' }
+        const p2 = { id: 'p-2', name: 'Second', icon: '2.png', personaPrompt: 'second prompt', note: 'n2' }
+        const baseDb = {
+            ...db,
+            personas: [p1, p2],
+            selectedPersona: 1,
+            username: 'Second',
+            userIcon: '2.png',
+            personaPrompt: 'second prompt',
+            userNote: 'n2',
+        }
+        repository.importLegacyDatabase(baseDb, { mode: 'sync' })
+        const app = JSON.parse(JSON.stringify(baseDb))
+
+        // Delete the persona before the selected one and edit the selected persona at the same time.
+        const p1Path = path.join(root, 'personas/p-1.json')
+        const p2Path = path.join(root, 'personas/p-2.json')
+        fs.rmSync(p1Path)
+        fs.writeFileSync(p2Path, JSON.stringify({ ...p2, name: 'Second Edited', personaPrompt: 'updated prompt' }))
+
+        const result = review.inspect('p-edit', app, [
+            { path: 'personas/p-1.json', status: 'removed' },
+            { path: 'personas/p-2.json', status: 'changed' },
+        ])
+        expect(result.errors).toEqual([])
+        expect(result.reload).toBe(false)
+        const next = review.applyExternal(app, result)
+        expect(next.personas).toHaveLength(1)
+        expect(next.personas[0].id).toBe('p-2')
+        expect(next.selectedPersona).toBe(0)
+        expect(next.username).toBe('Second Edited')
+        expect(next.personaPrompt).toBe('updated prompt')
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('added collection file whose id disagrees with its filename falls back to reload, and discardAdded cleans kept files', () => {
+    const { root, repository, review, db } = setup()
+    try {
+        repository.importLegacyDatabase({ ...db, personas: [] }, { mode: 'sync' })
+        const app = { ...db, personas: [] }
+        fs.mkdirSync(path.join(root, 'personas'), { recursive: true })
+        const badFile = path.join(root, 'personas/file-name.json')
+        fs.writeFileSync(badFile, JSON.stringify({ id: 'other-id', name: 'Mismatch', personaPrompt: '' }))
+        fs.writeFileSync(`${badFile}.sha256`, '0'.repeat(64))
+
+        const result = review.inspect('mismatch', app, [{ path: 'personas/file-name.json', status: 'added' }])
+        expect(result.reload).toBe(true)
+
+        const backup = review.backup(result)
+        expect(fs.existsSync(path.join(root, backup, 'personas/file-name.json'))).toBe(true)
+        review.discardAdded(result)
+        expect(fs.existsSync(badFile)).toBe(false)
+        expect(fs.existsSync(`${badFile}.sha256`)).toBe(false)
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})

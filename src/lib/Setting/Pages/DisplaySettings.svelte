@@ -20,7 +20,11 @@
 
 </script>
 
-<SettingPage title={language.display} showTitle={!embedded}>
+<SettingPage
+    title={language.settingsWorkspace.nav.display}
+    description={language.settingsWorkspace.experienceWorkspace.sections.display}
+    showTitle={!embedded}
+>
 <PresetHeader
     label={language.currentThemePreset}
     activeName={DBState.db.themePresets?.[DBState.db.themePresetsId]?.name ?? 'Default'}
@@ -30,9 +34,10 @@
     tabs={[
         { label: language.theme, value: 0 },
         { label: language.sizeAndSpeed, value: 1 },
-        { label: language.others, value: 2 },
+        { label: language.settingsWorkspace.tabs.displayLayout, value: 2 },
     ]}
     bind:selected={$DisplaySubmenuIndex}
+    variant="prominent"
 />
 
 {#if $DisplaySubmenuIndex === 0}

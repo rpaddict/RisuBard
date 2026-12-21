@@ -1,7 +1,6 @@
 import { get } from 'svelte/store'
 import {
     alertStore,
-    bookmarkListOpen,
     characterAssistantOpen,
     DynamicGUI,
     promptAssistantOpen,
@@ -63,7 +62,6 @@ const panelStores = () => [
     characterAssistantOpen,
     promptAssistantOpen,
     risuBardGalleryOpen,
-    bookmarkListOpen,
 ]
 
 function isAlerting() {

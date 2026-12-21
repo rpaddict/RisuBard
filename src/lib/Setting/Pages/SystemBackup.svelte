@@ -16,6 +16,8 @@
     import ShAccordion from 'src/lib/UI/GUI/ShAccordion.svelte'
     import Button from 'src/lib/UI/GUI/Button.svelte'
     import RisuAccountImport from 'src/lib/Setting/RisuAccountImport.svelte'
+    import SettingRenderer from 'src/lib/Setting/SettingRenderer.svelte'
+    import { risuBardSystemSaveItems } from 'src/ts/setting/risuBardCommonSettingsData'
 
     async function downloadLocal() {
         if (!(await alertConfirm(language.backupConfirm))) return
@@ -44,6 +46,11 @@
 </script>
 
 <p class="text-textcolor2 text-sm mb-4">{language.backupTabDesc}</p>
+
+<div class="mb-5" data-system-save-settings>
+    <h3 class="text-sm font-semibold text-textcolor mb-2">{language.risuBardSaveAndLoadSettings}</h3>
+    <SettingRenderer items={risuBardSystemSaveItems} layout="row" compact />
+</div>
 
 <div class="border border-darkborderc bg-darkbg/40 rounded-md p-4 mb-4">
     <div class="flex items-center gap-2 text-textcolor mb-3">

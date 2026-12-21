@@ -48,10 +48,10 @@ describe('input assistant settings', () => {
             .toBe(INPUT_ASSISTANT_DEFAULT_PRESET_ID)
     })
 
-    it('adds its page directly below Grimoire prompts', () => {
+    it('adds its consolidated Chat helpers page directly below Grimoire', () => {
         const items = settingsSections.find((section) => section.id === 'risubard')!.items
         const grimoire = items.findIndex((item) => item.route === SettingsRoute.RisuBardGrimoirePrompt)
-        expect(items[grimoire + 1]).toMatchObject({ id: 'risubard-input-assistant', route: SettingsRoute.RisuBardInputAssistant })
+        expect(items[grimoire + 1]).toMatchObject({ id: 'risubard-helpers', route: SettingsRoute.RisuBardInputAssistant })
         expect(read('src/lib/Setting/Settings.svelte')).toContain('<RisuBardInputAssistantSettings />')
     })
 })

@@ -2,7 +2,6 @@ import { describe, expect, test } from 'vitest'
 import { SettingsRoute } from '../routing'
 import {
     getVisibleSettingsSections,
-    isExperienceSettingsRoute,
     isSettingsNavigationItemActive,
     settingsSections,
 } from './settingsNavigation'
@@ -24,46 +23,38 @@ describe('settings navigation registry', () => {
         ])
     })
 
-    test('places chat prompt presets directly below the AI workspace', () => {
+    test('exposes flattened AI pages directly in the AI section including legacy model', () => {
         const aiSection = settingsSections.find((section) => section.id === 'ai')
 
         expect(aiSection?.items.map((item) => item.id)).toEqual([
-            'ai-settings',
+            'model-presets',
             'chat-prompt-presets',
-            'advanced',
+            'auxiliary-ai',
+            'legacy-model',
         ])
-        expect(aiSection?.items[0].route).toBe(SettingsRoute.ModelPreset)
-        expect(aiSection?.items[1].route).toBe(SettingsRoute.PromptPreset)
-        expect(aiSection?.items[2].route).toBe(SettingsRoute.Advanced)
-    })
-
-    test('keeps only the remaining legacy AI routes active inside the unified workspace', () => {
-        const aiItem = settingsSections.find((section) => section.id === 'ai')?.items[0]
-        const promptPresetItem = settingsSections.find((section) => section.id === 'ai')?.items[1]
-
-        expect(aiItem).toBeDefined()
-        expect([
-            SettingsRoute.ChatBot,
+        expect(aiSection?.items.map((item) => item.route)).toEqual([
             SettingsRoute.ModelPreset,
+            SettingsRoute.PromptPreset,
             SettingsRoute.OtherBots,
-        ].every((route) => isSettingsNavigationItemActive(aiItem!, route))).toBe(true)
-        expect(isSettingsNavigationItemActive(aiItem!, SettingsRoute.PromptPreset)).toBe(false)
-        expect(isSettingsNavigationItemActive(promptPresetItem!, SettingsRoute.PromptPreset)).toBe(true)
-        expect(isSettingsNavigationItemActive(aiItem!, SettingsRoute.Display)).toBe(false)
+            SettingsRoute.ChatBot,
+        ])
     })
 
-    test('keeps the legacy chat route active inside unified RisuBard common settings', () => {
+    test('groups RisuBard memory and helper pages by user feature with legacy route aliases', () => {
         const risuBard = settingsSections.find((section) => section.id === 'risubard')
-        const common = risuBard?.items.find((item) => item.id === 'risubard-common')
+        const wiki = risuBard?.items.find((item) => item.id === 'risubard-wiki')
+        const helpers = risuBard?.items.find((item) => item.id === 'risubard-helpers')
 
         expect(risuBard?.items.map((item) => item.id)).toEqual([
-            'risubard-common',
-            'risubard-wiki-prompt',
-            'risubard-grimoire-prompt',
-            'risubard-input-assistant',
-            'risubard-assistant-prompt',
+            'risubard-wiki',
+            'risubard-grimoire',
+            'risubard-helpers',
         ])
-        expect(isSettingsNavigationItemActive(common!, SettingsRoute.RisuBardChat)).toBe(true)
+        expect(isSettingsNavigationItemActive(wiki!, SettingsRoute.RisuBardCommon)).toBe(true)
+        expect(isSettingsNavigationItemActive(wiki!, SettingsRoute.RisuBardChat)).toBe(true)
+        expect(isSettingsNavigationItemActive(wiki!, SettingsRoute.RisuBardWikiPrompt)).toBe(true)
+        expect(isSettingsNavigationItemActive(helpers!, SettingsRoute.RisuBardInputAssistant)).toBe(true)
+        expect(isSettingsNavigationItemActive(helpers!, SettingsRoute.RisuBardAssistantPrompt)).toBe(true)
     })
 
     test('removes the redundant creation section from the sidebar', () => {
@@ -76,40 +67,46 @@ describe('settings navigation registry', () => {
         expect(routes).not.toContain(SettingsRoute.GlobalRegex)
     })
 
-    test('combines display, language, and accessibility', () => {
+    test('exposes display, chat controls, language, sound, and hotkeys directly in experience', () => {
         const experience = settingsSections.find((section) => section.id === 'experience')
-        const environmentItem = experience?.items[0]
 
         expect(experience?.items.map((item) => item.id)).toEqual([
-            'experience-settings',
+            'display',
+            'chat-controls',
+            'language',
             'sound',
             'hotkeys',
         ])
-        expect(environmentItem?.route).toBe(SettingsRoute.Display)
-        expect(isSettingsNavigationItemActive(environmentItem!, SettingsRoute.Language)).toBe(true)
-        expect(isSettingsNavigationItemActive(environmentItem!, SettingsRoute.Accessibility)).toBe(true)
-        expect(isExperienceSettingsRoute(SettingsRoute.Display)).toBe(true)
-        expect(isExperienceSettingsRoute(SettingsRoute.Language)).toBe(true)
-        expect(isExperienceSettingsRoute(SettingsRoute.Accessibility)).toBe(true)
-        expect(isExperienceSettingsRoute(SettingsRoute.SoundAndNotification)).toBe(false)
+        expect(experience?.items.map((item) => item.route)).toEqual([
+            SettingsRoute.Display,
+            SettingsRoute.Accessibility,
+            SettingsRoute.Language,
+            SettingsRoute.SoundAndNotification,
+            SettingsRoute.Hotkey,
+        ])
     })
 
-    test('assigns every top-level workspace to one canonical route', () => {
+    test('assigns every top-level page to one canonical route', () => {
         const routes = settingsSections.flatMap((section) => section.items.map((item) => item.route))
 
         expect(new Set(routes).size).toBe(routes.length)
         expect(routes).toEqual(expect.arrayContaining([
             SettingsRoute.ModelPreset,
             SettingsRoute.Display,
+            SettingsRoute.Accessibility,
+            SettingsRoute.Language,
             SettingsRoute.Module,
             SettingsRoute.System,
+            SettingsRoute.Advanced,
         ]))
     })
 
-    test('does not duplicate advanced settings in the system section', () => {
+    test('places advanced settings under system and keeps legacy migration aliased to system', () => {
         const system = settingsSections.find((section) => section.id === 'system')
+        const systemItem = system?.items.find((item) => item.id === 'system')
 
-        expect(system?.items.map((item) => item.id)).not.toContain('advanced')
+        expect(system?.items.map((item) => item.id)).toContain('advanced')
+        expect(isSettingsNavigationItemActive(systemItem!, SettingsRoute.Migration)).toBe(true)
     })
 
     test('exposes privacy-safe developer diagnostics without enabling the internal dev panel', () => {
@@ -143,7 +140,7 @@ describe('settings navigation registry', () => {
             id: section.id,
             items: section.items.map((item) => item.id),
         }))).toEqual([
-            { id: 'experience', items: ['experience-settings', 'hotkeys'] },
+            { id: 'experience', items: ['display', 'chat-controls', 'language', 'hotkeys'] },
         ])
     })
 

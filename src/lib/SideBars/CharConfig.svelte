@@ -1,22 +1,27 @@
 <script lang="ts">
     import { language } from "../../lang";
     import { tokenizeAccurate } from "../../ts/tokenizer";
-    import { saveImage as saveAsset, type character, getCurrentCharacter } from "../../ts/storage/database.svelte";
+    import { saveImage as saveAsset, type Chat, type character, getCurrentCharacter } from "../../ts/storage/database.svelte";
     import { convertCharacterToModule } from "src/ts/interchangeability";
     import { notifySuccess } from "src/ts/alert";
     import { DBState } from 'src/ts/stores.svelte';
     import { CharConfigSubMenu, MobileGUI, selectedCharID, hypaV3ModalOpen, characterEditorJumpRequest, type CharacterEditorJumpRequest } from "../../ts/stores.svelte";
     import { tick, untrack } from 'svelte';
     import { get } from 'svelte/store';
-    import { PlusIcon, TrashIcon, DownloadIcon, HardDriveUploadIcon, ImageIcon, ImageOffIcon, RefreshCwIcon, ArrowUp, ArrowDown, TriangleAlertIcon, LayoutTemplateIcon } from '@lucide/svelte'
+    import { PlusIcon, TrashIcon, DownloadIcon, HardDriveUploadIcon, ImageIcon, ImageOffIcon, RefreshCwIcon, ArrowUp, ArrowDown, TriangleAlertIcon, LayoutTemplateIcon, MergeIcon } from '@lucide/svelte'
     import Check from "../UI/GUI/CheckInput.svelte";
-    import { addCharEmotion, addingEmotion, getCharImage, rmCharEmotion, selectCharImg, removeChar, changeCharImage } from "../../ts/characters";
+    import { addCharEmotion, addingEmotion, getCharImage, rmCharEmotion, selectCharImg, removeChar, changeCharImage, exportAllChats, importChat } from "../../ts/characters";
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
     import { getAuthorNoteDefaultText, selectMultipleFile, selectSingleFile } from "../../ts/util";
     import Help from "../Others/Help.svelte";
     import { exportChar } from "src/ts/characterCards";
     import { getElevenTTSVoices, getWebSpeechTTSVoices, getVOICEVOXVoices, oaiVoices, getNovelAIVoices } from "src/ts/process/tts";
-    import { getFileSrc, assetFolderScan, scanCharacterAssetFolder } from "src/ts/globalApi.svelte";
+    import { getFileSrc, assetFolderScan, scanCharacterAssetFolder, changeChatTo, requestImmediateSave, trackChatForSave } from "src/ts/globalApi.svelte";
+    import { ensureChatHydrated } from "src/ts/storage/chatStorage";
+    import { mergeCharacterChats } from "src/ts/risubard/chatMerge";
+    import { doingChat, isAnyGenerating } from "src/ts/process/generationState";
+    import { isWikiGenerating } from "src/ts/risubard/wikiGenerationState";
+    import ChatMergeDialog from "./ChatMergeDialog.svelte";
     import { isNodeServer } from "src/ts/platform";
     import { tooltip } from "src/ts/gui/tooltip";
 import { openAssetViewer, hasImageAssets } from "src/ts/assetViewer.svelte";
@@ -65,6 +70,44 @@ import ShButton from "../UI/GUI/ShButton.svelte";
     let pkgIncludeGallery = $state(false)
     let pkgIncludePersona = $state(true)
     let pkgIncludeInlays = $state(false)
+    let mergeOpen = $state(false)
+
+    async function loadMergeChat(id: string): Promise<Chat> {
+        const target = DBState.db.characters[$selectedCharID]
+        if (!target) throw new Error('캐릭터 정보를 불러오지 못했습니다.')
+        const index = target.chats.findIndex(chat => chat.id === id)
+        const chat = await ensureChatHydrated(target.chats, index, target.chaId)
+        if (!chat || chat._placeholder) throw new Error('챗 데이터를 불러오지 못했습니다.')
+        return $state.snapshot(chat)
+    }
+
+    async function mergeChats(ids: string[], name: string): Promise<void> {
+        const targetCharacter = DBState.db.characters[$selectedCharID]
+        if (!targetCharacter || targetCharacter.type !== 'character') return
+        const existingChatIds = new Set(targetCharacter.chats.map(chat => chat.id))
+        const merged = await mergeCharacterChats(targetCharacter, ids, name, {
+            hydrate: async (id) => {
+                if ($doingChat || $isAnyGenerating || $isWikiGenerating) {
+                    throw new Error('진행 중인 생성 작업이 끝난 뒤 병합해 주세요.')
+                }
+                const index = targetCharacter.chats.findIndex(chat => chat.id === id)
+                return ensureChatHydrated(targetCharacter.chats, index, targetCharacter.chaId)
+            },
+            snapshot: (chat) => $state.snapshot(chat),
+            save: async () => {
+                for (const chat of targetCharacter.chats) {
+                    if (chat.id && !existingChatIds.has(chat.id)) trackChatForSave(targetCharacter.chaId, chat.id)
+                }
+                const pending = requestImmediateSave({ flushServer: true, rejectOnFailure: true })
+                if (!pending) throw new Error('저장 기능이 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.')
+                await pending
+            },
+        })
+        if (DBState.db.characters[$selectedCharID]?.chaId === targetCharacter.chaId) {
+            changeChatTo(merged.id!)
+        }
+        notifySuccess('합본 챗을 만들었습니다. Memory Wiki에서 위키 리부트를 실행해 주세요.')
+    }
     let viewSubMenu = $state(0)
     $effect(() => {
         if ($painterGalleryRequested && $painterGalleryRequested === currentCharacter?.chaId) {
@@ -874,6 +917,33 @@ import ShButton from "../UI/GUI/ShButton.svelte";
                 await importPackageToCharacter($selectedCharID)
             }}>{language.characterPackageImportToChar}</Button>
         </div>
+
+        <div data-share-chat-tools class="mt-6 border-t border-darkborderc pt-4">
+            <h3 class="text-lg font-bold mb-3">챗 관리</h3>
+            <div class="flex flex-col gap-2">
+                <ShButton data-share-export-all-chats className="w-full" onclick={exportAllChats}>
+                    <DownloadIcon size={16} />
+                    <span>모든 챗 내보내기</span>
+                </ShButton>
+                <ShButton data-share-import-chat className="w-full" onclick={importChat}>
+                    <HardDriveUploadIcon size={16} />
+                    <span>챗 가져오기</span>
+                </ShButton>
+                <ShButton
+                    data-share-merge-chats
+                    className="w-full"
+                    disabled={(char.chats?.length ?? 0) < 2 || $doingChat || $isAnyGenerating || $isWikiGenerating}
+                    onclick={() => { mergeOpen = true }}
+                >
+                    <MergeIcon size={16} />
+                    <span>챗 이어 붙이기</span>
+                </ShButton>
+            </div>
+        </div>
+        {#if mergeOpen}
+            <ChatMergeDialog open={mergeOpen} chats={char.chats} loadChat={loadMergeChat}
+                onMerge={mergeChats} onOpenChange={(open) => { mergeOpen = open }} />
+        {/if}
     {/if}
 
 {:else if activeSubMenu === 2}

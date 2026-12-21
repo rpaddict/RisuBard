@@ -187,32 +187,27 @@ describe('chat file save slot connections', () => {
 
     test('uses the current chat title as the chat-list disclosure header', () => {
         const disclosureStart = source.indexOf('data-chat-list-disclosure')
-        const header = source.slice(disclosureStart, source.indexOf('{/snippet}', disclosureStart))
+        const header = source.slice(disclosureStart, source.indexOf('id="sidebar-chat-list-panel"', disclosureStart))
 
         expect(source).not.toContain('data-current-chat-section')
-        expect(header).toContain('bind:open={() => chatListExpanded, setChatListExpanded}')
+        expect(header).toContain('data-chat-list-header')
+        expect(header).toContain('aria-expanded={chatListExpanded}')
+        expect(header).toContain('setChatListExpanded(!chatListExpanded)')
         expect(header).toContain('data-current-chat-title')
         expect(header).toContain('text-primary')
         expect(header).toContain('activeChat?.name ?? language.newChat')
-        expect(header).toContain('data-chat-list-hint')
-        expect(header).toContain('{language.sidebarChatListLabel}')
         expect(source).toContain("isSidebarSectionOpen(chara?.chaId, 'chatList')")
     })
 
-    test('places the chat management toolbar and clean chat rows inside the disclosure', () => {
+    test('places unified header actions and clean chat rows inside the disclosure', () => {
         const disclosureStart = source.indexOf('data-chat-list-disclosure')
         const settingsStart = source.indexOf('class="border-t border-selected mt-2"')
         const disclosure = source.slice(disclosureStart, settingsStart)
 
-        expect(disclosure).toContain('data-chat-list-toolbar')
+        expect(disclosure).toContain('data-chat-header-actions')
         expect(disclosure).toContain('data-sidebar-new-chat')
+        expect(disclosure).toContain('data-chat-view-mode-toggle')
         expect(disclosure).toContain('data-chat-list-row')
-        expect(disclosure).not.toContain('data-chat-row-actions')
-        expect(source).toContain('data-chat-list-toolbar')
-        expect(source).not.toContain('data-chat-row-actions')
-        expect(source).toMatch(
-            /data-chat-list-toolbar[\s\S]*deleteCurrentChat[\s\S]*TrashIcon/
-        )
     })
 
     test('standardizes the one-pixel hover lift for shared buttons', () => {

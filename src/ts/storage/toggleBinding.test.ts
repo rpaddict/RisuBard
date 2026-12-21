@@ -112,6 +112,22 @@ describe('per-chat toggle pinning', () => {
         expect(chat.togglePresetBaseline.values.toggle_mood).toBe('0')
     })
 
+    test('pinning keeps the values of the active persona\'s own custom toggles', () => {
+        db.personas = [
+            { id: 'steve', name: 'Steve', icon: '', personaPrompt: '', customModuleToggle: 'steve_age=Age=select=Boy,Adult' },
+        ]
+        db.selectedPersona = 0
+        db.globalChatVariables.toggle_steve_age = '1'
+
+        pinToggleValuesToChat(chat, db, character)
+        expect(chat.GLGlobalVariables.toggle_steve_age).toBe('1')
+
+        chat.GLGlobalVariables.toggle_steve_age = '0'
+        pinToggleValuesToChat(chat, db, character)
+        expect(chat.GLGlobalVariables.toggle_steve_age).toBe('0')
+        expect(chat.togglePresetBaseline.values.toggle_steve_age).toBe('0')
+    })
+
     test('resets pinned values exactly to the stored baseline', () => {
         applyTogglePresetToChat({ name: 'Story', values: { toggle_one: 'preset' } }, db, character, chat)
         chat.GLGlobalVariables = { toggle_one: 'changed', toggle_extra: 'orphan' }

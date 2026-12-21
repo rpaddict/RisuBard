@@ -174,20 +174,32 @@ describe('character configuration navigation', () => {
         expect(languageKorean.toggleBindingLabel).toBe('채팅별 프리셋 고정')
     })
 
-    test('keeps nine ordered toolbar actions and moves secondary actions into a menu', () => {
+    test('places header actions cleanly without the legacy toolbar or bookmark entry, moves row actions per chat, and routes bulk chat tools to share', () => {
         const chatList = source('src/lib/SideBars/SideChatList.svelte')
-        const toolbar = chatList.slice(chatList.indexOf('data-chat-list-toolbar'), chatList.indexOf('{#key sorted}'))
-        const actions = ['data-sidebar-new-chat', 'data-chat-rename', 'data-chat-copy', 'data-chat-merge',
-            'data-chat-branch', 'data-chat-delete', 'data-chat-new-folder', 'data-chat-manager-open', 'data-chat-more']
-        const positions = actions.map(action => toolbar.indexOf(action))
+        const charConfig = source('src/lib/SideBars/CharConfig.svelte')
+        const header = chatList.slice(chatList.indexOf('data-chat-list-header'), chatList.indexOf('id="sidebar-chat-list-panel"'))
+        const headerActions = ['data-sidebar-new-chat', 'data-chat-new-folder', 'data-chat-view-mode-toggle',
+            'data-chat-manager-open', 'data-chat-list-toggle']
+        const positions = headerActions.map(action => header.indexOf(action))
         expect(positions.every(position => position >= 0)).toBe(true)
         expect(positions).toEqual([...positions].sort((a, b) => a - b))
-        expect(toolbar).not.toContain('flex-wrap')
-        const menu = toolbar.slice(toolbar.indexOf('<ShDropdownMenuContent'), toolbar.indexOf('</ShDropdownMenuContent>'))
-        expect(menu).toContain('onSelect={exportAllChats}')
-        expect(menu).toContain('onSelect={importChat}')
-        expect(menu).toContain('$bookmarkListOpen = true')
-        expect(toolbar.match(/<ShButton\b/g)).toHaveLength(8)
+        expect(header).not.toContain('data-chat-list-hint')
+        expect(chatList).not.toContain('data-chat-list-toolbar')
+        expect(chatList).not.toContain('bookmarkListOpen')
+        expect(chatList).toContain('data-chat-selection-bar')
+        expect(chatList).toContain('data-chat-delete-selected')
+        expect(chatList).toContain('data-chat-row-actions')
+        expect(chatList).toContain('data-chat-row-more')
+        expect(chatList).toContain('data-chat-thumb-item')
+        expect(chatList).toContain('data-chat-thumb-caption')
+        expect(chatList).toContain('data-chat-thumb-folder-tile')
+        expect(chatList).toContain('data-chat-thumb-folder-bar')
+        expect(chatList).toContain('data-chat-thumb-flyout')
+        expect(chatList).toContain('data-chat-emoji-picker')
+        expect(chatList).toContain('data-chat-emoji-clear')
+        expect(charConfig).toContain('data-share-export-all-chats')
+        expect(charConfig).toContain('data-share-import-chat')
+        expect(charConfig).toContain('data-share-merge-chats')
     })
 
     test('gives the list its own scroll area and keeps the sidebar handle outside scrolling content', () => {

@@ -25,42 +25,36 @@ export const settingsSections: SettingsNavigationSection[] = [
     {
         id: 'ai',
         items: [
-            {
-                id: 'ai-settings',
-                route: SettingsRoute.ModelPreset,
-                aliases: [
-                    SettingsRoute.ChatBot,
-                    SettingsRoute.OtherBots,
-                ],
-                scope: 'full',
-            },
+            { id: 'model-presets', route: SettingsRoute.ModelPreset, scope: 'full' },
             { id: 'chat-prompt-presets', route: SettingsRoute.PromptPreset, scope: 'full' },
-            { id: 'advanced', route: SettingsRoute.Advanced, scope: 'full' },
+            { id: 'auxiliary-ai', route: SettingsRoute.OtherBots, scope: 'full' },
+            { id: 'legacy-model', route: SettingsRoute.ChatBot, scope: 'full' },
         ],
     },
     {
         id: 'risubard',
         items: [
             {
-                id: 'risubard-common',
+                id: 'risubard-wiki',
                 route: SettingsRoute.RisuBardCommon,
-                aliases: [SettingsRoute.RisuBardChat],
+                aliases: [SettingsRoute.RisuBardChat, SettingsRoute.RisuBardWikiPrompt],
                 scope: 'full',
             },
-            { id: 'risubard-wiki-prompt', route: SettingsRoute.RisuBardWikiPrompt, scope: 'full' },
-            { id: 'risubard-grimoire-prompt', route: SettingsRoute.RisuBardGrimoirePrompt, scope: 'full' },
-            { id: 'risubard-input-assistant', route: SettingsRoute.RisuBardInputAssistant, scope: 'full' },
-            { id: 'risubard-assistant-prompt', route: SettingsRoute.RisuBardAssistantPrompt, scope: 'full' },
+            { id: 'risubard-grimoire', route: SettingsRoute.RisuBardGrimoirePrompt, scope: 'full' },
+            {
+                id: 'risubard-helpers',
+                route: SettingsRoute.RisuBardInputAssistant,
+                aliases: [SettingsRoute.RisuBardAssistantPrompt],
+                scope: 'full',
+            },
         ],
     },
     {
         id: 'experience',
         items: [
-            {
-                id: 'experience-settings',
-                route: SettingsRoute.Display,
-                aliases: [SettingsRoute.Language, SettingsRoute.Accessibility],
-            },
+            { id: 'display', route: SettingsRoute.Display },
+            { id: 'chat-controls', route: SettingsRoute.Accessibility },
+            { id: 'language', route: SettingsRoute.Language },
             { id: 'sound', route: SettingsRoute.SoundAndNotification, scope: 'full' },
             { id: 'hotkeys', route: SettingsRoute.Hotkey, scope: 'desktop' },
         ],
@@ -76,8 +70,9 @@ export const settingsSections: SettingsNavigationSection[] = [
     {
         id: 'system',
         items: [
+            { id: 'system', route: SettingsRoute.System, aliases: [SettingsRoute.Migration], scope: 'full' },
             { id: 'remote-access', route: SettingsRoute.RemoteAccess, scope: 'full' },
-            { id: 'system', route: SettingsRoute.System, scope: 'full' },
+            { id: 'advanced', route: SettingsRoute.Advanced, scope: 'full' },
             { id: 'developer', route: SettingsRoute.Developer, scope: 'full' },
             { id: 'dev-panel', route: SettingsRoute.DevPanel, scope: 'dev' },
         ],

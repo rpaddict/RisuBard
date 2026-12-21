@@ -3,6 +3,13 @@ export interface LiveFileSnapshot {
     loreBook: any[]
     /** Present only when an accepted external change touched a module. */
     modules?: any[]
+    /** Present only when an accepted external change touched a persona. */
+    personas?: any[]
+    selectedPersona?: number
+    username?: string
+    userIcon?: string
+    personaPrompt?: string
+    userNote?: string
     chatMetadata?: Array<{ characterId: string, chatId: string, metadata: Record<string, any>, previous?: Record<string, any>, revision?: string }>
 }
 
@@ -123,6 +130,17 @@ export function applyLiveFileSnapshot(
     if (remote.modules) {
         merge(current, { modules: baseline.modules ?? [] }, { modules: remote.modules })
         baseline.modules = clone(remote.modules)
+    }
+    if (remote.personas) {
+        merge(current, { personas: baseline.personas ?? [] }, { personas: remote.personas })
+        baseline.personas = clone(remote.personas)
+        const baselineRecord = baseline as Record<string, any>
+        const remoteRecord = remote as Record<string, any>
+        for (const field of ['selectedPersona', 'username', 'userIcon', 'personaPrompt', 'userNote'] as const) {
+            if (!Object.hasOwn(remote, field)) continue
+            merge(current, { [field]: baselineRecord[field] }, { [field]: remoteRecord[field] })
+            baselineRecord[field] = clone(remoteRecord[field])
+        }
     }
     for (const entry of remote.chatMetadata ?? []) {
         const identity = JSON.stringify([entry.characterId, entry.chatId])

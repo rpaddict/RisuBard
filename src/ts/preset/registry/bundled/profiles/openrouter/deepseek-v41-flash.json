@@ -1,0 +1,57 @@
+{
+  "id": "openrouter:deepseek-v41-flash",
+  "version": 2,
+  "updatedAt": 1797075345920,
+  "displayName": "DeepSeek V4.1 Flash",
+  "displayNameI18n": {
+    "ko": "DeepSeek V4.1 Flash"
+  },
+  "providerBaseId": "openrouter",
+  "description": "DeepSeek V4.1 Flash via OpenRouter (deepseek/deepseek-v4.1-flash).",
+  "descriptionI18n": {
+    "ko": "DeepSeek V4.1 Flash (OpenRouter, deepseek/deepseek-v4.1-flash)."
+  },
+  "tags": [
+    "openrouter",
+    "deepseek"
+  ],
+  "sortOrder": 503,
+  "modelId": "deepseek/deepseek-v4.1-flash",
+  "endpoint": {
+    "kind": "static",
+    "url": "https://openrouter.ai/api/v1/chat/completions"
+  },
+  "auth": {
+    "kind": "bearer",
+    "fields": [
+      "apiKey"
+    ]
+  },
+  "defaults": {},
+  "schema": [],
+  "uiSchema": {
+    "groups": [],
+    "fields": []
+  },
+  "capabilities": [
+    "streaming",
+    "reasoning",
+    "vision",
+    "tools",
+    "json"
+  ],
+  "sourceUrls": [
+    "https://openrouter.ai/api/v1/models",
+    "https://openrouter.ai/docs"
+  ],
+  "limits": {
+    "known": true,
+    "contextWindowTokens": 1048576,
+    "sourceUrls": [
+      "https://openrouter.ai/api/v1/models"
+    ],
+    "maxOutputTokens": 393216
+  },
+  "recommendedTokenizer": "deepseek",
+  "profileStatus": "current"
+}

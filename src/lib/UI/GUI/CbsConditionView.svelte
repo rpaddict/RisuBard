@@ -7,7 +7,7 @@
     import { resizeHandle } from 'src/ts/gui/resizeHandle'
     import CbsVariableList from './CbsVariableList.svelte'
 
-    let { value, onInput, onblur, onkeydown, variableContext, variableLabels, switchVariables = [], previewSegments = [], showVariableSidebar = true, onSelectionChange, allowBlockActions = false, scrollTop = 0, onScrollTopChange }: {
+    let { value, onInput, onblur, onkeydown, variableContext, variableLabels, switchVariables = [], selectOptionLabels = {}, previewSegments = [], showVariableSidebar = true, onSelectionChange, allowBlockActions = false, scrollTop = 0, onScrollTopChange }: {
         value: string
         onInput: (value: string) => void
         onblur?: () => void
@@ -15,6 +15,7 @@
         variableContext?: CbsVariableContext
         variableLabels?: Record<string, string>
         switchVariables?: string[]
+        selectOptionLabels?: Record<string, string[]>
         previewSegments?: Array<{ text: string; state: 'neutral' | 'active' | 'inactive' }>
         showVariableSidebar?: boolean
         onSelectionChange?: (selection: { start: number; end: number }) => void
@@ -83,6 +84,15 @@
             || !switchVariables.includes(node.left.name) || node.right.kind !== 'literal') return
         if (node.right.text === '"0"') return labels.off
         if (node.right.text === '"1"') return labels.on
+    }
+
+    function selectOptionLabel(node: CbsConditionExpression): string | undefined {
+        if (node.kind !== 'comparison' || node.left.kind !== 'variable' || node.right.kind !== 'literal') return
+        const options = selectOptionLabels[node.left.name]
+        if (!options?.length) return
+        const raw = node.right.text.replace(/^"|"$/g, '')
+        if (!/^\d+$/.test(raw)) return
+        return options[Number(raw)]
     }
 
     function previewStateForRange(from: number, to: number): 'neutral' | 'active' | 'inactive' {
@@ -272,10 +282,13 @@
             {/each}
         </span>
     {:else if node.kind === 'comparison'}
+        {@const optionLabel = selectOptionLabel(node)}
         <span class="condition-clause" data-cbs-clause>
             {@render renderExpression(node.left, true)}{' '}
             {#if switchState(node)}
                 <span class="comparison-operator">·</span> <span>{switchState(node)}</span>
+            {:else if optionLabel !== undefined}
+                <span class="comparison-operator">{node.operator}</span>{' '}<span class="expression-leaf" data-cbs-token="literal" title={node.right.text}>{optionLabel}</span>
             {:else}
                 <span class="comparison-operator">{node.operator}</span>{' '}{@render renderExpression(node.right, true)}
             {/if}

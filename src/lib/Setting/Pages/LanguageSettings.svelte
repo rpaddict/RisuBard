@@ -14,7 +14,11 @@
     });
 </script>
 
-<SettingPage title={language.language} showTitle={!embedded}>
+<SettingPage
+    title={language.settingsWorkspace.nav.language}
+    description={language.settingsWorkspace.experienceWorkspace.sections.language}
+    showTitle={!embedded}
+>
 <SettingRenderer items={languageSettingsItems} />
 {#if DBState.db.translator && DBState.db.translatorType === 'llm'}
     <TranslationCacheManager />

@@ -28,6 +28,7 @@ import { updateLorebooks } from "./characters";
 import { initMobileGesture } from "./hotkey";
 import { moduleUpdate } from "./process/modules";
 import { isLocalNetworkUrl } from "./network/localNetwork";
+import { reportActiveChat } from "./activeChatSync";
 import { decodeProxyJobWsChunk, formatProxyStreamErrorMessage, parseProxyJobWsEvent } from "./network/proxyJobWs";
 import {
     createRequestLogScope, recordRequestLog, fetchRequestLogs,
@@ -41,6 +42,7 @@ import { createSessionHandoff } from './storage/sessionHandoff'
 import { hasDisplayNameCollision } from './displayName'
 import { applyLiveFileSnapshot, createLiveFileRefresh, createLiveFileSignalRefresh, type LiveFileConflict, type LiveChatMetadataBaseline, type LiveFileSnapshot } from './storage/liveFileSync'
 import { requestExternalChangeDecision, closeExternalChangeReview, dismissExternalChangeReview, externalChangeReview } from './storage/externalChangeReview.svelte'
+import { reloadWithoutUnloadPrompt } from '../preload'
 
 export const forageStorage = new AutoStorage()
 
@@ -428,7 +430,7 @@ export async function scanCharacterAssetFolder(characterId: string) {
             return
         }
         try { sessionStorage.setItem('risu-asset-folder-reload', '1') } catch {}
-        location.reload()
+        reloadWithoutUnloadPrompt()
     } catch (error) {
         notifyError(language.assetFolderScanFailed, {
             description: error instanceof Error ? error.message : String(error),
@@ -459,7 +461,7 @@ export async function toggleExternalEditMode() {
 
         await forageStorage.finishExternalEditMode()
         try { sessionStorage.setItem('risu-external-edit-reload', '1') } catch {}
-        location.reload()
+        reloadWithoutUnloadPrompt()
     } catch (error) {
         notifyError(language.externalEditModeFailed, {
             description: error instanceof Error ? error.message : String(error),
@@ -527,6 +529,7 @@ export async function saveDb() {
         },
         reload: () => {
             try { sessionStorage.setItem('risu-session-handoff-reload', '1') } catch {}
+            ;(window as unknown as Record<string, unknown>).__risuSuppressBeforeUnload = true
             location.reload()
         },
         notifyPaused: () => notifyError(pausedTitle(), {
@@ -702,6 +705,9 @@ export async function saveDb() {
         changeTracker.root = true
         changed = true
         forageStorage.setDbEtag(etag ?? null)
+        if ((snapshot.modules || snapshot.personas) && typeof moduleUpdate === 'function') {
+            moduleUpdate()
+        }
         await tick()
         ReloadGUIPointer.update(value => value + 1)
     }
@@ -737,7 +743,7 @@ export async function saveDb() {
                     // state cannot overwrite them before the page reloads.
                     gotChannel = true
                     try { sessionStorage.setItem('risu-canonical-files-reload', '1') } catch {}
-                    location.reload()
+                    reloadWithoutUnloadPrompt()
                     return
                 }
                 if (result.snapshot) await applyRemoteSnapshot(result.snapshot, result.etag)
@@ -3255,6 +3261,12 @@ export function changeChatTo(IdOrIndex: string | number) {
     char.chatPage = index
     const newChat = char.chats[index]
     if(newChat){
+        reportActiveChat({
+            characterId: char.chaId,
+            characterName: char.name,
+            chatId: newChat.id,
+            chatName: newChat.name,
+        })
         if(newChat._placeholder){
             const capturedIndex = index
             let cancelled = false
@@ -3265,7 +3277,15 @@ export function changeChatTo(IdOrIndex: string | number) {
             }})
             void ensureChatHydrated(char.chats, capturedIndex, char.chaId).then((hydrated) => {
                 if(cancelled) return
-                if(hydrated && char.chatPage === capturedIndex) loadChatBindings(hydrated)
+                if(hydrated && char.chatPage === capturedIndex) {
+                    loadChatBindings(hydrated)
+                    reportActiveChat({
+                        characterId: char.chaId,
+                        characterName: char.name,
+                        chatId: hydrated.id,
+                        chatName: hydrated.name,
+                    })
+                }
             }).catch((e) => {
                 console.error('[changeChatTo] hydration failed:', e)
             }).finally(() => {

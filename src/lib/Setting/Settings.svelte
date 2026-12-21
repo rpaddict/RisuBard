@@ -2,16 +2,20 @@
     import { MediaQuery } from 'svelte/reactivity'
     import { onDestroy } from 'svelte'
     import { registerSettingsBack } from 'src/ts/setting/settingsBack'
+    import AccessibilitySettings from './Pages/AccessibilitySettings.svelte'
     import AdvancedSettings from './Pages/AdvancedSettings.svelte'
+    import BotSettings from './Pages/BotSettings.svelte'
+    import DisplaySettings from './Pages/DisplaySettings.svelte'
     import FilesSettings from './Pages/FilesSettings.svelte'
     import GlobalLoreBookSettings from './Pages/GlobalLoreBookSettings.svelte'
     import GlobalRegex from './Pages/GlobalRegex.svelte'
     import HotkeySettings from './Pages/HotkeySettings.svelte'
+    import LanguageSettings from './Pages/LanguageSettings.svelte'
+    import ModelPresetSettings from './Pages/Model/ModelPresetSettings.svelte'
+    import OtherBotSettings from './Pages/OtherBotSettings.svelte'
     import RisuBardCommonSettings from './Pages/RisuBardCommonSettings.svelte'
-    import RisuBardWikiPromptSettings from './Pages/RisuBardWikiPromptSettings.svelte'
     import RisuBardGrimoirePromptSettings from './Pages/RisuBardGrimoirePromptSettings.svelte'
     import RisuBardInputAssistantSettings from './Pages/RisuBardInputAssistantSettings.svelte'
-    import RisuBardAssistantPromptSettings from './Pages/RisuBardAssistantPromptSettings.svelte'
     import InlayImageGallery from './Pages/InlayImageGallery.svelte'
     import ModuleSettings from './Pages/Module/ModuleSettings.svelte'
     import NotificationSoundSettings from './Pages/NotificationSoundSettings.svelte'
@@ -24,14 +28,11 @@
     import Lorepreset from './lorepreset.svelte'
     import SettingsNavigation from './SettingsNavigation.svelte'
     import SettingsSearch from './SettingsSearch.svelte'
-    import AISettingsWorkspace from './AISettingsWorkspace.svelte'
-    import ExperienceSettingsWorkspace from './ExperienceSettingsWorkspace.svelte'
     import DevPanel from 'src/lib/_dev/DevPanel.svelte'
     import { isLite } from 'src/ts/lite'
-    import { MobileGUI, SettingsMenuIndex, settingsOpen } from 'src/ts/stores.svelte'
-    import { openSettings, SettingsRoute, SystemTab, type SettingsRouteValue } from 'src/ts/routing'
-    import { getVisibleSettingsSections, isExperienceSettingsRoute } from 'src/ts/setting/settingsNavigation'
-    import { isAISettingsRoute } from 'src/ts/setting/aiSettingsSections'
+    import { MobileGUI, RisuBardHelperSubmenuIndex, RisuBardWikiSubmenuIndex, SettingsMenuIndex, settingsOpen } from 'src/ts/stores.svelte'
+    import { openSettings, RisuBardHelperTab, RisuBardWikiTab, SettingsRoute, SystemTab, type SettingsRouteValue } from 'src/ts/routing'
+    import { getVisibleSettingsSections } from 'src/ts/setting/settingsNavigation'
 
     const desktopMedia = new MediaQuery('(min-width: 768px)')
     const devPanelEnabled = typeof localStorage !== 'undefined'
@@ -49,6 +50,20 @@
     $effect(() => {
         if ($SettingsMenuIndex === SettingsRoute.Migration) {
             openSettings(SettingsRoute.System, SystemTab.Backups)
+            return
+        }
+        if ($SettingsMenuIndex === SettingsRoute.RisuBardWikiPrompt) {
+            RisuBardWikiSubmenuIndex.set(RisuBardWikiTab.Prompt)
+            $SettingsMenuIndex = SettingsRoute.RisuBardCommon
+            return
+        }
+        if ($SettingsMenuIndex === SettingsRoute.RisuBardChat) {
+            $SettingsMenuIndex = SettingsRoute.RisuBardCommon
+            return
+        }
+        if ($SettingsMenuIndex === SettingsRoute.RisuBardAssistantPrompt) {
+            RisuBardHelperSubmenuIndex.set(RisuBardHelperTab.AssistantPrompt)
+            $SettingsMenuIndex = SettingsRoute.RisuBardInputAssistant
             return
         }
         if (isDesktop && $SettingsMenuIndex === SettingsRoute.None) {
@@ -124,28 +139,26 @@
 
                 {#key $SettingsMenuIndex}
                     <div class="settings-page" class:settings-page--collection={$SettingsMenuIndex === SettingsRoute.Module || $SettingsMenuIndex === SettingsRoute.Plugin}>
-                        {#if $SettingsMenuIndex === SettingsRoute.PromptPreset}
+                        {#if $SettingsMenuIndex === SettingsRoute.ModelPreset}
+                            <ModelPresetSettings />
+                        {:else if $SettingsMenuIndex === SettingsRoute.PromptPreset}
                             <PromptPresetSettings />
-                        {:else if isAISettingsRoute($SettingsMenuIndex as SettingsRouteValue)}
-                            <AISettingsWorkspace
-                                activeRoute={$SettingsMenuIndex as SettingsRouteValue}
-                                onNavigate={navigate}
-                            />
-                        {:else if $SettingsMenuIndex === SettingsRoute.RisuBardCommon || $SettingsMenuIndex === SettingsRoute.RisuBardChat}
+                        {:else if $SettingsMenuIndex === SettingsRoute.OtherBots}
+                            <OtherBotSettings />
+                        {:else if $SettingsMenuIndex === SettingsRoute.ChatBot}
+                            <BotSettings />
+                        {:else if $SettingsMenuIndex === SettingsRoute.RisuBardCommon || $SettingsMenuIndex === SettingsRoute.RisuBardChat || $SettingsMenuIndex === SettingsRoute.RisuBardWikiPrompt}
                             <RisuBardCommonSettings />
-                        {:else if $SettingsMenuIndex === SettingsRoute.RisuBardWikiPrompt}
-                            <RisuBardWikiPromptSettings />
                         {:else if $SettingsMenuIndex === SettingsRoute.RisuBardGrimoirePrompt}
                             <RisuBardGrimoirePromptSettings />
-                        {:else if $SettingsMenuIndex === SettingsRoute.RisuBardInputAssistant}
+                        {:else if $SettingsMenuIndex === SettingsRoute.RisuBardInputAssistant || $SettingsMenuIndex === SettingsRoute.RisuBardAssistantPrompt}
                             <RisuBardInputAssistantSettings />
-                        {:else if $SettingsMenuIndex === SettingsRoute.RisuBardAssistantPrompt}
-                            <RisuBardAssistantPromptSettings />
-                        {:else if isExperienceSettingsRoute($SettingsMenuIndex as SettingsRouteValue)}
-                            <ExperienceSettingsWorkspace
-                                activeRoute={$SettingsMenuIndex as SettingsRouteValue}
-                                onNavigate={navigate}
-                            />
+                        {:else if $SettingsMenuIndex === SettingsRoute.Display}
+                            <DisplaySettings />
+                        {:else if $SettingsMenuIndex === SettingsRoute.Accessibility}
+                            <AccessibilitySettings />
+                        {:else if $SettingsMenuIndex === SettingsRoute.Language}
+                            <LanguageSettings />
                         {:else if $SettingsMenuIndex === SettingsRoute.SoundAndNotification}
                             <NotificationSoundSettings />
                         {:else if $SettingsMenuIndex === SettingsRoute.Plugin}

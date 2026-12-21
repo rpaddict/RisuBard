@@ -90,3 +90,23 @@ describe('searchSettings — storage diagnostics', () => {
         expect(hits.some((result) => result.route === (SettingsRoute as any).Developer)).toBe(true)
     })
 })
+
+describe('searchSettings — relocated and consolidated settings', () => {
+    test('routes autosave settings to the System backups tab', () => {
+        const hits = searchSettings('자동 저장', ctx)
+        expect(hits.some((result) => result.route === SettingsRoute.System && result.subTab === 1)).toBe(true)
+    })
+
+    test('routes Arca chat exporter settings to the Chat helpers exporter tab', () => {
+        const hits = searchSettings('아카라이브', ctx)
+        expect(hits.some((result) => result.route === SettingsRoute.RisuBardInputAssistant && result.subTab === 2)).toBe(true)
+    })
+
+    test('routes relocated scroll and height settings to Chat controls and Display', () => {
+        const scrollHits = searchSettings('활성 캐릭터', ctx)
+        expect(scrollHits.some((result) => result.route === SettingsRoute.Accessibility && result.subTab === 1)).toBe(true)
+
+        const heightHits = searchSettings('heightMode', ctx)
+        expect(heightHits.some((result) => result.route === SettingsRoute.Display && result.subTab === 2)).toBe(true)
+    })
+})

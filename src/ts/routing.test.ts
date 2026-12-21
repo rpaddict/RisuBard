@@ -2,12 +2,16 @@ import { get } from 'svelte/store'
 import { beforeEach, describe, expect, test } from 'vitest'
 import {
     ModelPresetTab,
+    RisuBardHelperTab,
+    RisuBardWikiTab,
     openSettings,
     SettingsRoute,
 } from './routing'
 import {
     ModelPresetListTabIndex,
     openPersonaManager,
+    RisuBardHelperSubmenuIndex,
+    RisuBardWikiSubmenuIndex,
     SettingsMenuIndex,
     settingsOpen,
 } from './stores.svelte'
@@ -36,5 +40,17 @@ describe('settings routing', () => {
         expect(get(openPersonaManager)).toBe(true)
         expect(get(SettingsMenuIndex)).toBe(SettingsRoute.Advanced)
         expect(get(settingsOpen)).toBe(true)
+    })
+
+    test('routes legacy wiki prompt and assistant prompt deep links to their consolidated tabs', () => {
+        RisuBardWikiSubmenuIndex.set(RisuBardWikiTab.Response)
+        openSettings(SettingsRoute.RisuBardWikiPrompt)
+        expect(get(SettingsMenuIndex)).toBe(SettingsRoute.RisuBardCommon)
+        expect(get(RisuBardWikiSubmenuIndex)).toBe(RisuBardWikiTab.Prompt)
+
+        RisuBardHelperSubmenuIndex.set(RisuBardHelperTab.InputAssistant)
+        openSettings(SettingsRoute.RisuBardAssistantPrompt)
+        expect(get(SettingsMenuIndex)).toBe(SettingsRoute.RisuBardInputAssistant)
+        expect(get(RisuBardHelperSubmenuIndex)).toBe(RisuBardHelperTab.AssistantPrompt)
     })
 })

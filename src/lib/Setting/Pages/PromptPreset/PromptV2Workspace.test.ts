@@ -11,13 +11,14 @@ describe('Prompt V2 workspace contract', () => {
         expect(list).not.toContain('state-badge')
         expect(list).not.toContain('min-height: 4rem')
         expect(list).not.toContain('gap-1.5')
-        expect(list).toContain('padding: .55rem .6rem')
         expect(list).toContain('{row.name}</span>')
         expect(list).toContain('body.toLocaleLowerCase().includes(query)')
         expect(list).toContain("body: query ? blockBody(item) : ''")
         expect(list).not.toContain('evaluatePromptV2Activation')
-        expect(list).toContain('onMove(row.index, -1)')
-        expect(list).toContain('onRemove(row.index)')
+        expect(list).toContain('class="block-toolbar"')
+        expect(list).toContain('data-prompt-v2-action="copy"')
+        expect(list).toContain('data-prompt-v2-action="paste"')
+        expect(list).toContain('data-prompt-v2-action="delete"')
     })
 
     test('is inserted immediately after the legacy Prompt tab without replacing it', () => {

@@ -347,3 +347,78 @@ export function findNodeDescendants(
     }
     return descendants
 }
+
+export function findNodeAncestors(
+    slots: readonly MemorySaveSlotSummary[],
+    saveId: string,
+): Set<string> {
+    const byId = new Map(slots.map((slot) => [slot.saveId, slot]))
+    const ancestors = new Set<string>()
+    const visited = new Set<string>([saveId])
+    let cursor = byId.get(saveId)?.parentSaveId
+    while (cursor && !visited.has(cursor)) {
+        visited.add(cursor)
+        const parent = byId.get(cursor)
+        if (!parent) break
+        ancestors.add(parent.saveId)
+        cursor = parent.parentSaveId
+    }
+    return ancestors
+}
+
+/**
+ * Synchronizes main-path flags and tags across all tree nodes in a chat when
+ * `targetSaveId` is designated as the main anchor:
+ * - Ancestors on the single path from root to `targetSaveId` become `nodeTag: 'main'`
+ *   (and lose `isMainPath` so `targetSaveId` remains the single anchor).
+ * - Descendants of `targetSaveId` lose `isMainPath` while preserving their tags.
+ * - Divergent branches lose `isMainPath`, and any stale explicit `nodeTag: 'main'`
+ *   on them is cleared so they fall back cleanly to `'branch'`.
+ */
+export function syncMainPathInSlots(
+    slots: readonly MemorySaveSlotSummary[],
+    targetSaveId: string,
+): MemorySaveSlotSummary[] {
+    const treeSlots = slots.filter(isTreeNodeSlot)
+    const ancestors = findNodeAncestors(treeSlots, targetSaveId)
+    const descendants = findNodeDescendants(treeSlots, targetSaveId)
+    return slots.map((slot) => {
+        if (!isTreeNodeSlot(slot) || slot.saveId === targetSaveId) {
+            return slot
+        }
+        if (ancestors.has(slot.saveId)) {
+            if (!slot.isMainPath && slot.nodeTag === 'main') return slot
+            const { isMainPath: _removed, ...rest } = slot
+            return { ...rest, nodeTag: 'main' }
+        }
+        if (descendants.has(slot.saveId)) {
+            if (!slot.isMainPath) return slot
+            const { isMainPath: _removed, ...rest } = slot
+            return rest
+        }
+        if (!slot.isMainPath && slot.nodeTag !== 'main') return slot
+        const { isMainPath: _removedMain, nodeTag: _removedTag, ...rest } = slot
+        return slot.nodeTag === 'main' ? rest : { ...rest, ...(slot.nodeTag ? { nodeTag: slot.nodeTag } : {}) }
+    })
+}
+
+export function needsMainPathSync(
+    slots: readonly MemorySaveSlotSummary[],
+    targetSaveId: string,
+): boolean {
+    const treeSlots = slots.filter(isTreeNodeSlot)
+    const target = treeSlots.find((slot) => slot.saveId === targetSaveId)
+    if (!target || !target.isMainPath) return true
+    const ancestors = findNodeAncestors(treeSlots, targetSaveId)
+    const descendants = findNodeDescendants(treeSlots, targetSaveId)
+    for (const slot of treeSlots) {
+        if (slot.saveId === targetSaveId) continue
+        if (slot.isMainPath) return true
+        if (ancestors.has(slot.saveId)) {
+            if (slot.nodeTag !== 'main') return true
+        } else if (!descendants.has(slot.saveId)) {
+            if (slot.nodeTag === 'main') return true
+        }
+    }
+    return false
+}

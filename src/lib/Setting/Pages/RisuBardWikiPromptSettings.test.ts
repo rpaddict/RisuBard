@@ -59,16 +59,17 @@ describe('RisuBard Wiki Prompt settings', () => {
         expect(workspace).toContain('readOnly={!canEdit()}')
     })
 
-    test('registers a dedicated RisuBard settings route', () => {
+    test('aliases the legacy Wiki prompt route inside consolidated BardWiki settings', () => {
         expect(settingsSections[1].items).toContainEqual(expect.objectContaining({
-            id: 'risubard-wiki-prompt',
-            route: SettingsRoute.RisuBardWikiPrompt,
+            id: 'risubard-wiki',
+            route: SettingsRoute.RisuBardCommon,
+            aliases: expect.arrayContaining([SettingsRoute.RisuBardWikiPrompt]),
         }))
-        expect(readFileSync(settingsPath, 'utf8')).toContain(
-            '<RisuBardWikiPromptSettings />'
+        expect(readFileSync(resolve(process.cwd(), 'src/lib/Setting/Pages/RisuBardCommonSettings.svelte'), 'utf8')).toContain(
+            '<RisuBardWikiPromptSettings'
         )
         expect(readFileSync(searchIndexPath, 'utf8')).toContain(
-            'case SettingsRoute.RisuBardWikiPrompt: return language.risuBardWikiPrompt.title;'
+            'case SettingsRoute.RisuBardWikiPrompt: return language.settingsWorkspace.nav.risubardWiki;'
         )
     })
 

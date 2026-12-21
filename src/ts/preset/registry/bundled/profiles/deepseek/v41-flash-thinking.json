@@ -1,0 +1,350 @@
+{
+  "id": "deepseek:v41-flash-thinking",
+  "version": 2,
+  "updatedAt": 1797075345920,
+  "displayName": "DeepSeek V4.1 Flash (Thinking)",
+  "displayNameI18n": {
+    "ko": "DeepSeek V4.1 Flash (Thinking)"
+  },
+  "providerBaseId": "deepseek",
+  "description": "DeepSeek V4.1 Flash via the DeepSeek API (thinking mode).",
+  "descriptionI18n": {
+    "ko": "DeepSeek V4.1 Flash (DeepSeek API, thinking 모드)."
+  },
+  "tags": [
+    "deepseek",
+    "v4.1",
+    "reasoning"
+  ],
+  "sortOrder": 398,
+  "modelId": "deepseek-flash",
+  "endpoint": {
+    "kind": "static",
+    "url": "https://api.deepseek.com/chat/completions"
+  },
+  "auth": {
+    "kind": "bearer",
+    "fields": [
+      "apiKey"
+    ]
+  },
+  "defaults": {
+    "thinking": {
+      "type": "enabled"
+    }
+  },
+  "schema": [
+    {
+      "key": "modelId",
+      "type": "string",
+      "label": "Model ID",
+      "description": "DeepSeek model identifier.",
+      "required": true,
+      "enum": [
+        {
+          "value": "deepseek-flash",
+          "label": "DeepSeek V4.1 Flash"
+        }
+      ],
+      "mapsTo": {
+        "target": "body",
+        "path": "model"
+      },
+      "descriptionI18n": {
+        "ko": "DeepSeek 모델 ID."
+      }
+    },
+    {
+      "key": "temperature",
+      "type": "number",
+      "label": "Temperature",
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "mapsTo": {
+        "target": "body",
+        "path": "temperature"
+      }
+    },
+    {
+      "key": "top_p",
+      "type": "number",
+      "label": "Top P",
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "mapsTo": {
+        "target": "body",
+        "path": "top_p"
+      }
+    },
+    {
+      "key": "max_tokens",
+      "type": "integer",
+      "label": "Max Tokens",
+      "min": 1,
+      "max": 131072,
+      "mapsTo": {
+        "target": "body",
+        "path": "max_tokens"
+      },
+      "default": 8192
+    },
+    {
+      "key": "frequency_penalty",
+      "type": "number",
+      "label": "Frequency Penalty",
+      "min": -2,
+      "max": 2,
+      "step": 0.01,
+      "mapsTo": {
+        "target": "body",
+        "path": "frequency_penalty"
+      }
+    },
+    {
+      "key": "presence_penalty",
+      "type": "number",
+      "label": "Presence Penalty",
+      "min": -2,
+      "max": 2,
+      "step": 0.01,
+      "mapsTo": {
+        "target": "body",
+        "path": "presence_penalty"
+      }
+    },
+    {
+      "key": "stop",
+      "type": "stringArray",
+      "label": "Stop Sequences",
+      "mapsTo": {
+        "target": "body",
+        "path": "stop"
+      }
+    },
+    {
+      "key": "reasoning_effort",
+      "type": "string",
+      "label": "Reasoning Effort",
+      "description": "DeepSeek thinking effort. minimal maps to low; medium/xhigh map to high; ultra maps to max.",
+      "enum": [
+        {
+          "label": "Low",
+          "value": "low"
+        },
+        {
+          "label": "High",
+          "value": "high"
+        },
+        {
+          "label": "Max",
+          "value": "max"
+        }
+      ],
+      "mapsTo": {
+        "target": "body",
+        "path": "reasoning_effort"
+      },
+      "descriptionI18n": {
+        "ko": "DeepSeek thinking 강도. minimal은 low로, medium/xhigh는 high로, ultra는 max로 매핑됩니다."
+      }
+    },
+    {
+      "key": "response_format",
+      "type": "string",
+      "label": "Response Format",
+      "enum": [
+        {
+          "value": "text",
+          "label": "Text"
+        },
+        {
+          "value": "json_object",
+          "label": "JSON object"
+        }
+      ],
+      "mapsTo": {
+        "target": "body",
+        "path": "response_format.type"
+      }
+    },
+    {
+      "key": "logprobs",
+      "type": "boolean",
+      "label": "Logprobs",
+      "default": false,
+      "mapsTo": {
+        "target": "body",
+        "path": "logprobs"
+      }
+    },
+    {
+      "key": "top_logprobs",
+      "type": "integer",
+      "label": "Top Logprobs",
+      "min": 0,
+      "max": 20,
+      "mapsTo": {
+        "target": "body",
+        "path": "top_logprobs"
+      }
+    }
+  ],
+  "uiSchema": {
+    "groups": [
+      {
+        "id": "credentials",
+        "label": "Credentials",
+        "order": 1,
+        "labelI18n": {
+          "ko": "인증 정보"
+        }
+      },
+      {
+        "id": "model",
+        "label": "Model",
+        "order": 2,
+        "labelI18n": {
+          "ko": "모델"
+        }
+      },
+      {
+        "id": "generation",
+        "label": "Generation",
+        "order": 3,
+        "labelI18n": {
+          "ko": "생성"
+        }
+      },
+      {
+        "id": "reasoning",
+        "label": "Reasoning",
+        "order": 4,
+        "labelI18n": {
+          "ko": "추론"
+        }
+      },
+      {
+        "id": "output",
+        "label": "Output",
+        "order": 5,
+        "labelI18n": {
+          "ko": "출력"
+        }
+      }
+    ],
+    "fields": [
+      {
+        "key": "apiKey",
+        "widget": "secret",
+        "visibility": "basic",
+        "group": "credentials",
+        "order": 1
+      },
+      {
+        "key": "modelId",
+        "widget": "combobox",
+        "visibility": "basic",
+        "group": "model",
+        "order": 1
+      },
+      {
+        "key": "temperature",
+        "widget": "slider",
+        "visibility": "basic",
+        "group": "generation",
+        "order": 1
+      },
+      {
+        "key": "top_p",
+        "widget": "slider",
+        "visibility": "advanced",
+        "group": "generation",
+        "order": 3
+      },
+      {
+        "key": "max_tokens",
+        "widget": "slider",
+        "visibility": "basic",
+        "group": "generation",
+        "order": 2
+      },
+      {
+        "key": "frequency_penalty",
+        "widget": "slider",
+        "visibility": "advanced",
+        "group": "generation",
+        "order": 4
+      },
+      {
+        "key": "presence_penalty",
+        "widget": "slider",
+        "visibility": "advanced",
+        "group": "generation",
+        "order": 5
+      },
+      {
+        "key": "stop",
+        "widget": "string-array",
+        "visibility": "advanced",
+        "group": "generation",
+        "order": 6
+      },
+      {
+        "key": "reasoning_effort",
+        "widget": "combobox",
+        "visibility": "basic",
+        "group": "reasoning",
+        "order": 1
+      },
+      {
+        "key": "response_format",
+        "widget": "select",
+        "visibility": "advanced",
+        "group": "output",
+        "order": 1
+      },
+      {
+        "key": "logprobs",
+        "widget": "toggle",
+        "visibility": "advanced",
+        "group": "output",
+        "order": 2
+      },
+      {
+        "key": "top_logprobs",
+        "widget": "number-input",
+        "visibility": "advanced",
+        "group": "output",
+        "order": 3,
+        "showIf": {
+          "key": "logprobs",
+          "equals": true
+        }
+      }
+    ]
+  },
+  "capabilities": [
+    "streaming",
+    "reasoning",
+    "vision",
+    "tools",
+    "json"
+  ],
+  "sourceUrls": [
+    "https://api-docs.deepseek.com/quick_start/pricing",
+    "https://api-docs.deepseek.com/guides/thinking_mode",
+    "https://api-docs.deepseek.com/api/create-chat-completion"
+  ],
+  "limits": {
+    "known": true,
+    "contextWindowTokens": 1000000,
+    "maxOutputTokens": 393216,
+    "sourceUrls": [
+      "https://api-docs.deepseek.com/quick_start/pricing"
+    ]
+  },
+  "recommendedTokenizer": "deepseek",
+  "profileStatus": "current"
+}

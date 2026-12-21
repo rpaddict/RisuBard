@@ -26,6 +26,7 @@
     import ShDropdownMenuSeparator from "../UI/GUI/ShDropdownMenuSeparator.svelte";
     import type { Snippet } from "svelte";
     import { isSidebarSectionOpen, setSidebarSectionOpen } from "src/ts/gui/sidebarSectionState.svelte";
+    import { getEffectivePersonaToggleTemplate } from "src/ts/personaScopes";
 
     interface Props {
         chara?: character
@@ -131,17 +132,24 @@
     })
 
     let groupedToggles = $derived.by(() => {
-        // Track chat/module changes so the toggle list re-derives on chat switch
-        const _char = DBState.db.characters[$selectedCharID]
-        void _char?.chats?.[_char?.chatPage]?.modules
+        // Track chat/module/persona changes so the toggle list re-derives on switch or edit
+        const _char = DBState.db.characters[$selectedCharID] as character | undefined
+        const _chat = _char?.chats?.[_char?.chatPage]
+        void _chat?.modules
+        void _chat?.bindedPersona
         void _char?.modules
+        void _char?.personas
+        void DBState.db.selectedPersona
+        void DBState.db.personas
+        void DBState.db.personaEnabledModules
         void DBState.db.enabledModules
         void DBState.db.moduleIntergration
 
         const ungrouped = parseToggleSyntax(
             getActivePromptOverlayToggleTemplate() + '\n' +
             getModuleToggles() + '\n' +
-            ((DBState.db?.characters?.[$selectedCharID] as character)?.customModuleToggle ?? '')
+            (_char?.customModuleToggle ?? '') + '\n' +
+            getEffectivePersonaToggleTemplate(DBState.db, _char, _chat)
         )
 
         let groupOpen = false

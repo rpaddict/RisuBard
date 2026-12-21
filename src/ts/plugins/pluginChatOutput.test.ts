@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from 'vitest'
 import {
     PluginChatOutputListeners,
     V2_CHAT_OUTPUT_OWNER,
+    createInlayWithPermission,
     createV2ChatOutputApi,
     dispatchCommittedChatOutput,
     readInlayWithPermission,
@@ -30,6 +31,48 @@ describe('plugin chat output listeners', () => {
         await expect(readInlayWithPermission(async () => true, read)).resolves.toEqual(asset)
         await expect(readInlayWithPermission(async () => true, read)).resolves.toBeNull()
         expect(read).toHaveBeenCalledTimes(2)
+    })
+
+    test('validates createInlay input before requesting permission', async () => {
+        const hasPermission = vi.fn(async () => true)
+        const create = vi.fn(async () => 'inlay-1')
+
+        await expect(
+            createInlayWithPermission(
+                () => { throw new TypeError('data must be a Uint8Array or an image data URI string') },
+                hasPermission,
+                create,
+            ),
+        ).rejects.toThrow('data must be a Uint8Array or an image data URI string')
+        expect(hasPermission).not.toHaveBeenCalled()
+        expect(create).not.toHaveBeenCalled()
+    })
+
+    test('does not create an inlay when permission is denied', async () => {
+        const create = vi.fn(async () => 'inlay-1')
+
+        await expect(
+            createInlayWithPermission(
+                () => ({ bytes: new Uint8Array([1, 2, 3]) }),
+                async () => false,
+                create,
+            ),
+        ).resolves.toBeNull()
+        expect(create).not.toHaveBeenCalled()
+    })
+
+    test('creates and returns the inlay id after permission is granted', async () => {
+        const parsed = { bytes: new Uint8Array([1, 2, 3]), ext: 'png' }
+        const create = vi.fn(async () => 'inlay-created-1')
+
+        await expect(
+            createInlayWithPermission(
+                () => parsed,
+                async () => true,
+                create,
+            ),
+        ).resolves.toBe('inlay-created-1')
+        expect(create).toHaveBeenCalledWith(parsed)
     })
 
     test('does not serialize a cyclic output payload when no listeners exist', async () => {

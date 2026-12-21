@@ -77,11 +77,13 @@ const {
     createRisuBardMemoryJsonParser,
     registerRisuBardMemoryRoutes,
 } = require('./risubard-memory-routes.cjs');
+const { registerActiveChatRoutes } = require('./active-chat-routes.cjs');
 const { applyPatch } = require('fast-json-patch');
 const { decodeRisuSave, encodeRisuSaveLegacyBuffer, createCachedHash, copyPatchPaths, normalizeJSON, normalizeForwardHeaders, hasRemoteBlocks } = require('./utils.cjs');
 // Patch-sync hashes reuse cached subtree hashes; patched containers are copies.
 const calculateHash = createCachedHash();
 const { spawn, execSync } = require('child_process');
+const dns = require('dns');
 const os = require('os');
 const { Readable, Transform } = require('stream');
 const { createProxyAbortController } = require('./proxy-abort-controller.cjs');
@@ -445,6 +447,8 @@ function chatToStub(chat) {
     if ('lastDate' in chat) stub.lastDate = chat.lastDate;
     if ('folderId' in chat) stub.folderId = chat.folderId;
     if ('modules' in chat) stub.modules = chat.modules;
+    if ('bindedPersona' in chat) stub.bindedPersona = chat.bindedPersona;
+    if ('thumbnailEmoji' in chat) stub.thumbnailEmoji = chat.thumbnailEmoji;
     return stub;
 }
 
@@ -584,6 +588,8 @@ function mergeChatStubWithFullChat(stub, fullChat) {
     if ('lastDate' in stub) merged.lastDate = stub.lastDate;
     if ('folderId' in stub) merged.folderId = stub.folderId;
     if ('modules' in stub) merged.modules = stub.modules;
+    if ('bindedPersona' in stub) merged.bindedPersona = stub.bindedPersona;
+    if ('thumbnailEmoji' in stub) merged.thumbnailEmoji = stub.thumbnailEmoji;
     return merged;
 }
 
@@ -721,7 +727,7 @@ async function ensureChatStore() {
 // entry. Anything else is a chat-internal field — those live in fullChatStore,
 // not in dbCache, and should never appear in a /api/patch payload. Keep in
 // sync with chatToStub on both server and client.
-const STUB_METADATA_FIELDS = new Set(['id', 'name', '_stub', 'lastDate', 'folderId', 'modules']);
+const STUB_METADATA_FIELDS = new Set(['id', 'name', '_stub', 'lastDate', 'folderId', 'modules', 'bindedPersona', 'thumbnailEmoji']);
 
 // Only add/replace/remove are produced by the legitimate patcher. move/copy
 // could alias _stub or other chat-internal fields through `from`, bypassing
@@ -3956,7 +3962,10 @@ app.post('/api/external-changes/resolve', async (req, res, next) => {
             }
             let backupPath
             if (decision === 'accept') dbCache[DB_HEX_KEY] = normalizeJSON(externalChangeReview.applyExternal(dbCache[DB_HEX_KEY], review))
-            else backupPath = externalChangeReview.backup(review)
+            else {
+                backupPath = externalChangeReview.backup(review)
+                externalChangeReview.discardAdded(review)
+            }
             externalChangeReview.acknowledge(review)
             // Acknowledging rewrites checksum sidecars, which are part of the revision.
             const reviewedRevision = userDataRepository.getProjectionRevision()
@@ -3974,8 +3983,16 @@ app.post('/api/external-changes/resolve', async (req, res, next) => {
                 const changed = new Set(review.changes.filter(change => change.kind === 'character').map(change => change.id))
                 const full = metadataSnapshot(dbCache[DB_HEX_KEY])
                 snapshot = { characters: full.characters.filter(character => changed.has(character.chaId)), loreBook: full.loreBook, chatMetadata: [] }
-                // Modules are sent only when one changed, so a character-only review leaves them alone.
+                // Modules and personas are sent only when one changed, so unrelated reviews leave them alone.
                 if (review.changes.some(change => change.kind === 'module')) snapshot.modules = structuredClone(dbCache[DB_HEX_KEY].modules || [])
+                if (review.changes.some(change => change.kind === 'persona')) {
+                    snapshot.personas = structuredClone(dbCache[DB_HEX_KEY].personas || [])
+                    for (const field of ['selectedPersona', 'username', 'userIcon', 'personaPrompt', 'userNote']) {
+                        if (Object.prototype.hasOwnProperty.call(dbCache[DB_HEX_KEY], field)) {
+                            snapshot[field] = structuredClone(dbCache[DB_HEX_KEY][field])
+                        }
+                    }
+                }
             }
             logger.info(`[ExternalChanges] ${decision === 'accept' ? 'Accepted' : 'Kept app version over'} ${review.changes.length} externally edited file(s)`)
             res.json({ decision, resolved: true, etag: dbEtag, snapshot, backupPath })
@@ -4803,6 +4820,10 @@ const narrativeMemoryService = createRuntimeMemoryService(savePath);
 registerRisuBardMemoryRoutes(app, {
     auth: checkAuth,
     service: narrativeMemoryService,
+});
+registerActiveChatRoutes(app, {
+    auth: checkAuth,
+    dataRoot: savePath,
 });
 
 app.post('/api/write', async (req, res, next) => {
@@ -7921,8 +7942,23 @@ app.post('/api/tunnel/start', async (req, res) => {
     res.json({ status: 'starting' });
 });
 
+function defaultResolveTunnelDns(hostname) {
+    const resolver = new dns.promises.Resolver({ timeout: 2000, tries: 1 });
+    resolver.setServers(['8.8.8.8', '1.1.1.1']);
+    return resolver.resolve4(hostname)
+        .then((addrs) => Array.isArray(addrs) && addrs.length > 0)
+        .catch(() => resolver.resolve6(hostname)
+            .then((addrs) => Array.isArray(addrs) && addrs.length > 0)
+            .catch(() => false));
+}
+
 function startTunnelProcess(cfPath, attempt = 0) {
     const port = process.env.PORT || DEFAULT_PORT;
+    const TUNNEL_DNS_POLL_MS = 1000;
+    const TUNNEL_DNS_MAX_WAIT_MS = 10000;
+    const checkTunnelDns = typeof resolveTunnelDns === 'function'
+        ? resolveTunnelDns
+        : defaultResolveTunnelDns;
     tunnelStatus = 'starting';
     tunnelError = null;
     tunnelUrl = null;
@@ -7932,15 +7968,85 @@ function startTunnelProcess(cfPath, attempt = 0) {
         : ['tunnel', '--protocol', 'auto', '--url', 'http://localhost:' + port];
 
     try {
-        tunnelProcess = spawn(cfPath, args, {
+        const child = spawn(cfPath, args, {
             stdio: ['ignore', 'pipe', 'pipe']
         });
+        tunnelProcess = child;
 
         let startupOutput = '';
         let pendingUrl = null;
         let connectionRegistered = false;
-        tunnelProcess.stderr.on('data', (chunk) => {
-            if (tunnelStatus !== 'starting') return;
+        let waitingForDns = false;
+        let dnsDeadlineTimer = null;
+        let dnsRetryTimer = null;
+
+        const clearDnsTimers = () => {
+            if (dnsDeadlineTimer) { clearTimeout(dnsDeadlineTimer); dnsDeadlineTimer = null; }
+            if (dnsRetryTimer) { clearTimeout(dnsRetryTimer); dnsRetryTimer = null; }
+        };
+
+        const publishTunnel = (url) => {
+            clearDnsTimers();
+            if (tunnelProcess !== child || tunnelStatus !== 'starting') return;
+            tunnelUrl = url;
+            tunnelStatus = 'running';
+            if (tunnelStartTimeout) { clearTimeout(tunnelStartTimeout); tunnelStartTimeout = null; }
+            console.log(`[Tunnel] Quick tunnel URL: ${tunnelUrl}`);
+        };
+
+        const waitForTunnelDns = (url) => {
+            let hostname = '';
+            try {
+                hostname = new URL(url).hostname;
+            } catch {
+                publishTunnel(url);
+                return;
+            }
+
+            let settled = false;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                publishTunnel(url);
+            };
+
+            dnsDeadlineTimer = setTimeout(finish, TUNNEL_DNS_MAX_WAIT_MS);
+            if (typeof dnsDeadlineTimer.unref === 'function') dnsDeadlineTimer.unref();
+
+            const probe = () => {
+                if (settled || tunnelProcess !== child || tunnelStatus !== 'starting') {
+                    clearDnsTimers();
+                    return;
+                }
+                Promise.resolve()
+                    .then(() => checkTunnelDns(hostname))
+                    .then((ready) => {
+                        if (settled || tunnelProcess !== child || tunnelStatus !== 'starting') {
+                            clearDnsTimers();
+                            return;
+                        }
+                        if (ready) {
+                            finish();
+                            return;
+                        }
+                        dnsRetryTimer = setTimeout(probe, TUNNEL_DNS_POLL_MS);
+                        if (typeof dnsRetryTimer.unref === 'function') dnsRetryTimer.unref();
+                    })
+                    .catch(() => {
+                        if (settled || tunnelProcess !== child || tunnelStatus !== 'starting') {
+                            clearDnsTimers();
+                            return;
+                        }
+                        dnsRetryTimer = setTimeout(probe, TUNNEL_DNS_POLL_MS);
+                        if (typeof dnsRetryTimer.unref === 'function') dnsRetryTimer.unref();
+                    });
+            };
+
+            probe();
+        };
+
+        child.stderr.on('data', (chunk) => {
+            if (tunnelStatus !== 'starting' || waitingForDns) return;
             // A Quick Tunnel URL is allocated before cloudflared connects to the edge.
             // Keep a bounded buffer because log messages may span stream chunks.
             startupOutput = (startupOutput + chunk.toString()).slice(-8192);
@@ -7948,14 +8054,14 @@ function startTunnelProcess(cfPath, attempt = 0) {
             if (match) pendingUrl = match[0];
             if (startupOutput.includes('Registered tunnel connection')) connectionRegistered = true;
             if (pendingUrl && connectionRegistered) {
-                tunnelUrl = pendingUrl;
-                tunnelStatus = 'running';
+                waitingForDns = true;
                 if (tunnelStartTimeout) { clearTimeout(tunnelStartTimeout); tunnelStartTimeout = null; }
-                console.log(`[Tunnel] Quick tunnel URL: ${tunnelUrl}`);
+                waitForTunnelDns(pendingUrl);
             }
         });
 
-        tunnelProcess.on('error', (err) => {
+        child.on('error', (err) => {
+            clearDnsTimers();
             logger.error('[Tunnel] Process error:', err.message);
             tunnelStatus = 'error';
             tunnelError = err.message;
@@ -7963,7 +8069,8 @@ function startTunnelProcess(cfPath, attempt = 0) {
             if (tunnelStartTimeout) { clearTimeout(tunnelStartTimeout); tunnelStartTimeout = null; }
         });
 
-        tunnelProcess.on('exit', (code) => {
+        child.on('exit', (code) => {
+            clearDnsTimers();
             if (tunnelStartTimeout) { clearTimeout(tunnelStartTimeout); tunnelStartTimeout = null; }
             if (tunnelStatus === 'starting' && attempt === 0 && /status 429|Tunnelstore request failed/i.test(startupOutput)) {
                 console.log('[Tunnel] Quick tunnel provisioning returned 429, retrying with IPv4...');
@@ -7989,6 +8096,7 @@ function startTunnelProcess(cfPath, attempt = 0) {
 
         tunnelStartTimeout = setTimeout(() => {
             if (tunnelStatus === 'starting') {
+                clearDnsTimers();
                 tunnelStatus = 'error';
                 tunnelError = 'Tunnel failed to start within 30 seconds';
                 if (tunnelProcess) { try { tunnelProcess.kill('SIGTERM'); } catch {} tunnelProcess = null; }

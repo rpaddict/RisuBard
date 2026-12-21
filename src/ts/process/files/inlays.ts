@@ -406,23 +406,282 @@ function getSafeCharacterName(name: unknown, fallbackId: string, index: number):
 
 // ── Public API ──
 
-export async function postInlayAsset(img: { name: string, data: Uint8Array }) {
-    const extention = img.name.split('.').at(-1)
-    const imgObj = new Image()
+export type CreateInlayOptions = {
+    name?: string
+    ext?: string
+}
 
-    if (inlayImageExts.includes(extention)) {
-        imgObj.src = URL.createObjectURL(new Blob([asBuffer(img.data)], { type: `image/${extention}` }))
-        return await writeInlayImage(imgObj, { name: img.name, ext: extention })
+export type ParsedInlayImageInput = {
+    bytes: Uint8Array
+    ext: string
+    mimeType: string
+    name?: string
+}
+
+const INLAY_IMAGE_DATA_URI_RE = /^data:image\/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i
+
+const INLAY_IMAGE_MIME_BY_EXT: Record<string, string> = {
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    gif: 'image/gif',
+    webp: 'image/webp',
+    avif: 'image/avif',
+}
+
+function normalizeAllowedImageExt(raw?: string | null): string | null {
+    if (typeof raw !== 'string') return null
+    const cleaned = raw.trim().toLowerCase().replace(/^\./, '')
+    if (!cleaned) return null
+    return Object.prototype.hasOwnProperty.call(INLAY_IMAGE_MIME_BY_EXT, cleaned) ? cleaned : null
+}
+
+function detectImageExtFromBytes(bytes: Uint8Array): string | null {
+    const detected = getImageType(bytes)
+    switch (detected) {
+        case 'PNG': return 'png'
+        case 'WEBP': return 'webp'
+        case 'GIF': return 'gif'
+        case 'AVIF': return 'avif'
+        case 'JPEG': return 'jpg'
+    }
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+        return 'jpg'
+    }
+    return null
+}
+
+function decodeBase64ToBytes(base64: string): Uint8Array {
+    const cleaned = base64.replace(/\s+/g, '')
+    let binary: string
+    try {
+        binary = atob(cleaned)
+    } catch {
+        throw new TypeError('data must be a Uint8Array or an image data URI string')
+    }
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i)
+    }
+    return bytes
+}
+
+export function parseInlayImageInput(data: unknown, options?: CreateInlayOptions): ParsedInlayImageInput {
+    let bytes: Uint8Array
+    let uriExt: string | null = null
+
+    if (data instanceof Uint8Array) {
+        bytes = data
+    } else if (typeof data === 'string') {
+        const match = data.match(INLAY_IMAGE_DATA_URI_RE)
+        if (!match) {
+            throw new TypeError('data must be a Uint8Array or an image data URI string')
+        }
+        uriExt = normalizeAllowedImageExt(match[1])
+        if (!uriExt) {
+            throw new TypeError(`Unsupported image format: image/${match[1]}`)
+        }
+        bytes = decodeBase64ToBytes(match[2])
+    } else {
+        throw new TypeError('data must be a Uint8Array or an image data URI string')
     }
 
-    if (inlayAudioExts.includes(extention)) {
+    if (bytes.byteLength === 0) {
+        throw new Error('Inlay image data must not be empty')
+    }
+
+    const name = typeof options?.name === 'string' && options.name.trim().length > 0
+        ? options.name.trim().slice(0, 200)
+        : undefined
+    const nameExt = name?.includes('.') ? normalizeAllowedImageExt(name.split('.').at(-1)) : null
+    const optionExt = normalizeAllowedImageExt(options?.ext)
+    const ext = detectImageExtFromBytes(bytes) ?? uriExt ?? optionExt ?? nameExt ?? 'png'
+    const mimeType = INLAY_IMAGE_MIME_BY_EXT[ext] ?? 'image/png'
+
+    return { bytes, ext, mimeType, name }
+}
+
+function readUint16BE(bytes: Uint8Array, offset: number): number {
+    return (bytes[offset] << 8) | bytes[offset + 1]
+}
+
+function readUint16LE(bytes: Uint8Array, offset: number): number {
+    return bytes[offset] | (bytes[offset + 1] << 8)
+}
+
+function readUint32BE(bytes: Uint8Array, offset: number): number {
+    return (
+        ((bytes[offset] << 24) >>> 0) +
+        (bytes[offset + 1] << 16) +
+        (bytes[offset + 2] << 8) +
+        bytes[offset + 3]
+    )
+}
+
+function readImageDimensions(bytes: Uint8Array, ext: string): { width: number; height: number } | null {
+    if (ext === 'png' && bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50) {
+        const width = readUint32BE(bytes, 16)
+        const height = readUint32BE(bytes, 20)
+        return width > 0 && height > 0 ? { width, height } : null
+    }
+    if (ext === 'gif' && bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49) {
+        const width = readUint16LE(bytes, 6)
+        const height = readUint16LE(bytes, 8)
+        return width > 0 && height > 0 ? { width, height } : null
+    }
+    if (ext === 'webp' && bytes.length >= 30 && bytes[0] === 0x52 && bytes[8] === 0x57) {
+        const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15])
+        if (chunk === 'VP8X') {
+            const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16))
+            const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16))
+            return width > 0 && height > 0 ? { width, height } : null
+        }
+        if (chunk === 'VP8L' && bytes.length >= 25 && bytes[20] === 0x2f) {
+            const bits =
+                bytes[21] |
+                (bytes[22] << 8) |
+                (bytes[23] << 16) |
+                (bytes[24] << 24)
+            const width = (bits & 0x3fff) + 1
+            const height = ((bits >> 14) & 0x3fff) + 1
+            return width > 0 && height > 0 ? { width, height } : null
+        }
+        if (chunk === 'VP8 ' && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+            const width = readUint16LE(bytes, 26) & 0x3fff
+            const height = readUint16LE(bytes, 28) & 0x3fff
+            return width > 0 && height > 0 ? { width, height } : null
+        }
+    }
+    if ((ext === 'jpg' || ext === 'jpeg') && bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+        let offset = 2
+        while (offset + 4 < bytes.length) {
+            if (bytes[offset] !== 0xff) break
+            while (offset < bytes.length && bytes[offset] === 0xff) offset++
+            if (offset >= bytes.length) break
+            const marker = bytes[offset++]
+            if (marker === 0xd9 || marker === 0xda) break
+            if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
+            if (offset + 2 > bytes.length) break
+            const segmentLen = readUint16BE(bytes, offset)
+            if (segmentLen < 2 || offset + segmentLen > bytes.length) break
+            const isSof =
+                (marker >= 0xc0 && marker <= 0xc3) ||
+                (marker >= 0xc5 && marker <= 0xc7) ||
+                (marker >= 0xc9 && marker <= 0xcb) ||
+                (marker >= 0xcd && marker <= 0xcf)
+            if (isSof && segmentLen >= 7) {
+                const height = readUint16BE(bytes, offset + 3)
+                const width = readUint16BE(bytes, offset + 5)
+                return width > 0 && height > 0 ? { width, height } : null
+            }
+            offset += segmentLen
+        }
+    }
+    return null
+}
+
+async function loadImageFromBytes(bytes: Uint8Array, mimeType: string): Promise<HTMLImageElement> {
+    const objectUrl = URL.createObjectURL(new Blob([asBuffer(bytes)], { type: mimeType }))
+    const imgObj = new Image()
+    try {
+        await new Promise<void>((resolve, reject) => {
+            imgObj.onload = () => resolve()
+            imgObj.onerror = () => reject(new Error('Failed to decode inlay image'))
+            imgObj.src = objectUrl
+        })
+        return imgObj
+    } finally {
+        URL.revokeObjectURL(objectUrl)
+    }
+}
+
+export async function createInlayImage(
+    input: ParsedInlayImageInput,
+    owner?: Pick<InlayAssetMeta, 'charId' | 'chatId'>,
+): Promise<string> {
+    const db = getDatabase()
+    const imgid = v4()
+
+    if (db.inlayImageLossless) {
+        let dims = readImageDimensions(input.bytes, input.ext)
+        if (!dims && typeof Image !== 'undefined' && typeof URL?.createObjectURL === 'function') {
+            try {
+                const imgObj = await loadImageFromBytes(input.bytes, input.mimeType)
+                if (imgObj.width > 0 && imgObj.height > 0) {
+                    dims = { width: imgObj.width, height: imgObj.height }
+                }
+            } catch {
+                // Keep raw bytes even if the browser cannot synchronously report dimensions.
+            }
+        }
+        const rawBlob = new Blob([asBuffer(input.bytes)], { type: input.mimeType })
+        await setInlayAsset(
+            imgid,
+            {
+                name: input.name ?? `${imgid}.${input.ext}`,
+                data: rawBlob,
+                ext: input.ext,
+                ...(dims ? { width: dims.width, height: dims.height } : {}),
+                type: 'image',
+            },
+            owner,
+        )
+        return imgid
+    }
+
+    const imgObj = await loadImageFromBytes(input.bytes, input.mimeType)
+    let drawHeight = imgObj.height
+    let drawWidth = imgObj.width
+    const maxPixels = 1024 * 1024
+    const currentPixels = drawHeight * drawWidth
+    if (currentPixels > maxPixels) {
+        const scaleFactor = Math.sqrt(maxPixels / currentPixels)
+        drawWidth = Math.floor(drawWidth * scaleFactor)
+        drawHeight = Math.floor(drawHeight * scaleFactor)
+    }
+    const canvas = document.createElement('canvas')
+    const ctx = canvas.getContext('2d')
+    if (!ctx) {
+        throw new Error('Failed to initialize canvas context for inlay image encoding')
+    }
+    canvas.width = drawWidth
+    canvas.height = drawHeight
+    ctx.drawImage(imgObj, 0, 0, drawWidth, drawHeight)
+    const imageBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.85))
+    if (!imageBlob) {
+        throw new Error('Failed to encode inlay image as WebP')
+    }
+    await setInlayAsset(
+        imgid,
+        {
+            name: input.name ?? `${imgid}.webp`,
+            data: imageBlob,
+            ext: 'webp',
+            height: drawHeight,
+            width: drawWidth,
+            type: 'image',
+        },
+        owner,
+    )
+    return imgid
+}
+
+export async function postInlayAsset(img: { name: string, data: Uint8Array }) {
+    const extention = img.name.split('.').at(-1)?.toLowerCase()
+
+    if (extention && inlayImageExts.includes(extention)) {
+        const parsed = parseInlayImageInput(img.data, { name: img.name, ext: extention })
+        return await createInlayImage(parsed)
+    }
+
+    if (extention && inlayAudioExts.includes(extention)) {
         const audioBlob = new Blob([asBuffer(img.data)], { type: `audio/${extention}` })
         const imgid = v4()
         await setInlayAsset(imgid, { name: img.name, data: audioBlob, ext: extention, type: 'audio' })
         return `${imgid}`
     }
 
-    if (inlayVideoExts.includes(extention)) {
+    if (extention && inlayVideoExts.includes(extention)) {
         const videoBlob = new Blob([asBuffer(img.data)], { type: `video/${extention}` })
         const imgid = v4()
         await setInlayAsset(imgid, { name: img.name, data: videoBlob, ext: extention, type: 'video' })

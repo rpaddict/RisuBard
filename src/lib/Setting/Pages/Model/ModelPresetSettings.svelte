@@ -174,7 +174,11 @@
     }
 </script>
 
-<SettingPage title={language.modelPresetMenu} showTitle={!embedded}>
+<SettingPage
+    title={language.settingsWorkspace.aiWorkspace.sections['model-presets'].title}
+    description={language.settingsWorkspace.aiWorkspace.sections['model-presets'].description}
+    showTitle={!embedded}
+>
     {#if editingId}
         <ShButton variant="ghost" size="sm" className="mb-4 self-start" onclick={() => { editingId = null }}>
             <ArrowLeftIcon size={16}/>
@@ -430,6 +434,7 @@
                 { label: language.modelPresetTabOptions, value: 2 },
             ]}
             bind:selected={$ModelPresetListTabIndex}
+            variant="prominent"
         />
 
         {#if $ModelPresetListTabIndex === 1}

@@ -1,6 +1,6 @@
 import type { Chat, Database, character } from '../storage/database.svelte'
 import { composePromptBlockOverlay, getEffectivePromptToggleTemplate } from '../promptBlockOverlay'
-import { resolvePersonaById } from '../personaScopes'
+import { getEffectivePersonaToggleTemplate, resolvePersonaById } from '../personaScopes'
 import type { RisuModule } from '../process/modules'
 
 /**
@@ -38,6 +38,7 @@ export async function painterImageToggleScope(db: Database, character: character
     for (const key of Object.keys(globals)) if (key.startsWith('toggle_')) globals[key] = '0'
     // Persona-enabled and embedded persona modules count, as they do for chat requests.
     const template = [db.customPromptTemplateToggle, character.customModuleToggle,
+        getEffectivePersonaToggleTemplate(db, character, chat),
         ...painterActiveModules(db, character, chat).map(module => module.customModuleToggle)].filter(Boolean).join('\n')
     const defaults = createPromptV2PreviewValues(parsePromptV2ToggleTree(template).definitions)
     const toggles = Object.fromEntries(Object.entries(values).filter(([key, value]) => key.startsWith('toggle_') && typeof value === 'string'))

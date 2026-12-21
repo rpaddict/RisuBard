@@ -9,6 +9,29 @@ export const STORY_TREE_NODE_WIDTH = 78
 export const STORY_TREE_NODE_HEIGHT = 78
 
 export type StoryTreeNodeShape = 'square' | 'portrait'
+export type StoryTreeChainExpandLimit = 5 | 10 | 20 | 'all'
+
+export const STORY_TREE_CHAIN_EXPAND_LIMITS: readonly StoryTreeChainExpandLimit[] = [5, 10, 20, 'all']
+export const DEFAULT_STORY_TREE_CHAIN_EXPAND_LIMIT: StoryTreeChainExpandLimit = 10
+
+export function parseStoryTreeChainExpandLimit(raw: string | null | undefined): StoryTreeChainExpandLimit {
+    if (raw === '5') return 5
+    if (raw === '10') return 10
+    if (raw === '20') return 20
+    if (raw === 'all') return 'all'
+    return DEFAULT_STORY_TREE_CHAIN_EXPAND_LIMIT
+}
+
+export function selectLinearChainExpandNodeIds(
+    collapsedNodeIds: readonly string[],
+    limit: StoryTreeChainExpandLimit = DEFAULT_STORY_TREE_CHAIN_EXPAND_LIMIT,
+): string[] {
+    if (collapsedNodeIds.length === 0) return []
+    if (limit === 'all' || collapsedNodeIds.length <= limit) {
+        return [...collapsedNodeIds]
+    }
+    return collapsedNodeIds.slice(-limit)
+}
 
 export interface StoryTreeNodeDimensions {
     width: number
@@ -153,22 +176,52 @@ function placeSubtree(
     return startLane + span
 }
 
-function findDeepestLeaf(root: InternalNode): InternalNode {
-    let best = root
-    let bestDepth = root.depth
-    let bestExplicitMain = root.slot?.nodeTag === 'main'
-    const visit = (node: InternalNode): void => {
-        if (node.isLiveGhost) return
-        const isExplicitMain = node.slot?.nodeTag === 'main'
-        if (node.depth > bestDepth
-            || (node.depth === bestDepth && isExplicitMain && !bestExplicitMain)) {
-            best = node
-            bestDepth = node.depth
-            bestExplicitMain = isExplicitMain
+function isNonMainBranchTag(tag: StoryNodeTag | undefined): boolean {
+    return tag === 'branch' || tag === 'side' || tag === 'bad_ending'
+}
+
+function findMainSpineLeaf(
+    root: InternalNode,
+    byId: ReadonlyMap<string, InternalNode>,
+): InternalNode {
+    const isNonMainNode = (node: InternalNode): boolean => {
+        if (isNonMainBranchTag(node.slot?.nodeTag)) return true
+        if (node.isChainSummary && node.collapsedNodeIds?.length) {
+            return node.collapsedNodeIds.some((id) => isNonMainBranchTag(byId.get(id)?.slot?.nodeTag))
         }
-        for (const child of node.children) visit(child)
+        return false
     }
-    visit(root)
+    const explicitMainWeight = (node: InternalNode): number => {
+        if (node.slot?.nodeTag === 'main') return 1
+        if (node.isChainSummary && node.collapsedNodeIds?.length) {
+            return node.collapsedNodeIds.reduce(
+                (sum, id) => sum + (byId.get(id)?.slot?.nodeTag === 'main' ? 1 : 0),
+                0,
+            )
+        }
+        return 0
+    }
+
+    let best = root
+    let bestExplicitMainCount = explicitMainWeight(root)
+    let bestDepth = root.depth
+    const visit = (node: InternalNode, pathExplicitMainCount: number, isRoot: boolean): void => {
+        if (node.isLiveGhost) return
+        if (!isRoot && isNonMainNode(node)) return
+        const nextExplicitMainCount = pathExplicitMainCount + explicitMainWeight(node)
+        if (!node.isChainSummary && (
+            nextExplicitMainCount > bestExplicitMainCount
+            || (nextExplicitMainCount === bestExplicitMainCount && node.depth > bestDepth)
+        )) {
+            best = node
+            bestExplicitMainCount = nextExplicitMainCount
+            bestDepth = node.depth
+        }
+        for (const child of node.children) {
+            visit(child, nextExplicitMainCount, false)
+        }
+    }
+    visit(root, 0, true)
     return best
 }
 
@@ -176,9 +229,11 @@ function canCompressLinearNode(
     node: InternalNode,
     activeSaveId: string | undefined,
     selectedId: string | undefined,
+    expandedLinearNodeIds: ReadonlySet<string>,
 ): boolean {
     if (node.isLiveGhost || node.isChainSummary || !node.slot) return false
     if (node.id === activeSaveId || node.id === selectedId) return false
+    if (expandedLinearNodeIds.has(node.id)) return false
     if (node.slot.isMainPath) return false
     if (node.slot.nodeTag === 'ending' || node.slot.nodeTag === 'bad_ending') return false
     // Strictly linear pass-through node between branch points (even if named)
@@ -196,12 +251,14 @@ export function buildStoryTreeLayout(input: {
     collapsedBranchIds?: ReadonlySet<string>
     collapseLinearChains?: boolean
     expandedChainIds?: ReadonlySet<string>
+    expandedLinearNodeIds?: ReadonlySet<string>
     siblingOrder?: Readonly<Record<string, readonly string[]>>
     nodeShape?: StoryTreeNodeShape
 }): StoryTreeLayoutResult {
     const dims = getStoryTreeNodeDimensions(input.nodeShape)
     const collapsedBranchIds = input.collapsedBranchIds ?? new Set<string>()
     const expandedChainIds = input.expandedChainIds ?? new Set<string>()
+    const expandedLinearNodeIds = input.expandedLinearNodeIds ?? new Set<string>()
     const siblingOrder = input.siblingOrder ?? {}
 
     const treeSlots = input.slots
@@ -304,10 +361,10 @@ export function buildStoryTreeLayout(input: {
     const foldLinearChains = (parent: InternalNode): void => {
         const nextChildren: InternalNode[] = []
         for (const child of parent.children) {
-            if (canCompressLinearNode(child, input.activeSaveId, input.selectedId)) {
+            if (canCompressLinearNode(child, input.activeSaveId, input.selectedId, expandedLinearNodeIds)) {
                 const run: InternalNode[] = []
                 let cursor: InternalNode = child
-                while (canCompressLinearNode(cursor, input.activeSaveId, input.selectedId)) {
+                while (canCompressLinearNode(cursor, input.activeSaveId, input.selectedId, expandedLinearNodeIds)) {
                     run.push(cursor)
                     cursor = cursor.children[0]
                 }
@@ -333,6 +390,9 @@ export function buildStoryTreeLayout(input: {
                     foldLinearChains(cursor)
                     continue
                 }
+                nextChildren.push(child)
+                foldLinearChains(cursor)
+                continue
             }
             nextChildren.push(child)
             foldLinearChains(child)
@@ -350,14 +410,22 @@ export function buildStoryTreeLayout(input: {
     }
     for (const root of roots) collectVisible(root, 0)
 
-    // Determine main spine path: pinned isMainPath node -> deepest leaf in its subtree -> root, else deepest leaf (independent of activeSaveId!).
+    // Determine main spine path: pinned isMainPath node -> main spine leaf in its subtree -> root, else primary root's main spine leaf (independent of activeSaveId!).
     const mainPathIds = new Set<string>()
     const pinned = treeSlots.find((slot) => slot.isMainPath && visibleById.has(slot.saveId))
     const pinnedNode = pinned ? visibleById.get(pinned.saveId) : undefined
-    let spineTarget: InternalNode | undefined = pinnedNode ? findDeepestLeaf(pinnedNode) : undefined
+    let spineTarget: InternalNode | undefined = pinnedNode ? findMainSpineLeaf(pinnedNode, byId) : undefined
     if (!spineTarget && roots.length > 0) {
-        const sortedRoots = roots.slice().sort((left, right) => subtreeDepth(right) - subtreeDepth(left))
-        spineTarget = findDeepestLeaf(sortedRoots[0])
+        const sortedRoots = roots.slice().sort((left, right) => {
+            const leftBranch = isNonMainBranchTag(left.slot?.nodeTag) ? 1 : 0
+            const rightBranch = isNonMainBranchTag(right.slot?.nodeTag) ? 1 : 0
+            if (leftBranch !== rightBranch) return leftBranch - rightBranch
+            const leftMain = left.slot?.nodeTag === 'main' ? 1 : 0
+            const rightMain = right.slot?.nodeTag === 'main' ? 1 : 0
+            if (leftMain !== rightMain) return rightMain - leftMain
+            return subtreeDepth(right) - subtreeDepth(left)
+        })
+        spineTarget = findMainSpineLeaf(sortedRoots[0], byId)
     }
     let primaryRootId: string | undefined
     if (spineTarget) {
@@ -523,5 +591,67 @@ export function buildStoryTreeLayout(input: {
             width: Math.max(1, maxX - minX),
             height: Math.max(1, maxY - minY),
         },
+    }
+}
+
+export function resolveNewTreeCheckpointMeta(input: {
+    existingSlots: readonly MemorySaveSlotSummary[]
+    parentSaveId?: string
+    requestedNodeTag?: StoryNodeTag
+    requestedIsMainPath?: boolean
+}): {
+    nodeTag?: StoryNodeTag
+    isMainPath?: boolean
+} {
+    const existingTreeSlots = input.existingSlots.filter(isTreeNodeSlot)
+    if (existingTreeSlots.length === 0) {
+        return {
+            nodeTag: input.requestedNodeTag ?? 'main',
+            isMainPath: input.requestedIsMainPath ?? true,
+        }
+    }
+
+    if (input.requestedNodeTag === 'main') {
+        return {
+            nodeTag: 'main',
+            isMainPath: input.requestedIsMainPath ?? true,
+        }
+    }
+
+    const currentLayout = buildStoryTreeLayout({ slots: existingTreeSlots })
+    const parent = input.parentSaveId
+        ? existingTreeSlots.find((slot) => slot.saveId === input.parentSaveId)
+        : undefined
+    const parentOnMainPath = Boolean(parent && currentLayout.mainPathIds.has(parent.saveId))
+    const parentHasMainChild = Boolean(
+        parent && existingTreeSlots.some(
+            (slot) => slot.parentSaveId === parent.saveId && currentLayout.mainPathIds.has(slot.saveId),
+        ),
+    )
+
+    if (parentOnMainPath && !parentHasMainChild) {
+        if (isNonMainBranchTag(input.requestedNodeTag)) {
+            return {
+                nodeTag: input.requestedNodeTag,
+                isMainPath: input.requestedIsMainPath,
+            }
+        }
+        return {
+            nodeTag: input.requestedNodeTag,
+            isMainPath: input.requestedIsMainPath ?? true,
+        }
+    }
+
+    if (parent && !parentOnMainPath) {
+        const inheritedTag: StoryNodeTag = parent.nodeTag === 'side' ? 'side' : 'branch'
+        return {
+            nodeTag: input.requestedNodeTag ?? inheritedTag,
+            isMainPath: input.requestedIsMainPath,
+        }
+    }
+
+    return {
+        nodeTag: input.requestedNodeTag ?? 'branch',
+        isMainPath: input.requestedIsMainPath,
     }
 }

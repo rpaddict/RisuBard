@@ -58,6 +58,8 @@ export const risuBardGalleryOpen = writable(false)
 export const promptAssistantOpen = writable(false)
 // Asks the Prompt V2 editor to select and focus a block of the active preset.
 export const promptV2JumpRequest = writable<{ index: number } | null>(null)
+// Holds copied Prompt V2 blocks so users can paste them across different presets.
+export const promptV2BlockClipboard = writable<import('./process/prompt').PromptItem[]>([])
 export const characterAssistantOpen = writable(false)
 export const readerBoardOpen = writable(false)
 // Asks the character editor to reveal one item of the selected character.
@@ -73,7 +75,6 @@ export const openPersonaManager = writable(false)
 export const characterVaultOpen = writable(false)
 export const personaSelectCallback = writable<((selection: PersonaSelection) => void) | null>(null)
 export const openHypaV3PresetList = writable(false)
-export const bookmarkListOpen = writable(false)
 export const MobileGUI = writable(false)
 export const MobileGUIStack = writable(0)
 export const MobileSideBar = writable(0)
@@ -107,6 +108,9 @@ export const PromptPresetSubmenuIndex = writable(0)
 export const AdvancedSubmenuIndex = writable(0)
 export const OtherBotsSubmenuIndex = writable(0)
 export const InlayGallerySubmenuIndex = writable(0)
+export const RisuBardWikiSubmenuIndex = writable(0)
+export const RisuBardGrimoireSubmenuIndex = writable(0)
+export const RisuBardHelperSubmenuIndex = writable(0)
 // List-view tab of the Model Preset page (Presets / API keys / Options).
 // Distinct from the editor's own sub-tabs, which stay page-local.
 export const ModelPresetListTabIndex = writable(0)

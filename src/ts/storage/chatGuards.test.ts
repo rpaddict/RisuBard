@@ -38,6 +38,8 @@ describe('findDangerousChatOps — path matching', () => {
             { op: 'remove', path: '/characters/0/chats/0/folderId' },
             { op: 'replace', path: '/characters/0/chats/0/lastDate', value: 12345 },
             { op: 'add', path: '/characters/0/chats/0/modules', value: ['m'] },
+            { op: 'replace', path: '/characters/0/chats/0/bindedPersona', value: 'persona-1' },
+            { op: 'add', path: '/characters/0/chats/0/thumbnailEmoji', value: '🔥' },
             { op: 'replace', path: '/characters/0/chats/0/id', value: 'new-id' },
         ])).toEqual([])
     })
@@ -59,13 +61,12 @@ describe('findDangerousChatOps — non-stub field rejection', () => {
             { op: 'remove', path: '/characters/0/chats/0/hypaV3Data' },
             { op: 'remove', path: '/characters/0/chats/0/supaMemory' },
             { op: 'remove', path: '/characters/0/chats/0/scriptstate' },
-            { op: 'remove', path: '/characters/0/chats/0/bindedPersona' },
             { op: 'remove', path: '/characters/0/chats/0/fmIndex' },
         ])
-        expect(v.length).toBe(8)
+        expect(v.length).toBe(7)
         expect(v.map(x => x.field)).toEqual([
             'message', 'note', 'localLore', 'hypaV3Data',
-            'supaMemory', 'scriptstate', 'bindedPersona', 'fmIndex',
+            'supaMemory', 'scriptstate', 'fmIndex',
         ])
     })
 

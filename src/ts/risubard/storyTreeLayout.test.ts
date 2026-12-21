@@ -1,11 +1,15 @@
 import { describe, expect, test } from 'vitest'
 import type { MemorySaveSlotSummary } from './memorySaveSlots'
 import {
+    STORY_TREE_CHAIN_PREFIX,
     STORY_TREE_LIVE_NODE_ID,
     STORY_TREE_NODE_HEIGHT,
     STORY_TREE_NODE_WIDTH,
     buildStoryTreeLayout,
     getStoryTreeNodeDimensions,
+    parseStoryTreeChainExpandLimit,
+    resolveNewTreeCheckpointMeta,
+    selectLinearChainExpandNodeIds,
 } from './storyTreeLayout'
 
 function slot(id: string, extra: Partial<MemorySaveSlotSummary> = {}): MemorySaveSlotSummary {
@@ -188,5 +192,131 @@ describe('storyTreeLayout', () => {
                 expect(overlapX && overlapY).toBe(false)
             }
         }
+    })
+
+    test('expands collapsed linear chains from newest nodes up to the limit and keeps expanded runs unfolded', () => {
+        expect(parseStoryTreeChainExpandLimit(null)).toBe(10)
+        expect(parseStoryTreeChainExpandLimit('invalid')).toBe(10)
+        expect(parseStoryTreeChainExpandLimit('5')).toBe(5)
+        expect(parseStoryTreeChainExpandLimit('20')).toBe(20)
+        expect(parseStoryTreeChainExpandLimit('all')).toBe('all')
+
+        const ids = Array.from({ length: 12 }, (_, idx) => `n${idx + 2}`)
+        expect(selectLinearChainExpandNodeIds(ids, 10)).toEqual(ids.slice(-10))
+        expect(selectLinearChainExpandNodeIds(ids, 5)).toEqual(ids.slice(-5))
+        expect(selectLinearChainExpandNodeIds(ids, 'all')).toEqual(ids)
+
+        const slots: MemorySaveSlotSummary[] = [
+            slot('n1', { createdAt: '2026-11-28T00:01:00.000Z', turnCount: 1 }),
+            ...ids.map((id, idx) => slot(id, {
+                parentSaveId: idx === 0 ? 'n1' : ids[idx - 1],
+                createdAt: `2026-11-28T00:${String(idx + 2).padStart(2, '0')}:00.000Z`,
+                turnCount: idx + 2,
+            })),
+            slot('n14', {
+                parentSaveId: 'n13',
+                createdAt: '2026-11-28T00:14:00.000Z',
+                turnCount: 14,
+            }),
+        ]
+
+        // Expanding legacy expandedChainIds expands the whole chain at once instead of 1 node at a time
+        const legacyExpanded = buildStoryTreeLayout({
+            slots,
+            activeSaveId: 'n14',
+            collapseLinearChains: true,
+            expandedChainIds: new Set([`${STORY_TREE_CHAIN_PREFIX}n2`]),
+        })
+        expect(legacyExpanded.nodes.some((n) => n.isChainSummary)).toBe(false)
+        for (const id of ids) {
+            expect(legacyExpanded.nodes.some((n) => n.id === id)).toBe(true)
+        }
+
+        // Expanding newest 10 leaves oldest 2 folded and keeps the 10 expanded even when selecting a middle node
+        const expandedNewest10 = new Set(selectLinearChainExpandNodeIds(ids, 10))
+        const partial = buildStoryTreeLayout({
+            slots,
+            activeSaveId: 'n14',
+            selectedId: 'n8',
+            collapseLinearChains: true,
+            expandedLinearNodeIds: expandedNewest10,
+        })
+        const remainingChain = partial.nodes.find((n) => n.isChainSummary)
+        expect(remainingChain?.collapsedNodeIds).toEqual(['n2', 'n3'])
+        for (const id of ids.slice(-10)) {
+            expect(partial.nodes.some((n) => n.id === id)).toBe(true)
+        }
+    })
+
+    test('keeps main spine intact when a side branch grows deeper and resolves checkpoint metadata by branch position', () => {
+        const baseSlots: MemorySaveSlotSummary[] = [
+            slot('t7', { createdAt: '2026-11-28T00:01:00.000Z', turnCount: 7, nodeTag: 'main', isMainPath: true }),
+            slot('t8', { parentSaveId: 't7', createdAt: '2026-11-28T00:02:00.000Z', turnCount: 8 }),
+            slot('t9', { parentSaveId: 't8', createdAt: '2026-11-28T00:03:00.000Z', turnCount: 9 }),
+            slot('t10', { parentSaveId: 't9', createdAt: '2026-11-28T00:04:00.000Z', turnCount: 10 }),
+            slot('t11-main', { parentSaveId: 't10', createdAt: '2026-11-28T00:05:00.000Z', turnCount: 11 }),
+            slot('t11-mirko', { parentSaveId: 't10', nodeName: '미르코', createdAt: '2026-11-28T00:06:00.000Z', turnCount: 11 }),
+        ]
+
+        // Continuing on the main tip advances isMainPath
+        expect(resolveNewTreeCheckpointMeta({
+            existingSlots: baseSlots,
+            parentSaveId: 't11-main',
+        })).toEqual({ nodeTag: undefined, isMainPath: true })
+
+        // Branching off an ancestor on the main spine tags as branch without stealing isMainPath
+        expect(resolveNewTreeCheckpointMeta({
+            existingSlots: baseSlots,
+            parentSaveId: 't10',
+        })).toEqual({ nodeTag: 'branch', isMainPath: undefined })
+
+        // Extending an existing off-main branch tags as branch without stealing isMainPath
+        const mirkoNextMeta = resolveNewTreeCheckpointMeta({
+            existingSlots: baseSlots,
+            parentSaveId: 't11-mirko',
+        })
+        expect(mirkoNextMeta).toEqual({ nodeTag: 'branch', isMainPath: undefined })
+
+        // Saving t12 behind t11-mirko must NOT flip t11-main to branch or move mirko onto y=0
+        const withT12: MemorySaveSlotSummary[] = [
+            ...baseSlots,
+            slot('t12-mirko', {
+                parentSaveId: 't11-mirko',
+                createdAt: '2026-11-28T00:07:00.000Z',
+                turnCount: 12,
+                ...mirkoNextMeta,
+            }),
+        ]
+
+        for (const collapseLinearChains of [false, true]) {
+            const layout = buildStoryTreeLayout({
+                slots: withT12,
+                activeSaveId: 't12-mirko',
+                collapseLinearChains,
+            })
+            expect(layout.mainPathIds.has('t11-main')).toBe(true)
+            expect(layout.mainPathIds.has('t11-mirko')).toBe(false)
+            expect(layout.mainPathIds.has('t12-mirko')).toBe(false)
+            expect(layout.nodes.find((n) => n.id === 't11-main')?.y).toBe(0)
+            expect(layout.nodes.find((n) => n.id === 't11-mirko')?.y).not.toBe(0)
+            expect(layout.nodes.find((n) => n.id === 't12-mirko')?.y).not.toBe(0)
+        }
+
+        // Continuing off a 'side' branch preserves 'side'
+        const sideMeta = resolveNewTreeCheckpointMeta({
+            existingSlots: [
+                ...baseSlots,
+                slot('t11-side', { parentSaveId: 't10', nodeTag: 'side', createdAt: '2026-11-28T00:08:00.000Z', turnCount: 11 }),
+            ],
+            parentSaveId: 't11-side',
+        })
+        expect(sideMeta).toEqual({ nodeTag: 'side', isMainPath: undefined })
+
+        // Explicitly requesting 'main' on an off-main branch promotes it to main path
+        expect(resolveNewTreeCheckpointMeta({
+            existingSlots: baseSlots,
+            parentSaveId: 't11-mirko',
+            requestedNodeTag: 'main',
+        })).toEqual({ nodeTag: 'main', isMainPath: true })
     })
 })

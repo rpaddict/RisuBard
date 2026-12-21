@@ -1,6 +1,7 @@
 import { parseToggleSyntax, type sidebarToggle } from './util'
 import type { PromptItem } from './process/prompt'
 import { risuChatParser } from './parser/parser.svelte'
+import { safeStructuredClone } from './polyfill'
 
 export type PromptV2Join = 'and' | 'or'
 export type PromptV2Operator = 'is' | 'isnot' | 'greater' | 'greaterequal' | 'less' | 'lessequal'
@@ -593,4 +594,169 @@ export function replacePromptV2BodyMatches(
     }
 
     return { items: next, replaced }
+}
+
+export interface PromptV2BlockMutationResult {
+    items: PromptItem[]
+    selectedIndices: number[]
+    selectedIndex: number
+}
+
+export function normalizePromptV2Selection(
+    indices: readonly number[],
+    length: number,
+    fallbackIndex = -1,
+): number[] {
+    if (length <= 0) return []
+    const valid = Array.from(new Set(
+        indices.filter((index) => Number.isInteger(index) && index >= 0 && index < length),
+    )).sort((a, b) => a - b)
+    if (valid.length > 0) return valid
+    if (Number.isInteger(fallbackIndex) && fallbackIndex >= 0 && fallbackIndex < length) {
+        return [fallbackIndex]
+    }
+    return []
+}
+
+export function canMovePromptV2Blocks(
+    length: number,
+    indices: readonly number[],
+    direction: -1 | 1,
+): boolean {
+    const selected = normalizePromptV2Selection(indices, length)
+    if (selected.length === 0) return false
+    if (direction < 0) {
+        return selected.some((index, pos) => index > pos)
+    }
+    return selected.some((index, pos) => index < length - selected.length + pos)
+}
+
+export function movePromptV2Blocks(
+    items: readonly PromptItem[],
+    indices: readonly number[],
+    delta: number,
+    primaryIndex = -1,
+): PromptV2BlockMutationResult {
+    const selected = normalizePromptV2Selection(indices, items.length, primaryIndex)
+    if (selected.length === 0 || delta === 0) {
+        const currentPrimary = selected.includes(primaryIndex) ? primaryIndex : (selected[0] ?? -1)
+        return { items: [...items], selectedIndices: selected, selectedIndex: currentPrimary }
+    }
+
+    const next = [...items]
+    const tracked = new Set(selected)
+    let trackedPrimary = tracked.has(primaryIndex) ? primaryIndex : selected[0]
+    const steps = Math.abs(Math.trunc(delta))
+
+    if (delta < 0) {
+        for (let step = 0; step < steps; step++) {
+            let moved = false
+            for (let i = 1; i < next.length; i++) {
+                if (tracked.has(i) && !tracked.has(i - 1)) {
+                    const tmp = next[i - 1]
+                    next[i - 1] = next[i]
+                    next[i] = tmp
+                    tracked.delete(i)
+                    tracked.add(i - 1)
+                    if (trackedPrimary === i) trackedPrimary = i - 1
+                    moved = true
+                }
+            }
+            if (!moved) break
+        }
+    } else {
+        for (let step = 0; step < steps; step++) {
+            let moved = false
+            for (let i = next.length - 2; i >= 0; i--) {
+                if (tracked.has(i) && !tracked.has(i + 1)) {
+                    const tmp = next[i + 1]
+                    next[i + 1] = next[i]
+                    next[i] = tmp
+                    tracked.delete(i)
+                    tracked.add(i + 1)
+                    if (trackedPrimary === i) trackedPrimary = i + 1
+                    moved = true
+                }
+            }
+            if (!moved) break
+        }
+    }
+
+    const nextIndices = Array.from(tracked).sort((a, b) => a - b)
+    return {
+        items: next,
+        selectedIndices: nextIndices,
+        selectedIndex: nextIndices.includes(trackedPrimary) ? trackedPrimary : (nextIndices[0] ?? -1),
+    }
+}
+
+export function removePromptV2Blocks(
+    items: readonly PromptItem[],
+    indices: readonly number[],
+): PromptV2BlockMutationResult {
+    const selected = normalizePromptV2Selection(indices, items.length)
+    if (selected.length === 0) {
+        return {
+            items: [...items],
+            selectedIndices: [],
+            selectedIndex: items.length > 0 ? 0 : -1,
+        }
+    }
+
+    const removed = new Set(selected)
+    const next = items.filter((_, index) => !removed.has(index))
+    const nextPrimary = next.length === 0 ? -1 : Math.min(selected[0], next.length - 1)
+    return {
+        items: next,
+        selectedIndices: nextPrimary >= 0 ? [nextPrimary] : [],
+        selectedIndex: nextPrimary,
+    }
+}
+
+export function clonePromptV2Blocks(
+    items: readonly PromptItem[],
+    indices: readonly number[],
+): PromptItem[] {
+    const selected = normalizePromptV2Selection(indices, items.length)
+    return selected.map((index) => safeStructuredClone(items[index]))
+}
+
+export function pastePromptV2BlocksBelow(
+    items: readonly PromptItem[],
+    clipboard: readonly PromptItem[],
+    afterIndex: number,
+): PromptV2BlockMutationResult {
+    if (clipboard.length === 0) {
+        const valid = afterIndex >= 0 && afterIndex < items.length ? afterIndex : (items.length > 0 ? 0 : -1)
+        return {
+            items: [...items],
+            selectedIndices: valid >= 0 ? [valid] : [],
+            selectedIndex: valid,
+        }
+    }
+
+    const insertAt = afterIndex >= 0 && afterIndex < items.length ? afterIndex + 1 : items.length
+    const clones = clipboard.map((item) => safeStructuredClone(item))
+    const next = [...items]
+    next.splice(insertAt, 0, ...clones)
+    const insertedIndices = clones.map((_, offset) => insertAt + offset)
+    return {
+        items: next,
+        selectedIndices: insertedIndices,
+        selectedIndex: insertAt,
+    }
+}
+
+export function duplicatePromptV2Blocks(
+    items: readonly PromptItem[],
+    indices: readonly number[],
+    primaryIndex = -1,
+): PromptV2BlockMutationResult {
+    const selected = normalizePromptV2Selection(indices, items.length, primaryIndex)
+    if (selected.length === 0) {
+        return { items: [...items], selectedIndices: [], selectedIndex: -1 }
+    }
+    const clones = clonePromptV2Blocks(items, selected)
+    const anchor = selected.at(-1) ?? primaryIndex
+    return pastePromptV2BlocksBelow(items, clones, anchor)
 }

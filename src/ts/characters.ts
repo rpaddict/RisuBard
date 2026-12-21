@@ -9,6 +9,7 @@ import { checkNullish, findCharacterbyId, findCharacterIndexbyId, getUserName, s
 import { v4 as uuidv4, v4 } from 'uuid';
 import { getImageType } from "./media";
 import { MobileGUIStack, OpenRealmStore, selectedCharID } from "./stores.svelte";
+import { reportActiveChat } from "./activeChatSync";
 import { AppendableBuffer, changeChatTo, checkCharOrder, downloadFile, forageStorage, getFileSrc, requestImmediateSave, requiresFullEncoderReload, trackChatForSave } from "./globalApi.svelte";
 import { updateInlayScreen } from "./process/inlayScreen";
 import { parseMarkdownSafe } from "./parser/parser.svelte";
@@ -918,6 +919,12 @@ export function changeChar(index: number, arg:{
     selectedCharID.set(index);
     const chat = getCurrentChat()
     if(chat){
+        reportActiveChat({
+            characterId: char.chaId,
+            characterName: char.name,
+            chatId: chat.id,
+            chatName: chat.name,
+        })
         if(chat._placeholder){
             const db = getDatabase()
             const char = db.characters[index]
@@ -936,6 +943,12 @@ export function changeChar(index: number, arg:{
                     const activeChatId = currentChar?.chats?.[currentChar.chatPage]?.id
                     if(hydrated && get(selectedCharID) === capturedIndex && activeChatId === capturedChatId) {
                         loadChatBindings(hydrated)
+                        reportActiveChat({
+                            characterId: currentChar.chaId,
+                            characterName: currentChar.name,
+                            chatId: hydrated.id,
+                            chatName: hydrated.name,
+                        })
                     }
                 }).catch((e) => {
                     console.error('[selectCharacter] hydration failed:', e)

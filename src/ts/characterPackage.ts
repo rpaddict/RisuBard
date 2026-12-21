@@ -111,7 +111,7 @@ function sanitizeFilename(name: string): string {
     return name.replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').replace(/[. ]+$/, '') || 'unnamed'
 }
 
-async function buildPersonaPng(persona: { name: string, personaPrompt: string, icon: string, note?: string }): Promise<Uint8Array> {
+async function buildPersonaPng(persona: { name: string, personaPrompt: string, icon: string, note?: string, customModuleToggle?: string }): Promise<Uint8Array> {
     let img: Uint8Array
     if (!persona.icon) {
         const canvas = document.createElement('canvas')
@@ -133,6 +133,7 @@ async function buildPersonaPng(persona: { name: string, personaPrompt: string, i
         name: persona.name,
         personaPrompt: persona.personaPrompt,
         note: persona.note,
+        ...(persona.customModuleToggle ? { customModuleToggle: persona.customModuleToggle } : {}),
     }
 
     img = (await PngChunk.write(await reencodeImage(img), {
@@ -215,7 +216,7 @@ async function importPersonas(
     const db = getDatabase()
 
     // Parse all persona PNGs first
-    const parsed: { entry: typeof manifest.personas[0], pngBytes: Uint8Array, card: { name: string, personaPrompt: string, note?: string } }[] = []
+    const parsed: { entry: typeof manifest.personas[0], pngBytes: Uint8Array, card: { name: string, personaPrompt: string, note?: string, customModuleToggle?: string } }[] = []
     const { AppendableBuffer: AB } = await import('./globalApi.svelte')
 
     for (const personaEntry of manifest.personas) {
@@ -253,6 +254,7 @@ async function importPersonas(
             && p.name === card.name
             && p.personaPrompt === card.personaPrompt
             && (p.note ?? '') === (card.note ?? '')
+            && (p.customModuleToggle ?? '') === (card.customModuleToggle ?? '')
             && (p.largePortrait ?? false) === (entry.largePortrait ?? false)
             && p.icon === (entry.icon ?? '')
         )
@@ -269,6 +271,9 @@ async function importPersonas(
             icon: await saveImage(await reencodeImage(pngBytes)),
             personaPrompt: card.personaPrompt,
             note: card.note,
+            ...(typeof card.customModuleToggle === 'string' && card.customModuleToggle.length > 0
+                ? { customModuleToggle: card.customModuleToggle }
+                : {}),
             id: newId,
         })
         personaIdMap[entry.originalId] = newId

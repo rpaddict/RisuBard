@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { chatIdRange, chatSection, gatherSelectionAfterDrag, shiftSelectedChats, type ListChat } from './chatListOrder'
+import { chatIdRange, chatSection, gatherSelectionAfterDrag, resolveNewChatFolderId, shiftSelectedChats, type ListChat } from './chatListOrder'
 
 const chat = (id: string, folderId: string | null = null): ListChat => ({ id, folderId })
 const ids = (chats: ListChat[]) => chats.map(c => c.id).join(',')
@@ -10,6 +10,16 @@ describe('chatSection', () => {
         expect(chatSection(chat('a', 'f'), folders)).toBe('f')
         expect(chatSection(chat('a', 'gone'), folders)).toBeNull()
         expect(chatSection({ id: 'a' }, folders)).toBeNull()
+    })
+})
+
+describe('resolveNewChatFolderId', () => {
+    test('inherits the active chat folder when valid and selected', () => {
+        expect(resolveNewChatFolderId(chat('a', 'f'), false, folders)).toBe('f')
+        expect(resolveNewChatFolderId(chat('a', 'gone'), false, folders)).toBeUndefined()
+        expect(resolveNewChatFolderId(chat('a', null), false, folders)).toBeUndefined()
+        expect(resolveNewChatFolderId(chat('a', 'f'), true, folders)).toBeUndefined()
+        expect(resolveNewChatFolderId(undefined, false, folders)).toBeUndefined()
     })
 })
 

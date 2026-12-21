@@ -7,12 +7,12 @@ import { settingsSections } from 'src/ts/setting/settingsNavigation'
 const read = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8')
 
 describe('Grimoire prompt settings', () => {
-    it('adds the Grimoire prompt entry immediately below Wiki prompts', () => {
+    it('places the consolidated Grimoire entry immediately below BardWiki', () => {
         const items = settingsSections.find((section) => section.id === 'risubard')!.items
-        const wikiIndex = items.findIndex((item) => item.route === SettingsRoute.RisuBardWikiPrompt)
+        const wikiIndex = items.findIndex((item) => item.route === SettingsRoute.RisuBardCommon)
 
         expect(items[wikiIndex + 1]).toMatchObject({
-            id: 'risubard-grimoire-prompt',
+            id: 'risubard-grimoire',
             route: SettingsRoute.RisuBardGrimoirePrompt,
         })
         expect(read('src/lib/Setting/Settings.svelte')).toContain('<RisuBardGrimoirePromptSettings />')

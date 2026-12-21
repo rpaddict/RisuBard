@@ -28,6 +28,8 @@ export function stubToPlaceholder(stub: ChatStub): Chat {
     if ('lastDate' in stub) placeholder.lastDate = stub.lastDate
     if ('folderId' in stub) placeholder.folderId = stub.folderId
     if ('modules' in stub) placeholder.modules = stub.modules
+    if ('bindedPersona' in stub) placeholder.bindedPersona = stub.bindedPersona
+    if ('thumbnailEmoji' in stub) placeholder.thumbnailEmoji = stub.thumbnailEmoji
     return placeholder
 }
 
@@ -48,6 +50,8 @@ export function chatToStub(chat: Chat | ChatStub): ChatStub {
     if ('lastDate' in chat) stub.lastDate = chat.lastDate
     if ('folderId' in chat) stub.folderId = chat.folderId
     if ('modules' in chat) stub.modules = chat.modules
+    if ('bindedPersona' in chat) stub.bindedPersona = chat.bindedPersona
+    if ('thumbnailEmoji' in chat) stub.thumbnailEmoji = chat.thumbnailEmoji
     return stub
 }
 

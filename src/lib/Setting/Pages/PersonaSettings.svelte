@@ -2,16 +2,18 @@
     import { onDestroy, onMount, tick, untrack } from 'svelte'
     import Sortable from 'sortablejs/modular/sortable.core.esm.js'
     import { v4 } from 'uuid'
-    import { BrushIcon, CheckIcon, HandIcon, Maximize2Icon, PlusIcon, SparklesIcon, Trash2Icon, XIcon } from '@lucide/svelte'
+    import { BracesIcon, BrushIcon, CheckIcon, HandIcon, Maximize2Icon, PlusIcon, SparklesIcon, Trash2Icon, XIcon } from '@lucide/svelte'
     import { language } from 'src/lang'
     import SettingPage from 'src/lib/UI/GUI/SettingPage.svelte'
     import Help from 'src/lib/Others/Help.svelte'
-    import TextAreaInput from 'src/lib/UI/GUI/TextAreaInput.svelte'
     import TextInput from 'src/lib/UI/GUI/TextInput.svelte'
+    import CbsConditionView from 'src/lib/UI/GUI/CbsConditionView.svelte'
+    import ShDialog from 'src/lib/UI/GUI/ShDialog.svelte'
     import SolarBoldIcon from 'src/lib/UI/Icons/SolarBoldIcon.svelte'
     import ShButton from 'src/lib/UI/GUI/ShButton.svelte'
     import PersonaBuilder from '../../Others/PersonaBuilder.svelte'
     import PersonaPortraitDialog from '../../Others/PersonaPortraitDialog.svelte'
+    import PersonaToggleDesigner from '../../Others/PersonaToggleDesigner.svelte'
     import { alertConfirm, alertSelect, notifySuccess } from 'src/ts/alert'
     import { getCharImage } from 'src/ts/characters'
     import { tooltip } from 'src/ts/gui/tooltip'
@@ -31,12 +33,23 @@
         type PersonaScope,
         type PersonaSelection,
     } from 'src/ts/personaScopes'
+    import { buildPersonaToggleEditorMeta } from 'src/ts/personaToggleDesigner'
+    import {
+        createPromptV2BodyPreviewSegments,
+        createPromptV2PreviewValues,
+        insertPromptV2BodyCondition,
+        type PromptV2Condition,
+        type PromptV2Join,
+        type PromptV2Operator,
+    } from 'src/ts/promptV2'
     import { saveImage, type RisuPersona } from 'src/ts/storage/database.svelte'
     import { sortableOptions } from 'src/ts/util'
 
     type PersonaManagerScope = 'global' | 'character'
+    type PersonaDescriptionEditorMode = 'source' | 'visual'
     const PERSONA_GRID_HEIGHT_KEY = 'risubard-persona-grid-height'
     const PERSONA_DESCRIPTION_HEIGHT_KEY = 'risubard-persona-description-height'
+    const PERSONA_DESCRIPTION_MODE_KEY = 'risubard-persona-description-mode'
     const MIN_PERSONA_GRID_HEIGHT = 112
     const MAX_PERSONA_GRID_HEIGHT = 520
     const MIN_DESCRIPTION_HEIGHT = 160
@@ -76,9 +89,33 @@
     let marqueeRect = $state<{ left: number; top: number; width: number; height: number } | null>(null)
     let suppressNextTileClick = false
     let stopMarqueeSelection: (() => void) | null = null
+    let descriptionEditorMode = $state<PersonaDescriptionEditorMode>('source')
+    let descriptionField = $state<HTMLTextAreaElement>()
+    let descriptionPreviewEl = $state<HTMLPreElement>()
+    let descriptionFocused = $state(false)
+    let descriptionSelection = $state({ start: 0, end: 0 })
+    let descriptionSelectionKnown = $state(false)
+    let previewOverrides = $state<Record<string, string>>({})
+    let conditionDialogOpen = $state(false)
+    let conditionJoin = $state<PromptV2Join>('and')
+    let conditionItems = $state<PromptV2Condition[]>([])
 
     const currentCharacter = $derived(DBState.db.characters[$selectedCharID])
     const currentStore = $derived(activeStore())
+    const toggleLabels = $derived(language.settingsWorkspace.personaManager.toggles)
+    const toggleMeta = $derived(buildPersonaToggleEditorMeta(editingPersona?.customModuleToggle ?? ''))
+    const effectivePreviewValues = $derived({
+        ...createPromptV2PreviewValues(toggleMeta.definitions),
+        ...previewOverrides,
+    })
+    const descriptionPreviewSegments = $derived.by(() => {
+        if (!editingPersona || toggleMeta.definitions.length === 0) return []
+        if (!/\{\{#(?:if_pure|if|when)\b/.test(editingPersona.personaPrompt)) return []
+        return createPromptV2BodyPreviewSegments(editingPersona.personaPrompt, effectivePreviewValues)
+    })
+    const hasDescriptionPreview = $derived(
+        descriptionPreviewSegments.some((segment) => segment.state !== 'neutral'),
+    )
     const selectedCount = $derived(multiSelectedIndices.size)
     const canEnterSelectionMode = $derived(
         currentStore.length > 0 && (activeScope === 'character' || currentStore.length > 1),
@@ -615,6 +652,133 @@
         persistDescriptionHeight()
     }
 
+    function setDescriptionEditorMode(mode: PersonaDescriptionEditorMode): void {
+        descriptionEditorMode = mode
+        try { localStorage.setItem(PERSONA_DESCRIPTION_MODE_KEY, mode) } catch {}
+    }
+
+    function updatePersonaToggles(nextTemplate: string): void {
+        if (!editingPersona) return
+        editingPersona.customModuleToggle = nextTemplate
+        void requestImmediateSave()
+    }
+
+    function updatePreviewValue(key: string, value: string): void {
+        previewOverrides = { ...previewOverrides, [key]: value }
+    }
+
+    function resetPreviewValues(): void {
+        previewOverrides = {}
+    }
+
+    function updateDescriptionSelection(): void {
+        if (!descriptionField) return
+        descriptionSelection = {
+            start: descriptionField.selectionStart ?? 0,
+            end: descriptionField.selectionEnd ?? 0,
+        }
+        descriptionSelectionKnown = true
+    }
+
+    function syncDescriptionPreviewScroll(): void {
+        if (descriptionPreviewEl && descriptionField) {
+            descriptionPreviewEl.scrollTop = descriptionField.scrollTop
+        }
+    }
+
+    function defaultCondition(): PromptV2Condition | null {
+        const first = toggleMeta.definitions[0]
+        if (!first) return null
+        return {
+            key: first.key,
+            operator: 'is',
+            value: first.type === 'switch' ? '1' : first.type === 'select' ? '0' : '',
+        }
+    }
+
+    function openConditionDialog(): void {
+        const first = defaultCondition()
+        conditionJoin = 'and'
+        conditionItems = first ? [first] : []
+        conditionDialogOpen = true
+    }
+
+    function addConditionItem(): void {
+        const next = defaultCondition()
+        if (!next) return
+        conditionItems = [...conditionItems, next]
+    }
+
+    function updateConditionItem(index: number, patch: Partial<PromptV2Condition>): void {
+        conditionItems = conditionItems.map((item, idx) => idx === index ? { ...item, ...patch } : item)
+    }
+
+    function selectConditionVariable(index: number, key: string): void {
+        const definition = toggleMeta.definitions.find((entry) => entry.key === key)
+        const value = definition?.type === 'switch' ? '1' : definition?.type === 'select' ? '0' : ''
+        updateConditionItem(index, { key, value })
+    }
+
+    function removeConditionItem(index: number): void {
+        if (conditionItems.length <= 1) return
+        conditionItems = conditionItems.filter((_, idx) => idx !== index)
+    }
+
+    async function insertDescriptionSnippet(snippet: string): Promise<void> {
+        if (!editingPersona || !snippet) return
+        const current = editingPersona.personaPrompt ?? ''
+        const start = descriptionSelectionKnown
+            ? Math.max(0, Math.min(current.length, descriptionSelection.start))
+            : current.length
+        const end = descriptionSelectionKnown
+            ? Math.max(start, Math.min(current.length, descriptionSelection.end))
+            : current.length
+        const prefix = start > 0 && !current.slice(0, start).endsWith('\n') ? '\n' : ''
+        const suffix = end < current.length && !current.slice(end).startsWith('\n') ? '\n' : ''
+        const inserted = `${prefix}${snippet}${suffix}`
+        editingPersona.personaPrompt = current.slice(0, start) + inserted + current.slice(end)
+        const nextCursor = start + inserted.length
+        descriptionSelection = { start: nextCursor, end: nextCursor }
+        descriptionSelectionKnown = true
+        syncGlobalLegacyFields()
+        void requestImmediateSave()
+        await tick()
+        if (descriptionEditorMode === 'source' && descriptionField) {
+            descriptionField.focus()
+            descriptionField.setSelectionRange(nextCursor, nextCursor)
+        }
+    }
+
+    async function insertConditionBlock(): Promise<void> {
+        if (!editingPersona || conditionItems.length === 0) return
+        const current = editingPersona.personaPrompt ?? ''
+        const start = descriptionSelectionKnown
+            ? Math.max(0, Math.min(current.length, descriptionSelection.start))
+            : current.length
+        const end = descriptionSelectionKnown
+            ? Math.max(start, Math.min(current.length, descriptionSelection.end))
+            : current.length
+        try {
+            const inserted = insertPromptV2BodyCondition(current, start, end, {
+                join: conditionJoin,
+                conditions: conditionItems,
+            })
+            editingPersona.personaPrompt = inserted.body
+            descriptionSelection = { start: inserted.selectionStart, end: inserted.selectionEnd }
+            descriptionSelectionKnown = true
+            conditionDialogOpen = false
+            syncGlobalLegacyFields()
+            void requestImmediateSave()
+            await tick()
+            if (descriptionEditorMode === 'source' && descriptionField) {
+                descriptionField.focus()
+                descriptionField.setSelectionRange(inserted.selectionStart, inserted.selectionEnd)
+            }
+        } catch {
+            return
+        }
+    }
+
     function openDescriptionEditor(): void {
         if (!editingPersona) return
         popUpEditorStore.value = editingPersona.personaPrompt
@@ -658,11 +822,20 @@
         syncGlobalLegacyFields()
     })
 
+    $effect(() => {
+        editingPersona?.id
+        previewOverrides = {}
+        descriptionSelection = { start: 0, end: 0 }
+        descriptionSelectionKnown = false
+    })
+
     onMount(() => {
         const storedGridHeight = Number(localStorage.getItem(PERSONA_GRID_HEIGHT_KEY))
         const storedHeight = Number(localStorage.getItem(PERSONA_DESCRIPTION_HEIGHT_KEY))
+        const storedMode = localStorage.getItem(PERSONA_DESCRIPTION_MODE_KEY)
         if (storedGridHeight) personaGridHeight = normalizePersonaGridHeight(storedGridHeight)
         if (storedHeight) descriptionHeight = normalizeDescriptionHeight(storedHeight)
+        if (storedMode === 'source' || storedMode === 'visual') descriptionEditorMode = storedMode
         selectPersona(
             activeScope === 'global' ? globalSelectedIndex : characterSelectedIndex,
             false,
@@ -899,25 +1072,106 @@
                         <TextInput className="field-input" bind:value={editingPersona.note} placeholder={language.personaNotePlaceholder} />
                     </label>
                 </div>
+                <PersonaToggleDesigner
+                    personaKey={editingPersona.id ?? `${activeScope}:${selectedIndex()}`}
+                    value={editingPersona.customModuleToggle ?? ''}
+                    previewValues={effectivePreviewValues}
+                    onChange={updatePersonaToggles}
+                    onPreviewValueChange={updatePreviewValue}
+                    onResetPreview={resetPreviewValues}
+                    onInsertSnippet={(snippet) => void insertDescriptionSnippet(snippet)}
+                />
                 <section data-persona-description class="description-section">
                     <div class="description-heading">
                         <span class="field-label">{language.description} <Help key="personaDescription" /></span>
-                        <button
-                            class="popup-editor-button"
-                            aria-label={language.settingsWorkspace.personaManager.openDescriptionEditor}
-                            title={language.settingsWorkspace.personaManager.openDescriptionEditor}
-                            use:tooltip={language.settingsWorkspace.personaManager.openDescriptionEditor}
-                            onclick={openDescriptionEditor}
-                        ><Maximize2Icon size={16} /></button>
+                        <div class="description-heading-actions">
+                            <ShButton
+                                size="sm"
+                                variant="outline"
+                                data-persona-condition-open
+                                disabled={toggleMeta.definitions.length === 0}
+                                title={toggleMeta.definitions.length === 0 ? toggleLabels.conditionBuilderEmpty : toggleLabels.conditionBuilder}
+                                onclick={openConditionDialog}
+                            >
+                                <BracesIcon size={14} />
+                                <span>{toggleLabels.conditionBuilder}</span>
+                            </ShButton>
+                            <div class="description-mode-tabs" role="group" aria-label={language.promptV2.editorMode}>
+                                <button
+                                    type="button"
+                                    data-persona-description-mode="source"
+                                    aria-pressed={descriptionEditorMode === 'source'}
+                                    onclick={() => setDescriptionEditorMode('source')}
+                                >{toggleLabels.cbsSourceMode}</button>
+                                <button
+                                    type="button"
+                                    data-persona-description-mode="visual"
+                                    aria-pressed={descriptionEditorMode === 'visual'}
+                                    onclick={() => setDescriptionEditorMode('visual')}
+                                >{toggleLabels.cbsVisualMode}</button>
+                            </div>
+                            <button
+                                class="popup-editor-button"
+                                aria-label={language.settingsWorkspace.personaManager.openDescriptionEditor}
+                                title={language.settingsWorkspace.personaManager.openDescriptionEditor}
+                                use:tooltip={language.settingsWorkspace.personaManager.openDescriptionEditor}
+                                onclick={openDescriptionEditor}
+                            ><Maximize2Icon size={16} /></button>
+                        </div>
                     </div>
                     <div class="description-editor" style:height={`${descriptionHeight}px`}>
-                        <TextAreaInput
-                            height="full"
-                            actionBar={false}
-                            autocomplete="off"
-                            bind:value={editingPersona.personaPrompt}
-                            placeholder="Put the description of this persona here."
-                        />
+                        {#if descriptionEditorMode === 'visual'}
+                            <CbsConditionView
+                                value={editingPersona.personaPrompt}
+                                onInput={(next) => {
+                                    if (!editingPersona) return
+                                    editingPersona.personaPrompt = next
+                                    syncGlobalLegacyFields()
+                                }}
+                                onblur={() => void requestImmediateSave()}
+                                variableLabels={toggleMeta.variableLabels}
+                                switchVariables={toggleMeta.switchVariables}
+                                selectOptionLabels={toggleMeta.selectOptionLabels}
+                                previewSegments={descriptionPreviewSegments}
+                                showVariableSidebar={false}
+                                allowBlockActions
+                                onSelectionChange={(selection) => {
+                                    descriptionSelection = selection
+                                    descriptionSelectionKnown = true
+                                }}
+                            />
+                        {:else}
+                            <div class="description-source-wrap">
+                                {#if hasDescriptionPreview && !descriptionFocused}
+                                    <pre class="description-source-preview" bind:this={descriptionPreviewEl} aria-hidden="true">{#each descriptionPreviewSegments as segment}<span
+                                        class:description-preview--active={segment.state === 'active'}
+                                        class:description-preview--inactive={segment.state === 'inactive'}
+                                    >{segment.text}</span>{/each}{'\n'}</pre>
+                                {/if}
+                                <textarea
+                                    class="description-source-field"
+                                    class:description-source-field--preview={hasDescriptionPreview && !descriptionFocused}
+                                    data-persona-description-source
+                                    bind:this={descriptionField}
+                                    bind:value={editingPersona.personaPrompt}
+                                    autocomplete="off"
+                                    spellcheck="false"
+                                    placeholder="Put the description of this persona here."
+                                    onfocus={() => {
+                                        descriptionFocused = true
+                                        updateDescriptionSelection()
+                                    }}
+                                    onblur={() => {
+                                        descriptionFocused = false
+                                        void requestImmediateSave()
+                                    }}
+                                    onselect={updateDescriptionSelection}
+                                    onclick={updateDescriptionSelection}
+                                    onkeyup={updateDescriptionSelection}
+                                    onscroll={syncDescriptionPreviewScroll}
+                                ></textarea>
+                            </div>
+                        {/if}
                     </div>
                     <button
                         data-persona-description-resizer
@@ -1004,6 +1258,103 @@
     <PersonaPortraitDialog bind:open={portraitOpen} persona={portraitTarget} onAssign={assignPortrait} />
 {/if}
 
+<ShDialog bind:open={conditionDialogOpen} size="lg" closeOnEscape>
+    {#snippet title()}{toggleLabels.conditionBuilderTitle}{/snippet}
+    <div class="persona-condition-dialog" data-persona-condition-dialog>
+        <div class="persona-condition-header">
+            <p>{toggleLabels.conditionBuilderHint}</p>
+            {#if conditionItems.length > 1}
+                <select class="persona-condition-control" bind:value={conditionJoin} aria-label={language.promptV2.conditionJoin}>
+                    <option value="and">{language.promptV2.matchAll}</option>
+                    <option value="or">{language.promptV2.matchAny}</option>
+                </select>
+            {/if}
+        </div>
+        {#if toggleMeta.definitions.length === 0}
+            <p class="persona-condition-empty">{toggleLabels.conditionBuilderEmpty}</p>
+        {:else}
+            <div class="persona-condition-list">
+                {#each conditionItems as condition, conditionIndex}
+                    {@const definition = toggleMeta.definitions.find((entry) => entry.key === condition.key)}
+                    <div class="persona-condition-row">
+                        <span class="persona-condition-index">{conditionIndex + 1}</span>
+                        <select
+                            class="persona-condition-control grow"
+                            value={condition.key}
+                            aria-label={language.promptV2.rawVariableKey}
+                            onchange={(event) => selectConditionVariable(conditionIndex, event.currentTarget.value)}
+                        >
+                            {#if !definition}<option value={condition.key}>{condition.key}</option>{/if}
+                            {#each toggleMeta.definitions as entry}
+                                <option value={entry.key}>{entry.group ? `${entry.group} / ` : ''}{entry.label}</option>
+                            {/each}
+                        </select>
+                        <select
+                            class="persona-condition-control op"
+                            value={condition.operator}
+                            aria-label={language.promptV2.conditionOperator}
+                            onchange={(event) => updateConditionItem(conditionIndex, { operator: event.currentTarget.value as PromptV2Operator })}
+                        >
+                            <option value="is">=</option>
+                            <option value="isnot">≠</option>
+                            <option value="greater">&gt;</option>
+                            <option value="greaterequal">≥</option>
+                            <option value="less">&lt;</option>
+                            <option value="lessequal">≤</option>
+                        </select>
+                        {#if definition?.type === 'switch'}
+                            <select
+                                class="persona-condition-control val"
+                                value={condition.value}
+                                aria-label={language.promptV2.conditionValue}
+                                onchange={(event) => updateConditionItem(conditionIndex, { value: event.currentTarget.value })}
+                            >
+                                <option value="1">{language.promptV2.on}</option>
+                                <option value="0">{language.promptV2.off}</option>
+                            </select>
+                        {:else if definition?.type === 'select' && definition.options.length > 0}
+                            <select
+                                class="persona-condition-control val"
+                                value={condition.value}
+                                aria-label={language.promptV2.conditionValue}
+                                onchange={(event) => updateConditionItem(conditionIndex, { value: event.currentTarget.value })}
+                            >
+                                {#each definition.options as option, optionIndex}
+                                    <option value={String(optionIndex)}>{option}</option>
+                                {/each}
+                            </select>
+                        {:else}
+                            <input
+                                class="persona-condition-control val"
+                                value={condition.value}
+                                aria-label={language.promptV2.conditionValue}
+                                oninput={(event) => updateConditionItem(conditionIndex, { value: event.currentTarget.value })}
+                            />
+                        {/if}
+                        <ShButton
+                            size="icon-sm"
+                            variant="ghost"
+                            disabled={conditionItems.length <= 1}
+                            onclick={() => removeConditionItem(conditionIndex)}
+                            title={language.remove}
+                            aria-label={language.remove}
+                        ><Trash2Icon size={15} /></ShButton>
+                    </div>
+                {/each}
+            </div>
+            <div class="persona-condition-actions">
+                <ShButton size="sm" variant="ghost" onclick={addConditionItem}>
+                    <PlusIcon size={14} />{language.promptV2.addCondition}
+                </ShButton>
+                <ShButton size="sm" data-persona-condition-insert onclick={() => void insertConditionBlock()}>
+                    <BracesIcon size={14} />
+                    {descriptionSelection.start === descriptionSelection.end ? language.promptV2.insertAtCursor : language.promptV2.wrapSelection}
+                </ShButton>
+            </div>
+        {/if}
+    </div>
+</ShDialog>
+
 <style>
     .persona-scope-tabs { display: flex; gap: .25rem; min-width: 0; margin-bottom: .75rem; padding: .25rem; overflow-x: auto; border: 1px solid var(--color-darkborderc); border-radius: var(--risu-radius-xl); background: var(--color-surface-raised); }
     .persona-scope-tabs button { flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-width: 5.5rem; padding: .52rem .75rem; border-radius: calc(var(--risu-radius-lg) * 1.1); color: var(--color-textcolor2); font-size: .84rem; font-weight: 650; }
@@ -1047,11 +1398,37 @@
     .field-label { display: inline-flex; align-items: center; gap: .2rem; color: var(--color-textcolor2); font-size: .82rem; white-space: nowrap; }
     .field-row :global(.field-input) { min-width: 0; margin: 0; }
     .description-section { grid-column: 1 / -1; min-width: 0; }
-    .description-heading { display: flex; align-items: center; justify-content: space-between; min-height: 2rem; margin-bottom: .35rem; }
+    .description-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; min-height: 2rem; margin-bottom: .35rem; }
+    .description-heading-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-left: auto; }
+    .description-mode-tabs { display: inline-flex; align-items: center; gap: .15rem; padding: .18rem; border: 1px solid var(--color-darkborderc); border-radius: var(--risu-radius-lg); background: var(--color-darkbg); }
+    .description-mode-tabs button { min-height: 1.7rem; padding: .15rem .55rem; border-radius: calc(var(--risu-radius-lg) * 0.8); color: var(--color-textcolor2); font-size: .75rem; font-weight: 600; cursor: pointer; }
+    .description-mode-tabs button[aria-pressed='true'] { color: var(--color-textcolor); background: var(--color-selected); }
     .popup-editor-button { width: 2rem; height: 2rem; display: grid; place-items: center; border-radius: calc(var(--risu-radius-lg) * 0.9); color: var(--color-textcolor2); }
     .popup-editor-button:hover { color: var(--color-textcolor); background: var(--color-selected); }
-    .description-editor { min-height: 10rem; overflow: hidden; border-radius: calc(var(--risu-radius-lg) * 1.1); background: var(--color-surface-inset); }
+    .description-editor { min-height: 10rem; overflow: hidden; border: 1px solid var(--color-darkborderc); border-radius: calc(var(--risu-radius-lg) * 1.1); background: var(--color-surface-inset); }
+    .description-editor:focus-within { border-color: var(--color-borderc); }
     .description-editor :global(> div) { height: 100%; min-height: 0; }
+    .description-source-wrap { position: relative; width: 100%; height: 100%; }
+    .description-source-preview,
+    .description-source-field { width: 100%; height: 100%; margin: 0; padding: .6rem .85rem; font-family: inherit; font-size: .88rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: break-word; overflow-y: auto; }
+    .description-source-preview { position: absolute; inset: 0; pointer-events: none; color: var(--color-textcolor); overflow: hidden; }
+    .description-preview--active { color: color-mix(in srgb, var(--color-info) 86%, var(--color-textcolor)); }
+    .description-preview--inactive { color: color-mix(in srgb, var(--color-textcolor2) 42%, var(--color-bgcolor)); opacity: .7; }
+    .description-source-field { position: relative; z-index: 1; border: 0; background: transparent; color: var(--color-textcolor); resize: none; outline: none; }
+    .description-source-field--preview { color: transparent; caret-color: var(--color-textcolor); }
+    .persona-condition-dialog { display: flex; flex-direction: column; gap: .8rem; }
+    .persona-condition-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+    .persona-condition-header p,
+    .persona-condition-empty { margin: 0; color: var(--color-textcolor2); font-size: .82rem; line-height: 1.45; }
+    .persona-condition-list { display: flex; flex-direction: column; gap: .45rem; }
+    .persona-condition-row { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+    .persona-condition-index { width: 1.25rem; color: var(--color-textcolor2); font-size: .78rem; text-align: center; font-variant-numeric: tabular-nums; }
+    .persona-condition-control { height: 2.1rem; min-width: 0; padding: 0 .55rem; border: 1px solid var(--color-darkborderc); border-radius: var(--risu-radius-md, .4rem); background: var(--color-surface-inset); color: var(--color-textcolor); font-size: .82rem; outline: none; }
+    .persona-condition-control.grow { flex: 1 1 10rem; }
+    .persona-condition-control.op { flex: 0 0 4.2rem; }
+    .persona-condition-control.val { flex: 1 1 7.5rem; }
+    .persona-condition-control:focus { border-color: var(--color-borderc); }
+    .persona-condition-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; padding-top: .45rem; border-top: 1px solid var(--color-darkborderc); }
     .description-resizer { width: 100%; height: .75rem; display: grid; place-items: center; cursor: row-resize; touch-action: none; }
     .description-resizer span { width: 2.75rem; height: .2rem; border-radius: 999px; background: var(--color-darkborderc); transition: width .15s ease, background .15s ease; }
     .description-resizer:hover span, .description-resizer:focus-visible span { width: 3.5rem; background: var(--color-borderc); }

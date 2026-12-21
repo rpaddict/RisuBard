@@ -248,7 +248,7 @@
                                 class="inspector__pin"
                                 class:inspector__pin--active={Boolean(node.isMainPath)}
                                 disabled={busy}
-                                onclick={() => void onUpdateMeta(node.saveId, { isMainPath: !node.isMainPath })}
+                                onclick={() => void onUpdateMeta(node.saveId, node.isMainPath ? { isMainPath: false } : { isMainPath: true, nodeTag: 'main' })}
                             >
                                 <PinIcon size={11} />
                                 {node.isMainPath ? '메인 루트' : '메인 지정'}
@@ -262,7 +262,14 @@
                                     class="inspector__tag inspector__tag--{tag}"
                                     class:inspector__tag--active={effectiveTag === tag}
                                     disabled={busy}
-                                    onclick={() => void onUpdateMeta(node.saveId, { nodeTag: tag })}
+                                    onclick={() => void onUpdateMeta(
+                                        node.saveId,
+                                        tag === 'main'
+                                            ? { nodeTag: 'main', isMainPath: true }
+                                            : tag === 'branch' && node.isMainPath
+                                                ? { nodeTag: 'branch', isMainPath: false }
+                                                : { nodeTag: tag },
+                                    )}
                                 >
                                     {STORY_NODE_TAG_LABELS[tag]}
                                 </button>

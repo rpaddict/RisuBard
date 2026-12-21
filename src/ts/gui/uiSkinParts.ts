@@ -18,6 +18,7 @@ export const uiSkinParts: readonly UiSkinPartDefinition[] = [
     { part: 'sidebar-rail', description: 'Narrow left rail with the bot and menu icons.' },
     { part: 'rail-icon', description: 'One bot avatar, folder, or menu icon on the left rail.', attributes: { 'data-skin-state': ['active'] } },
     { part: 'sidebar-panel', description: 'Side panel next to the rail (chat list, bot settings).' },
+    { part: 'chat-thumbnail', description: 'One chat thumbnail tile button in the sidebar chat thumbnail grid.' },
     { part: 'chat-screen', description: 'Scrolling chat area that holds the messages and the composer.' },
     { part: 'message', description: 'One chat message row. Bot-authored HTML inside it keeps its own styles.', attributes: { 'data-skin-role': ['user', 'bot'] } },
     { part: 'message-card', description: 'Visible card of one chat message (header, text, buttons), inside its message row.' },

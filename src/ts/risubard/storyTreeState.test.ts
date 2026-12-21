@@ -3,14 +3,17 @@ import type { Chat } from '../storage/database.svelte'
 import type { MemorySaveSlotSummary } from './memorySaveSlots'
 import {
     computeChatStoryFingerprint,
+    findNodeAncestors,
     findNodeDescendants,
     hasUnsavedStoryProgress,
     isStoryTreeEnabled,
+    needsMainPathSync,
     resolveActiveSaveAfterDeletion,
     resolveCheckpointSaveTarget,
     resolveNodeDisplayName,
     resolveSwitchAutoParkAction,
     shouldShowLiveTreeNode,
+    syncMainPathInSlots,
 } from './storyTreeState'
 
 function makeChat(messages: Array<{ role: 'user' | 'char'; chatId: string; data: string }>, extra: Partial<Chat> = {}): Chat {
@@ -373,5 +376,39 @@ describe('storyTreeState', () => {
             explicit: '',
             isInherited: false,
         })
+    })
+
+    test('syncMainPathInSlots promotes all ancestors to main and demotes divergent main branches', () => {
+        const slots = [
+            makeSlot('t7', { nodeTag: 'main', turnCount: 7 }),
+            makeSlot('t10', { parentSaveId: 't7', nodeTag: 'main', turnCount: 10 }),
+            makeSlot('t11-upper', { parentSaveId: 't10', nodeTag: 'branch', turnCount: 11 }),
+            makeSlot('t13', { parentSaveId: 't11-upper', nodeTag: 'branch', turnCount: 13 }),
+            makeSlot('t15', { parentSaveId: 't13', nodeTag: 'main', isMainPath: true, turnCount: 15 }),
+            makeSlot('t16-child', { parentSaveId: 't15', nodeTag: 'branch', turnCount: 16 }),
+            makeSlot('t11-mirko', { parentSaveId: 't10', nodeName: '미르코', nodeTag: 'main', isMainPath: true, turnCount: 11 }),
+            makeSlot('t12-side', { parentSaveId: 't11-mirko', nodeTag: 'side', turnCount: 12 }),
+        ]
+
+        expect([...findNodeAncestors(slots, 't15')].sort()).toEqual(['t10', 't11-upper', 't13', 't7'])
+        expect(needsMainPathSync(slots, 't15')).toBe(true)
+
+        const synced = syncMainPathInSlots(slots, 't15')
+        const byId = new Map(synced.map((slot) => [slot.saveId, slot]))
+
+        expect(byId.get('t7')?.nodeTag).toBe('main')
+        expect(byId.get('t10')?.nodeTag).toBe('main')
+        expect(byId.get('t11-upper')?.nodeTag).toBe('main')
+        expect(byId.get('t13')?.nodeTag).toBe('main')
+        expect(byId.get('t15')?.nodeTag).toBe('main')
+        expect(byId.get('t15')?.isMainPath).toBe(true)
+        // Descendant preserves its own tag
+        expect(byId.get('t16-child')?.nodeTag).toBe('branch')
+        // Divergent previous main branch loses isMainPath and stale 'main' tag, while 'side' stays intact
+        expect(byId.get('t11-mirko')?.isMainPath).toBeUndefined()
+        expect(byId.get('t11-mirko')?.nodeTag).toBeUndefined()
+        expect(byId.get('t12-side')?.nodeTag).toBe('side')
+
+        expect(needsMainPathSync(synced, 't15')).toBe(false)
     })
 })

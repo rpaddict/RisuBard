@@ -11,18 +11,25 @@
     } from '@lucide/svelte'
     import { language } from 'src/lang'
     import { tick, untrack } from 'svelte'
-    import { DBState, promptV2JumpRequest } from 'src/ts/stores.svelte'
+    import { DBState, promptV2BlockClipboard, promptV2JumpRequest } from 'src/ts/stores.svelte'
+    import { alertConfirm, notifySuccess } from 'src/ts/alert'
     import type { PromptItem } from 'src/ts/process/prompt'
     import {
         clearPromptV2PreviewState,
+        clonePromptV2Blocks,
         createPromptV2PreviewValues,
+        duplicatePromptV2Blocks,
         findPromptV2ToggleUsages,
         getPromptV2TextSource,
         loadPromptV2PreviewState,
         loadPromptV2WorkspaceSession,
+        movePromptV2Blocks,
+        normalizePromptV2Selection,
         parsePromptV2Text,
         parsePromptV2ToggleTree,
+        pastePromptV2BlocksBelow,
         promptV2PreviewDefaultValue,
+        removePromptV2Blocks,
         replacePromptV2BodyMatches,
         savePromptV2PreviewState,
         savePromptV2WorkspaceSession,
@@ -36,6 +43,7 @@
 
     let mode = $state<'prompts' | 'toggles'>('prompts')
     let selectedIndex = $state(0)
+    let selectedIndices = $state<number[]>([0])
     let showList = $state(true)
     let showPreview = $state(true)
     let compactPane = $state<'list' | 'editor' | 'preview'>('editor')
@@ -76,8 +84,19 @@
     $effect(() => {
         if (promptItems.length === 0) {
             selectedIndex = -1
-        } else if (selectedIndex < 0 || selectedIndex >= promptItems.length) {
-            selectedIndex = Math.max(0, promptItems.length - 1)
+            selectedIndices = []
+        } else {
+            const clampedPrimary = selectedIndex < 0 || selectedIndex >= promptItems.length
+                ? Math.max(0, promptItems.length - 1)
+                : selectedIndex
+            if (clampedPrimary !== selectedIndex) selectedIndex = clampedPrimary
+            const normalized = normalizePromptV2Selection(selectedIndices, promptItems.length, clampedPrimary)
+            if (
+                normalized.length !== selectedIndices.length
+                || normalized.some((value, idx) => value !== selectedIndices[idx])
+            ) {
+                selectedIndices = normalized
+            }
         }
     })
 
@@ -86,6 +105,7 @@
         const session = loadPromptV2WorkspaceSession(previewPresetId)
         mode = session.mode
         selectedIndex = session.selectedIndex
+        selectedIndices = session.selectedIndex >= 0 ? [session.selectedIndex] : []
         blockScrollTops = session.blockScrollTops
         toggleScrollTop = session.toggleScrollTop
         hydratedWorkspaceScope = previewPresetId
@@ -167,37 +187,75 @@
         })
         replaceTemplate(next)
         selectedIndex = insertAt
+        selectedIndices = [insertAt]
         compactPane = 'editor'
     }
 
     function duplicateBlock() {
         blockEditor?.flushPendingText()
-        if (selectedIndex < 0 || selectedIndex >= promptItems.length) return
-        const insertAt = selectedIndex + 1
-        const next = [...promptItems]
-        next.splice(insertAt, 0, { ...promptItems[selectedIndex] } as PromptItem)
-        replaceTemplate(next)
-        selectedIndex = insertAt
-        compactPane = 'editor'
+        const active = normalizePromptV2Selection(selectedIndices, promptItems.length, selectedIndex)
+        if (active.length === 0) return
+        const result = duplicatePromptV2Blocks(promptItems, active, selectedIndex)
+        replaceTemplate(result.items)
+        selectedIndex = result.selectedIndex
+        selectedIndices = result.selectedIndices
+        if (result.selectedIndices.length === 1) compactPane = 'editor'
+    }
+
+    function copySelectedBlocks() {
+        blockEditor?.flushPendingText()
+        const active = normalizePromptV2Selection(selectedIndices, promptItems.length, selectedIndex)
+        if (active.length === 0) return
+        const clones = clonePromptV2Blocks(promptItems, active)
+        promptV2BlockClipboard.set(clones)
+        notifySuccess(language.promptV2.copiedBlocksToast(clones.length))
+    }
+
+    function pasteBlocksBelowSelection() {
+        blockEditor?.flushPendingText()
+        const clipboard = $promptV2BlockClipboard
+        if (clipboard.length === 0) return
+        const result = pastePromptV2BlocksBelow(promptItems, clipboard, selectedIndex)
+        replaceTemplate(result.items)
+        selectedIndex = result.selectedIndex
+        selectedIndices = result.selectedIndices
+        notifySuccess(language.promptV2.pastedBlocksToast(clipboard.length))
     }
 
     function removeBlock(index: number) {
+        void removeSelectedBlocks([index])
+    }
+
+    async function removeSelectedBlocks(indices: number[]) {
         blockEditor?.flushPendingText()
-        const next = [...promptItems]
-        next.splice(index, 1)
-        replaceTemplate(next)
-        selectedIndex = Math.min(index, next.length - 1)
+        const active = normalizePromptV2Selection(indices, promptItems.length, selectedIndex)
+        if (active.length === 0) return
+        if (active.length > 1) {
+            const confirmed = await alertConfirm(language.promptV2.confirmDeleteBlocks(active.length))
+            if (!confirmed) return
+        }
+        const result = removePromptV2Blocks(promptItems, active)
+        replaceTemplate(result.items)
+        selectedIndex = result.selectedIndex
+        selectedIndices = result.selectedIndices
     }
 
     function moveBlock(index: number, direction: -1 | 1) {
         blockEditor?.flushPendingText()
-        const target = index + direction
-        if (target < 0 || target >= promptItems.length) return
-        const next = [...promptItems]
-        const [moving] = next.splice(index, 1)
-        next.splice(target, 0, moving)
-        replaceTemplate(next)
-        selectedIndex = target
+        const result = movePromptV2Blocks(promptItems, [index], direction, index)
+        replaceTemplate(result.items)
+        selectedIndex = result.selectedIndex
+        selectedIndices = result.selectedIndices
+    }
+
+    function moveSelectedBlocks(delta: number) {
+        blockEditor?.flushPendingText()
+        const active = normalizePromptV2Selection(selectedIndices, promptItems.length, selectedIndex)
+        if (active.length === 0) return
+        const result = movePromptV2Blocks(promptItems, active, delta, selectedIndex)
+        replaceTemplate(result.items)
+        selectedIndex = result.selectedIndex
+        selectedIndices = result.selectedIndices
     }
 
     function replaceSelected(item: PromptItem) {
@@ -210,7 +268,15 @@
     function selectBlock(index: number) {
         blockEditor?.flushPendingText()
         selectedIndex = index
+        selectedIndices = [index]
         compactPane = 'editor'
+    }
+
+    function handleSelectionChange(indices: number[], primaryIndex: number, openEditor = false) {
+        blockEditor?.flushPendingText()
+        selectedIndices = indices
+        selectedIndex = primaryIndex
+        if (openEditor) compactPane = 'editor'
     }
 
     function openToggleSetup() {
@@ -241,6 +307,7 @@
         blockEditor?.flushPendingText()
         mode = 'prompts'
         selectedIndex = index
+        selectedIndices = [index]
         compactPane = 'editor'
         await tick()
         listContainer?.querySelector('.prompt-v2-list-row--selected')?.scrollIntoView({ block: 'center' })
@@ -250,6 +317,7 @@
     async function openToggleUsage(usage: PromptV2ToggleUsage) {
         mode = 'prompts'
         selectedIndex = usage.blockIndex
+        selectedIndices = [usage.blockIndex]
         compactPane = 'editor'
         await tick()
         blockEditor?.revealBodyRange(usage.start, usage.end)
@@ -353,11 +421,18 @@
                     <PromptV2BlockList
                         items={promptItems}
                         {selectedIndex}
+                        {selectedIndices}
+                        clipboardCount={$promptV2BlockClipboard.length}
                         onSelect={selectBlock}
+                        onSelectionChange={handleSelectionChange}
                         onAdd={addBlock}
                         onDuplicate={duplicateBlock}
+                        onCopy={copySelectedBlocks}
+                        onPaste={pasteBlocksBelowSelection}
                         onRemove={removeBlock}
+                        onRemoveSelected={removeSelectedBlocks}
                         onMove={moveBlock}
+                        onMoveSelected={moveSelectedBlocks}
                         onFind={findInSelectedBlock}
                         onReplaceOne={replaceOneMatch}
                         onReplaceAll={replaceAllMatches}
@@ -475,11 +550,11 @@
         display: grid;
         min-height: 0;
         flex: 1;
-        grid-template-columns: minmax(14rem, .78fr) minmax(28rem, 1.65fr) minmax(18rem, .86fr);
+        grid-template-columns: minmax(16.5rem, .86fr) minmax(26rem, 1.58fr) minmax(18rem, .86fr);
         overflow: hidden;
     }
     .workspace-grid--no-list { grid-template-columns: minmax(30rem, 1.65fr) minmax(18rem, .86fr); }
-    .workspace-grid--no-preview { grid-template-columns: minmax(14rem, .78fr) minmax(30rem, 1.65fr); }
+    .workspace-grid--no-preview { grid-template-columns: minmax(16.5rem, .86fr) minmax(28rem, 1.65fr); }
     .workspace-grid--no-list.workspace-grid--no-preview { grid-template-columns: minmax(0, 1fr); }
 
     .workspace-pane { min-width: 0; min-height: 0; overflow: hidden; }

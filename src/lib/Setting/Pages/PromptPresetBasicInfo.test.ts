@@ -13,7 +13,8 @@ describe('PromptPresetBasicInfo', () => {
 
         expect(source).toContain('data-prompt-preset-identity')
         expect(source).toContain('data-prompt-preset-description')
-        expect(source).toContain('grid-cols-4')
+        expect(source).toContain('sm:grid-cols-5')
+        expect(source).toContain('data-st-preset-import')
         expect(source).toContain('bind:value={activePreset.name}')
         expect(source).toContain('activePreset.description')
     })

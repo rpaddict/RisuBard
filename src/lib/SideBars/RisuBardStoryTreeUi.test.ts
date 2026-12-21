@@ -557,6 +557,7 @@ describe('Story Tree Svelte UI components', () => {
         expect(onSave).toHaveBeenCalledWith(undefined, false, {
             parentSaveId: 'node-t15',
             nodeRole: 'checkpoint',
+            isMainPath: true,
         })
         expect(document.querySelector('[data-story-node="node-t19"]')).not.toBeNull()
 
@@ -1065,5 +1066,326 @@ describe('Story Tree Svelte UI components', () => {
         )
         expect(document.querySelector('[data-story-node-inline-title="node-branch"]')).toBeNull()
         expect(document.querySelector('[data-story-node="node-branch"] .tree-node__label')?.textContent?.trim()).toBe('비밀 배수로')
+    })
+
+    test('expands collapsed linear chains from newest nodes by selected limit and persists expand limit', async () => {
+        const slots: MemorySaveSlotSummary[] = [
+            { saveId: 'n1', sourceChatId: 'chat-1', sourceChatName: '시작', createdAt: '2026-12-01T00:01:00.000Z', turnCount: 1, nodeRole: 'checkpoint' },
+            ...Array.from({ length: 12 }, (_, idx) => ({
+                saveId: `n${idx + 2}`,
+                sourceChatId: 'chat-1',
+                sourceChatName: `진행 ${idx + 2}`,
+                createdAt: `2026-12-01T00:${String(idx + 2).padStart(2, '0')}:00.000Z`,
+                turnCount: idx + 2,
+                parentSaveId: `n${idx + 1}`,
+                nodeRole: 'checkpoint' as const,
+            })),
+            { saveId: 'n14', sourceChatId: 'chat-1', sourceChatName: '현재', createdAt: '2026-12-01T00:14:00.000Z', turnCount: 14, parentSaveId: 'n13', nodeRole: 'checkpoint', isMainPath: true },
+        ]
+        mocks.listMemorySaveSlots.mockReset().mockResolvedValue(slots)
+
+        const mountDialog = () => mount(RisuBardSaveSlotsDialog, {
+            target: document.body,
+            props: {
+                open: true,
+                characterId: 'char-1',
+                characterName: '모험가',
+                currentChatId: 'chat-1',
+                currentChatName: '시작',
+                storyTreeEnabled: true,
+                activeSaveId: 'n14',
+                hasUnsavedProgress: false,
+                liveTurnCount: 14,
+                onOpenChange: () => {},
+                onLoad: async () => {},
+                onSave: async () => slots[0],
+            },
+        })
+
+        mounted = mountDialog()
+        await settle()
+
+        const limitSelect = document.querySelector<HTMLSelectElement>('[data-story-tree-expand-limit]')!
+        expect(limitSelect).not.toBeNull()
+        expect(limitSelect.value).toBe('10')
+
+        // Fold linear chain -> 12 intermediate nodes collapsed into one +12 pill
+        ;(document.querySelector('[data-story-tree-fold-linear]') as HTMLButtonElement).click()
+        await settle()
+
+        const firstPill = document.querySelector<HTMLButtonElement>('[data-story-chain-expand]')!
+        expect(firstPill.textContent).toContain('+12')
+        expect(firstPill.getAttribute('title')).toContain('12개 중 최근 10개 펼치기')
+
+        // Click +12 with default limit 10 -> newest 10 (n4..n13) expand, oldest 2 (n2..n3) remain as +2
+        firstPill.click()
+        await settle()
+        expect(document.querySelector('[data-story-node="n13"]')).not.toBeNull()
+        expect(document.querySelector('[data-story-node="n4"]')).not.toBeNull()
+        expect(document.querySelector('[data-story-node="n3"]')).toBeNull()
+        expect(document.querySelector('[data-story-node="n2"]')).toBeNull()
+        const secondPill = document.querySelector<HTMLButtonElement>('[data-story-chain-expand]')!
+        expect(secondPill.textContent).toContain('+2')
+
+        // Selecting a middle expanded node must NOT re-fold adjacent expanded nodes
+        ;(document.querySelector('[data-story-node="n8"]') as HTMLButtonElement).click()
+        await settle()
+        expect(document.querySelector('[data-story-node="n9"]')).not.toBeNull()
+        expect(document.querySelector('[data-story-node="n13"]')).not.toBeNull()
+
+        // Click remaining +2 -> all nodes expanded
+        ;(document.querySelector('[data-story-chain-expand]') as HTMLButtonElement).click()
+        await settle()
+        expect(document.querySelector('[data-story-node="n2"]')).not.toBeNull()
+        expect(document.querySelector('[data-story-node="n3"]')).not.toBeNull()
+        expect(document.querySelector('[data-story-chain-expand]')).toBeNull()
+
+        // Change limit to 5 and verify persistence across reopen
+        limitSelect.value = '5'
+        limitSelect.dispatchEvent(new Event('change', { bubbles: true }))
+        await settle()
+        expect(localStorage.getItem('risubard.storyTree.chainExpandLimit')).toBe('5')
+
+        await unmount(mounted)
+        mounted = undefined
+        document.body.innerHTML = ''
+
+        mounted = mountDialog()
+        await settle()
+
+        const reopenedLimitSelect = document.querySelector<HTMLSelectElement>('[data-story-tree-expand-limit]')!
+        expect(reopenedLimitSelect.value).toBe('5')
+
+        const reopenedPill = document.querySelector<HTMLButtonElement>('[data-story-chain-expand]')!
+        expect(reopenedPill.textContent).toContain('+12')
+        reopenedPill.click()
+        await settle()
+        expect(document.querySelector('[data-story-node="n9"]')).not.toBeNull()
+        expect(document.querySelector('[data-story-node="n8"]')).toBeNull()
+        expect(document.querySelector<HTMLButtonElement>('[data-story-chain-expand]')?.textContent).toContain('+7')
+
+        // Switch to 'all' and expand the remaining 7 at once
+        reopenedLimitSelect.value = 'all'
+        reopenedLimitSelect.dispatchEvent(new Event('change', { bubbles: true }))
+        await settle()
+        ;(document.querySelector('[data-story-chain-expand]') as HTMLButtonElement).click()
+        await settle()
+        expect(document.querySelector('[data-story-node="n2"]')).not.toBeNull()
+        expect(document.querySelector('[data-story-chain-expand]')).toBeNull()
+    })
+
+    test('keeps main route intact when saving a deeper checkpoint behind a side branch', async () => {
+        const slots: MemorySaveSlotSummary[] = [
+            { saveId: 't7', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:01:00.000Z', turnCount: 7, nodeRole: 'checkpoint', nodeTag: 'main', isMainPath: true },
+            { saveId: 't8', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:02:00.000Z', turnCount: 8, parentSaveId: 't7', nodeRole: 'checkpoint' },
+            { saveId: 't9', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:03:00.000Z', turnCount: 9, parentSaveId: 't8', nodeRole: 'checkpoint' },
+            { saveId: 't10', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:04:00.000Z', turnCount: 10, parentSaveId: 't9', nodeRole: 'checkpoint' },
+            { saveId: 't11-main', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:05:00.000Z', turnCount: 11, parentSaveId: 't10', nodeRole: 'checkpoint' },
+            { saveId: 't11-mirko', sourceChatId: 'chat-1', sourceChatName: 'Chat', nodeName: '미르코', createdAt: '2026-12-01T00:06:00.000Z', turnCount: 11, parentSaveId: 't10', nodeRole: 'checkpoint' },
+        ]
+        mocks.listMemorySaveSlots.mockReset().mockResolvedValue(slots)
+
+        const onSave = vi.fn(async (_saveId?: string, _overwrite?: boolean, options?: {
+            nodeRole?: 'checkpoint' | 'auto_tip'
+            nodeTag?: 'main' | 'branch' | 'side' | 'ending' | 'bad_ending'
+            isMainPath?: boolean
+        }) => ({
+            saveId: 't12-mirko',
+            sourceChatId: 'chat-1',
+            sourceChatName: 'Chat',
+            createdAt: '2026-12-01T00:07:00.000Z',
+            turnCount: 12,
+            parentSaveId: 't11-mirko',
+            nodeRole: options?.nodeRole ?? 'checkpoint',
+            ...(options?.nodeTag ? { nodeTag: options.nodeTag } : {}),
+            ...(options?.isMainPath ? { isMainPath: true } : {}),
+        }))
+
+        mounted = mount(RisuBardSaveSlotsDialog, {
+            target: document.body,
+            props: {
+                open: true,
+                characterId: 'char-1',
+                characterName: '모험가',
+                currentChatId: 'chat-1',
+                currentChatName: 'Chat',
+                storyTreeEnabled: true,
+                activeSaveId: 't11-mirko',
+                hasUnsavedProgress: true,
+                liveTurnCount: 12,
+                onOpenChange: () => {},
+                onLoad: async () => {},
+                onSave,
+            },
+        })
+        await settle()
+
+        // Before saving: t11-main is main, t11-mirko is branch
+        expect(document.querySelector('[data-story-node="t11-main"]')?.getAttribute('data-story-node-main')).toBe('true')
+        expect(document.querySelector('[data-story-node="t11-mirko"]')?.getAttribute('data-story-node-main')).toBeNull()
+
+        // Click live ghost T12 and save it behind t11-mirko
+        ;(document.querySelector('[data-story-node="__risubard_live_head__"]') as HTMLButtonElement).click()
+        await settle()
+        ;(document.querySelector('[data-story-live-save]') as HTMLButtonElement).click()
+        await settle()
+
+        expect(onSave).toHaveBeenCalledWith(undefined, false, {
+            nodeRole: 'checkpoint',
+            nodeTag: 'branch',
+        })
+
+        // After saving T12 behind 미르코: t11-main must STAY main, and 미르코 branch must STAY off main
+        const mainNode = document.querySelector('[data-story-node="t11-main"]')!
+        const mirkoNode = document.querySelector('[data-story-node="t11-mirko"]')!
+        const mirkoChild = document.querySelector('[data-story-node="t12-mirko"]')!
+        expect(mainNode.getAttribute('data-story-node-main')).toBe('true')
+        expect(mainNode.textContent).toContain('메인')
+        expect(mainNode.textContent).not.toContain('분기')
+        expect(mirkoNode.getAttribute('data-story-node-main')).toBeNull()
+        expect(mirkoNode.textContent).not.toContain('메인')
+        expect(mirkoChild.getAttribute('data-story-node-main')).toBeNull()
+        expect(mirkoChild.textContent).toContain('미르코')
+    })
+
+    test('promotes all intermediate branch nodes to main when designating a downstream node as main', async () => {
+        const slots: MemorySaveSlotSummary[] = [
+            { saveId: 't7', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:01:00.000Z', turnCount: 7, nodeRole: 'checkpoint', nodeTag: 'main' },
+            { saveId: 't10', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:02:00.000Z', turnCount: 10, parentSaveId: 't7', nodeRole: 'checkpoint', nodeTag: 'main' },
+            { saveId: 't11-mirko', sourceChatId: 'chat-1', sourceChatName: 'Chat', nodeName: '미르코', createdAt: '2026-12-01T00:03:00.000Z', turnCount: 11, parentSaveId: 't10', nodeRole: 'checkpoint', nodeTag: 'main', isMainPath: true },
+            { saveId: 't11-upper', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:04:00.000Z', turnCount: 11, parentSaveId: 't10', nodeRole: 'checkpoint', nodeTag: 'branch' },
+            { saveId: 't13', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:05:00.000Z', turnCount: 13, parentSaveId: 't11-upper', nodeRole: 'checkpoint', nodeTag: 'branch' },
+            { saveId: 't15', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:06:00.000Z', turnCount: 15, parentSaveId: 't13', nodeRole: 'checkpoint', nodeTag: 'main' },
+        ]
+        mocks.listMemorySaveSlots.mockReset().mockResolvedValue(slots)
+        mocks.updateMemorySaveSlotMeta.mockReset().mockImplementation(async (input: {
+            saveId: string
+            nodeTag?: MemorySaveSlotSummary['nodeTag'] | null
+            isMainPath?: boolean
+        }) => {
+            const target = slots.find((s) => s.saveId === input.saveId)!
+            return {
+                ...target,
+                ...(input.nodeTag !== undefined ? { nodeTag: input.nodeTag ?? undefined } : {}),
+                ...(input.isMainPath !== undefined ? { isMainPath: input.isMainPath } : {}),
+            }
+        })
+
+        mounted = mount(RisuBardSaveSlotsDialog, {
+            target: document.body,
+            props: {
+                open: true,
+                characterId: 'char-1',
+                characterName: '모험가',
+                currentChatId: 'chat-1',
+                currentChatName: 'Chat',
+                storyTreeEnabled: true,
+                activeSaveId: 't15',
+                hasUnsavedProgress: false,
+                liveTurnCount: 15,
+                onOpenChange: () => {},
+                onLoad: async () => {},
+                onSave: async () => slots[0],
+            },
+        })
+        await settle()
+
+        // Before clicking main on t15: t11-upper and t13 are still '분기', t11-mirko is '메인'
+        expect(document.querySelector('[data-story-node="t11-upper"]')?.textContent).toContain('분기')
+        expect(document.querySelector('[data-story-node="t13"]')?.textContent).toContain('분기')
+        expect(document.querySelector('[data-story-node="t11-mirko"]')?.textContent).toContain('메인')
+
+        // Select t15 and click '메인으로 지정' (even though t15 already had stale nodeTag: 'main' without isMainPath)
+        ;(document.querySelector('[data-story-node="t15"]') as HTMLButtonElement).click()
+        await settle()
+        ;(document.querySelector('[data-story-node-quick-tag="main"]') as HTMLButtonElement).click()
+        await settle()
+
+        expect(mocks.updateMemorySaveSlotMeta).toHaveBeenCalledWith(
+            expect.objectContaining({ saveId: 't15', isMainPath: true }),
+        )
+
+        // All nodes on the chain t7 -> t10 -> t11-upper -> t13 -> t15 are now main, and t11-mirko is demoted to 분기
+        expect(document.querySelector('[data-story-node="t11-upper"]')?.getAttribute('data-story-node-main')).toBe('true')
+        expect(document.querySelector('[data-story-node="t11-upper"]')?.textContent).toContain('메인')
+        expect(document.querySelector('[data-story-node="t11-upper"]')?.textContent).not.toContain('분기')
+        expect(document.querySelector('[data-story-node="t13"]')?.getAttribute('data-story-node-main')).toBe('true')
+        expect(document.querySelector('[data-story-node="t13"]')?.textContent).toContain('메인')
+        expect(document.querySelector('[data-story-node="t13"]')?.textContent).not.toContain('분기')
+        expect(document.querySelector('[data-story-node="t15"]')?.getAttribute('data-story-node-main')).toBe('true')
+        expect(document.querySelector('[data-story-node="t11-mirko"]')?.getAttribute('data-story-node-main')).toBeNull()
+        expect(document.querySelector('[data-story-node="t11-mirko"]')?.textContent).toContain('분기')
+    })
+
+    test('exposes labeled subtree delete button with hover preview and subtree choice inside delete confirmation dialog', async () => {
+        const slots: MemorySaveSlotSummary[] = [
+            { saveId: 't11', sourceChatId: 'chat-1', sourceChatName: 'Chat', nodeName: '미르코', createdAt: '2026-12-01T00:01:00.000Z', turnCount: 11, nodeRole: 'checkpoint', nodeTag: 'main', isMainPath: true },
+            { saveId: 't12', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:02:00.000Z', turnCount: 12, parentSaveId: 't11', nodeRole: 'checkpoint', nodeTag: 'branch' },
+            { saveId: 't14', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:03:00.000Z', turnCount: 14, parentSaveId: 't12', nodeRole: 'checkpoint', nodeTag: 'branch' },
+            { saveId: 't16', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:04:00.000Z', turnCount: 16, parentSaveId: 't14', nodeRole: 'checkpoint', nodeTag: 'branch' },
+            { saveId: 't22', sourceChatId: 'chat-1', sourceChatName: 'Chat', createdAt: '2026-12-01T00:05:00.000Z', turnCount: 22, parentSaveId: 't16', nodeRole: 'checkpoint', nodeTag: 'branch' },
+        ]
+        mocks.listMemorySaveSlots.mockReset().mockResolvedValue(slots)
+        mocks.deleteMemorySaveNode.mockReset().mockResolvedValue({
+            deletedIds: ['t12', 't14', 't16', 't22'],
+            reparented: [],
+        })
+
+        mounted = mount(RisuBardSaveSlotsDialog, {
+            target: document.body,
+            props: {
+                open: true,
+                characterId: 'char-1',
+                characterName: '모험가',
+                currentChatId: 'chat-1',
+                currentChatName: 'Chat',
+                storyTreeEnabled: true,
+                confirmStoryTreeDelete: true,
+                activeSaveId: 't11',
+                hasUnsavedProgress: false,
+                liveTurnCount: 11,
+                onOpenChange: () => {},
+                onLoad: async () => {},
+                onSave: async () => slots[0],
+            },
+        })
+        await settle()
+
+        // Select t12: bottom bar shows clearly labeled subtree delete button with total count (4)
+        ;(document.querySelector('[data-story-node="t12"]') as HTMLButtonElement).click()
+        await settle()
+        const subtreeBtn = document.querySelector<HTMLButtonElement>('[data-story-node-delete-subtree="t12"]')!
+        expect(subtreeBtn).not.toBeNull()
+        expect(subtreeBtn.textContent?.trim()).toBe('하위 전체 (4)')
+
+        // Hovering subtree delete highlights t12 and all its descendants (t14, t16, t22), not t11
+        subtreeBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }))
+        await settle()
+        expect(document.querySelector('[data-story-node="t11"]')?.classList.contains('tree-node--delete-preview')).toBe(false)
+        for (const id of ['t12', 't14', 't16', 't22']) {
+            expect(document.querySelector(`[data-story-node="${id}"]`)?.classList.contains('tree-node--delete-preview')).toBe(true)
+        }
+        subtreeBtn.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }))
+        await settle()
+        expect(document.querySelector('[data-story-node="t14"]')?.classList.contains('tree-node--delete-preview')).toBe(false)
+
+        // Clicking regular trash icon on t12 offers BOTH single delete and subtree delete (4) in the confirmation dialog
+        ;(document.querySelector('[data-story-node-quick-delete="t12"]') as HTMLButtonElement).click()
+        await settle()
+        const confirmSingleBtn = document.querySelector<HTMLButtonElement>('[data-story-delete-confirm-submit]')!
+        const confirmSubtreeBtn = document.querySelector<HTMLButtonElement>('[data-story-delete-confirm-subtree]')!
+        expect(confirmSingleBtn.textContent?.trim()).toBe('이 노드만 삭제')
+        expect(confirmSubtreeBtn.textContent?.trim()).toBe('하위 전체 삭제 (4)')
+
+        // Choosing subtree delete from the confirmation dialog deletes t12 and all descendants
+        confirmSubtreeBtn.click()
+        await settle()
+        expect(mocks.deleteMemorySaveNode).toHaveBeenCalledWith(
+            expect.objectContaining({ saveId: 't12', mode: 'subtree' }),
+        )
+        expect(document.querySelector('[data-story-node="t11"]')).not.toBeNull()
+        for (const id of ['t12', 't14', 't16', 't22']) {
+            expect(document.querySelector(`[data-story-node="${id}"]`)).toBeNull()
+        }
     })
 })

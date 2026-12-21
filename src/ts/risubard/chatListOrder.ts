@@ -13,6 +13,17 @@ export function chatSection(chat: ListChat, folderIds: ReadonlySet<string>): str
     return chat.folderId != null && folderIds.has(chat.folderId) ? chat.folderId : null
 }
 
+/** Resolves the folderId a newly created chat should inherit from the active chat. */
+export function resolveNewChatFolderId(
+    activeChat: ListChat | undefined,
+    chatDeselected: boolean,
+    folderIds: ReadonlySet<string>,
+): string | undefined {
+    if (chatDeselected || !activeChat) return undefined
+    const section = chatSection(activeChat, folderIds)
+    return section ?? undefined
+}
+
 const isSelected = (chat: ListChat, selected: ReadonlySet<string>) => !!chat.id && selected.has(chat.id)
 
 /**

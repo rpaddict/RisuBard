@@ -17,7 +17,7 @@ import { checkCharOrder, forageStorage, getFetchLogs } from "src/ts/globalApi.sv
 import { changeColorScheme, updateColorScheme, updateTextThemeAndCSS, type ColorScheme } from "src/ts/gui/colorscheme";
 import { get } from "svelte/store";
 import { registerMCPModule, unregisterMCPModule } from "src/ts/process/mcp/pluginmcp";
-import { getInlayAsset } from "src/ts/process/files/inlays";
+import { createInlayImage, getInlayAsset, parseInlayImageInput, type CreateInlayOptions } from "src/ts/process/files/inlays";
 import { getLLMCache, searchLLMCache } from "src/ts/translator/translator";
 import { hasher, risuChatParser, type CbsConditions } from "src/ts/parser/parser.svelte";
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer, type LLMModel } from "src/ts/model/types";
@@ -30,7 +30,7 @@ import type { ModelModeExtended } from "src/ts/process/request/shared";
 import { requestChatDataMain } from "src/ts/process/request/request";
 import type { OpenAIChat } from "src/ts/process/index.svelte";
 import { getModuleLorebooks } from "src/ts/process/modules";
-import { addOwnedChatOutputListener, readInlayWithPermission, removeOwnedChatOutputListener } from "../pluginChatOutput";
+import { addOwnedChatOutputListener, createInlayWithPermission, readInlayWithPermission, removeOwnedChatOutputListener } from "../pluginChatOutput";
 import {
     buildBardWikiPluginContext,
     decorateBardWikiCharacterForPlugin,
@@ -820,6 +820,21 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
             return await readInlayWithPermission(
                 () => getPermission('inlay', 'periodically'),
                 () => getInlayAsset(id),
+            );
+        },
+        createInlay: async (data: Uint8Array | string, options?: CreateInlayOptions) => {
+            return await createInlayWithPermission(
+                () => parseInlayImageInput(data, options),
+                () => getPermission('inlay', 'periodically'),
+                (parsed) => {
+                    const selectedId = get(selectedCharID);
+                    const char = DBState.db.characters?.[selectedId];
+                    const chat = char?.chats?.[char.chatPage];
+                    const owner = char?.chaId
+                        ? { charId: char.chaId, ...(chat?.id ? { chatId: chat.id } : {}) }
+                        : undefined;
+                    return createInlayImage(parsed, owner);
+                },
             );
         },
         saveAsset: oldApis.saveAsset,

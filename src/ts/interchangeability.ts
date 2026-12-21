@@ -133,16 +133,22 @@ export function convertPersonaToCharacter(p: RisuPersona): character {
     char.largePortrait = p.largePortrait || false
     char.creatorNotes = p.note || ""
     char.desc = p.personaPrompt
+    char.customModuleToggle = [char.customModuleToggle, p.customModuleToggle].filter(Boolean).join('\n')
     return safeStructuredClone(char)
 }
 
 export function convertCharacterToPersona(c: character): RisuPersona {
+    const embeddedModule = convertCharacterToModule(c)
+    if (c.customModuleToggle) {
+        embeddedModule.customModuleToggle = ''
+    }
     const p: RisuPersona = {
         name: c.name,
         icon: c.image,
         personaPrompt: c.desc,
         note: c.creatorNotes,
-        embeddedModule: convertCharacterToModule(c)
+        ...(c.customModuleToggle ? { customModuleToggle: c.customModuleToggle } : {}),
+        embeddedModule
     }
     return safeStructuredClone(p)
 }
@@ -160,6 +166,8 @@ export function convertPersonaToModule(p: RisuPersona): RisuModule {
 
     baseModule.name = p.name
     baseModule.description = p.note || ""
+    const combinedToggles = [baseModule.customModuleToggle, p.customModuleToggle].filter(Boolean).join('\n')
+    if (combinedToggles) baseModule.customModuleToggle = combinedToggles
     baseModule.lorebook = [{
         key:"",
         secondkey:"",

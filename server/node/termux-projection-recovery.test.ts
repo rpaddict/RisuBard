@@ -127,6 +127,40 @@ test.each(['missing', 'stale'])('Termux can save after recovering a %s accepted 
             .toContain('Second external description')
         expect((await review()).pending).toBeNull()
 
+        // Newly installed external persona and module files are accepted in place without a reload.
+        fs.mkdirSync(path.join(dataRoot, 'personas'), { recursive: true })
+        fs.mkdirSync(path.join(dataRoot, 'modules'), { recursive: true })
+        fs.writeFileSync(path.join(dataRoot, 'personas/ext-persona.json'), JSON.stringify({
+            id: 'ext-persona', name: 'External Persona', icon: '', personaPrompt: 'from installer', note: '',
+        }))
+        fs.writeFileSync(path.join(dataRoot, 'modules/ext-module.json'), JSON.stringify({
+            id: 'ext-module', name: 'External Module', description: '', lorebook: [],
+        }))
+        const addedReview = await review()
+        expect(addedReview.pending.reloadOnAccept).toBe(false)
+        const acceptAdded = await resolve('accept', addedReview.pending.revision)
+        expect(acceptAdded.status).toBe(200)
+        expect(acceptAdded.body.reload).toBeUndefined()
+        expect(acceptAdded.body.snapshot.personas).toContainEqual(expect.objectContaining({ id: 'ext-persona', name: 'External Persona' }))
+        expect(acceptAdded.body.snapshot.modules).toContainEqual(expect.objectContaining({ id: 'ext-module', name: 'External Module' }))
+        expect((await review()).pending).toBeNull()
+        const afterInstall = createUserDataRepository({ dataRoot }).exportLegacyDatabase()
+        expect(afterInstall.personas).toContainEqual(expect.objectContaining({ id: 'ext-persona', name: 'External Persona' }))
+        expect(afterInstall.modules).toContainEqual(expect.objectContaining({ id: 'ext-module', name: 'External Module' }))
+
+        // Discarding a newly added external persona backs it up and removes the stray file from disk.
+        const rejectedPath = path.join(dataRoot, 'personas/rejected-persona.json')
+        fs.writeFileSync(rejectedPath, JSON.stringify({
+            id: 'rejected-persona', name: 'Rejected Persona', icon: '', personaPrompt: 'discard me', note: '',
+        }))
+        const rejectedReview = await review()
+        expect(rejectedReview.pending.reloadOnAccept).toBe(false)
+        const keepAdded = await resolve('keep', rejectedReview.pending.revision)
+        expect(keepAdded.status).toBe(200)
+        expect(fs.existsSync(rejectedPath)).toBe(false)
+        expect(fs.existsSync(path.join(dataRoot, keepAdded.body.backupPath, 'personas/rejected-persona.json'))).toBe(true)
+        expect((await review()).pending).toBeNull()
+
         // Invalid editor bytes must neither be accepted nor overwritten by recovery.
         const acceptedPath = path.join(dataRoot, 'cache/canonical-projection-revision.json')
         const accepted = fs.readFileSync(acceptedPath, 'utf8')

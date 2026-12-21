@@ -16,6 +16,8 @@
     import ShButton from 'src/lib/UI/GUI/ShButton.svelte'
     import PromptV2BlockEditor from './PromptPreset/PromptV2BlockEditor.svelte'
 
+    let { embedded = false }: { embedded?: boolean } = $props()
+
     const text = language.risuBardAssistantPrompt
 
     const groups: { label: string; keys: AssistantPromptKey[] }[] = [
@@ -66,7 +68,7 @@
     }
 </script>
 
-<SettingPage title={text.title} description={text.description} fullWidth={true}>
+{#snippet assistantBody()}
     <div data-risubard-assistant-prompt-workspace class="assistant-prompt-workspace">
         <nav class="prompt-list" aria-label={text.title}>
             {#each groups as group (group.label)}
@@ -115,7 +117,15 @@
             </div>
         </section>
     </div>
-</SettingPage>
+{/snippet}
+
+{#if embedded}
+    {@render assistantBody()}
+{:else}
+    <SettingPage title={text.title} description={text.description} fullWidth={true}>
+        {@render assistantBody()}
+    </SettingPage>
+{/if}
 
 <style>
     .assistant-prompt-workspace { display: grid; min-height: 36rem; height: 100%; grid-template-columns: minmax(12rem, 15rem) minmax(0, 1fr); overflow: hidden; border: 1px solid var(--color-darkborderc); border-radius: calc(var(--risu-radius-2xl) * 0.9); background: var(--color-darkbg); }

@@ -18,6 +18,7 @@ import { loadLoreBookV3Prompt } from "./lorebook.svelte";
 import { selectFirstMessageSource } from "./firstMessage";
 import { isStableAlwaysActiveLore, resolveStableLoreIndex } from "./lorebookStablePrefix";
 import { findCharacterbyId, getPersonaPrompt, getUserName, isLastCharPunctuation, trimUntilPunctuation, parseToggleSyntax, prebuiltAssetCommand, sleep } from "../util";
+import { getEffectivePersonaToggleTemplate } from "../personaScopes";
 import { requestChatData } from "./request/request";
 import { getPartialPresetStreamText } from './request/presetStreamPump';
 import { stableDiff } from "./stableDiff";
@@ -127,7 +128,7 @@ import {
     buildSourceRerankInput, buildSourceRerankPool, parseSourceRerank,
     SOURCE_RERANK_POOL_LIMIT, SOURCE_RERANK_SCHEMA, SOURCE_RERANK_SYSTEM_PROMPT,
 } from '../risubard/historicalSourceRerank';
-import { normalizeRisuBardSourceRerankerSettings, rerankSourcesWithApi } from '../risubard/sourceRerankerApi';
+import { normalizeRisuBardSourceRerankerSettings, rerankSourcesWithApi, rerankSourcesWithDecisionsApi } from '../risubard/sourceRerankerApi';
 import { globalFetch } from '../globalApi.svelte';
 import { isLocalNetworkUrl } from '../network/localNetwork';
 import {
@@ -2221,7 +2222,12 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     }[] = []
     if(requestSettings.promptInfoInsideChat){
         initialPresetNameForPromptInfo = requestSettings.botPresets[requestSettings.botPresetsId]?.name ?? ''
-        initialPromptTogglesForPromptInfo = parseToggleSyntax(getActivePromptOverlayToggleTemplate(requestSettings) + getModuleToggles({ character: generationScope.character, chat: generationScope.chat }))
+        initialPromptTogglesForPromptInfo = parseToggleSyntax(
+            getActivePromptOverlayToggleTemplate(requestSettings) + '\n'
+            + getModuleToggles({ character: generationScope.character, chat: generationScope.chat }) + '\n'
+            + (generationScope.character?.customModuleToggle ?? '') + '\n'
+            + getEffectivePersonaToggleTemplate(requestSettings, generationScope.character, generationScope.chat)
+        )
             .flatMap(toggle => {
                 const raw = getGlobalChatVar(`toggle_${toggle.key}`, generationScope.chat)
                 if (toggle.type === 'select' || toggle.type === 'text') {
@@ -2660,15 +2666,18 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                                     currentInput, messages: currentChat.message }),
                             )
                             const reranker = normalizeRisuBardSourceRerankerSettings(DBState.db.risuBardSourceReranker)
+                            const rerankFetch = (url: string, init: { headers: Record<string, string>; body: Record<string, unknown>; abortSignal?: AbortSignal }) => globalFetch(url, {
+                                ...init,
+                                ...(isLocalNetworkUrl(url) ? { networkRoute: 'local_network' as const } : {}),
+                                logCategory: 'other',
+                                logSource: 'memory',
+                                logPurpose: 'bardwiki-source-rerank',
+                            })
                             const rankedSourceIds = pool.length === 0 ? [] : reranker.method === 'reranker'
-                                ? await rerankSourcesWithApi(currentInput, pool, reranker, (url, init) => globalFetch(url, {
-                                    ...init,
-                                    ...(isLocalNetworkUrl(url) ? { networkRoute: 'local_network' as const } : {}),
-                                    logCategory: 'other',
-                                    logSource: 'memory',
-                                    logPurpose: 'bardwiki-source-rerank',
-                                }), arg.signal)
-                                : parseSourceRerank(readModelResponseText(
+                                ? await rerankSourcesWithApi(currentInput, pool, reranker, rerankFetch, arg.signal)
+                                : reranker.method === 'decisions'
+                                    ? await rerankSourcesWithDecisionsApi(currentInput, pool, reranker, rerankFetch, arg.signal)
+                                    : parseSourceRerank(readModelResponseText(
                                 await requestWithProviderOutputLimit({
                                     formated: [
                                         { role: 'system' as const, content: SOURCE_RERANK_SYSTEM_PROMPT },

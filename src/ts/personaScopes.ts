@@ -64,6 +64,14 @@ export function getEffectivePersona(
     return persona ? { persona, scope: 'global', index } : null
 }
 
+export function getEffectivePersonaToggleTemplate(
+    db: PersonaDatabaseView,
+    character?: character | null,
+    chat?: Pick<Chat, 'bindedPersona'> | null,
+): string {
+    return getEffectivePersona(db, character, chat)?.persona.customModuleToggle ?? ''
+}
+
 export function getNewChatPersonaBinding(
     db: PersonaDatabaseView,
     character?: character | null,

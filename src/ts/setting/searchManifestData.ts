@@ -18,7 +18,14 @@
  */
 
 import { language } from 'src/lang';
-import { SettingsRoute, SystemTab, type SettingsRouteValue } from '../routing';
+import {
+    SettingsRoute,
+    SystemTab,
+    RisuBardWikiTab,
+    RisuBardGrimoireTab,
+    RisuBardHelperTab,
+    type SettingsRouteValue,
+} from '../routing';
 
 export interface ManualSearchEntry {
     /** Unique id, prefixed with 'manual.' */
@@ -98,20 +105,20 @@ export const searchManifestEntries: ManualSearchEntry[] = [
     //    name (declarative pages index their *items*, not the page itself)
     {
         id: 'manual.page.chatBot',
-        label: () => language.chatBot,
-        keywords: ['chatbot', 'ai', '챗봇'],
+        label: () => language.settingsWorkspace.aiWorkspace.sections['legacy-model'].title,
+        keywords: ['chatbot', 'legacy model', 'ai', '챗봇', '레거시 모델'],
         route: SettingsRoute.ChatBot,
     },
     {
         id: 'manual.page.display',
-        label: () => language.display,
+        label: () => language.settingsWorkspace.nav.display,
         keywords: ['display', 'theme', 'appearance', '디스플레이', '화면', '테마'],
         route: SettingsRoute.Display,
     },
     {
         id: 'manual.page.accessibility',
-        label: () => language.accessibility,
-        keywords: ['accessibility', '접근성', '편의'],
+        label: () => language.settingsWorkspace.nav.chatControls,
+        keywords: ['chat controls', 'accessibility', '채팅 조작', '접근성', '편의'],
         route: SettingsRoute.Accessibility,
     },
     {
@@ -122,7 +129,7 @@ export const searchManifestEntries: ManualSearchEntry[] = [
     },
     {
         id: 'manual.page.language',
-        label: () => language.language,
+        label: () => language.settingsWorkspace.nav.language,
         keywords: ['language', 'translation', 'translator', '언어', '번역'],
         route: SettingsRoute.Language,
     },
@@ -152,38 +159,43 @@ export const searchManifestEntries: ManualSearchEntry[] = [
     },
     {
         id: 'manual.page.risuBardCommon',
-        label: () => language.risuBardSettings.common.title,
-        help: () => language.risuBardSettings.common.description,
-        keywords: ['risubard', 'common', 'canonical style', 'chat mode', 'recent messages', 'chat history', '공통 설정', '정본 문체', '채팅 모드', '최근 대화', '대화 내역'],
+        label: () => language.settingsWorkspace.nav.risubardWiki,
+        help: () => language.settingsWorkspace.pages.risubardWikiDesc,
+        keywords: ['risubard', 'bardwiki', 'common', 'canonical style', 'chat mode', 'recent messages', 'chat history', '바드위키', '공통 설정', '정본 문체', '채팅 모드', '최근 대화', '대화 내역'],
         route: SettingsRoute.RisuBardCommon,
+        subTab: RisuBardWikiTab.Response,
     },
     {
         id: 'manual.page.risuBardWikiPrompt',
         label: () => language.risuBardWikiPrompt.title,
         help: () => language.risuBardWikiPrompt.description,
         keywords: ['bardwiki', 'wiki prompt', 'wiki guide', '위키 프롬프트', '위키 가이드'],
-        route: SettingsRoute.RisuBardWikiPrompt,
+        route: SettingsRoute.RisuBardCommon,
+        subTab: RisuBardWikiTab.Prompt,
     },
     {
         id: 'manual.page.risuBardGrimoirePrompt',
         label: () => language.risuBardGrimoirePrompt.title,
         help: () => language.risuBardGrimoirePrompt.description,
-        keywords: ['grimoire', 'metadata prompt', '그리모어 프롬프트', '메타데이터 분석 지시문'],
+        keywords: ['grimoire', 'metadata prompt', '그리모어', '그리모어 프롬프트', '메타데이터 분석 지시문'],
         route: SettingsRoute.RisuBardGrimoirePrompt,
+        subTab: RisuBardGrimoireTab.Prompt,
     },
     {
         id: 'manual.page.risuBardInputAssistant',
         label: () => language.risuBardInputAssistant.title,
         help: () => language.risuBardInputAssistant.description,
-        keywords: ['input assistant', 'input helper', 'wand', '인풋 도우미', '입력 도우미', '요술봉'],
+        keywords: ['chat helpers', 'input assistant', 'input helper', 'wand', '채팅 도우미', '인풋 도우미', '입력 도우미', '요술봉'],
         route: SettingsRoute.RisuBardInputAssistant,
+        subTab: RisuBardHelperTab.InputAssistant,
     },
     {
         id: 'manual.page.risuBardAssistantPrompt',
         label: () => language.risuBardAssistantPrompt.title,
         help: () => language.risuBardAssistantPrompt.description,
         keywords: ['assistant prompt', 'prompt assistant', 'character assistant', 'system prompt', '비서 프롬프트', '프롬프트 비서', '캐릭터 비서', '시스템 프롬프트'],
-        route: SettingsRoute.RisuBardAssistantPrompt,
+        route: SettingsRoute.RisuBardInputAssistant,
+        subTab: RisuBardHelperTab.AssistantPrompt,
     },
     // ── Standalone hardcoded pages
     {

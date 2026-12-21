@@ -39,7 +39,6 @@ describe('modal surface contract', () => {
     test('legacy modal implementations adopt the canonical visual contract', () => {
         const modalFiles = [
             'src/lib/Others/AlertComp.svelte',
-            'src/lib/Others/BookmarkList.svelte',
             'src/lib/Others/ChatList.svelte',
             'src/lib/Others/HypaV3Modal.svelte',
             'src/lib/Others/HypaV3Modal/category-manager-modal.svelte',

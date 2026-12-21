@@ -329,6 +329,24 @@ export const displayOtherHomeItems: SettingItem[] = [
 
 export const displayOtherChatItems: SettingItem[] = [
     { id: 'display.customBackground', type: 'custom', componentId: 'CustomBackgroundToggle', keywords: ['custom', 'background'] },
+    {
+        id: 'adv.heightMode',
+        type: 'select',
+        labelKey: 'heightMode',
+        bindKey: 'heightMode',
+        helpKey: 'heightMode',
+        options: {
+            selectOptions: [
+                { value: 'normal', label: 'Normal' },
+                { value: 'percent', label: 'Percent' },
+                { value: 'vh', label: 'VH' },
+                { value: 'dvh', label: 'DVH' },
+                { value: 'svh', label: 'SVH' },
+                { value: 'lvh', label: 'LVH' },
+            ],
+        },
+        keywords: ['height', 'heightMode', 'viewport', 'vh', 'dvh', '높이', '화면', '화면 높이'],
+    },
     { id: 'display.hideAllImages', type: 'check', labelKey: 'hideAllImages', helpKey: 'hideAllImagesDesc', bindKey: 'hideAllImages', keywords: ['images', 'hide'] },
     { id: 'display.useAdditionalAssetsPreview', type: 'check', labelKey: 'useAdditionalAssetsPreview', helpKey: 'useAdditionalAssetsPreview', bindKey: 'useAdditionalAssetsPreview', keywords: ['additional', 'assets', 'preview'] },
     { id: 'display.showMemoryLimit', type: 'check', labelKey: 'showMemoryLimit', helpKey: 'showMemoryLimit', bindKey: 'showMemoryLimit', keywords: ['memory', 'limit'] },

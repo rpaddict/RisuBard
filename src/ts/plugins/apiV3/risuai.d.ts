@@ -2100,6 +2100,24 @@ interface RisuaiPluginAPI {
     readInlay(id: string): Promise<InlayAssetForPlugin | null>;
 
     /**
+     * Creates and stores an inlay image asset from raw binary image bytes or
+     * a base64 image data URI, returning the generated inlay UUID (usable via
+     * `{{inlay::<uuid>}}`).
+     *
+     * Requires 'inlay' permission; returns `null` when permission is denied.
+     * Throws a `TypeError` when `data` is not a `Uint8Array` or a supported
+     * image data URI string.
+     *
+     * @param data - Image binary (`Uint8Array`) or `data:image/...;base64,...` string
+     * @param options - Optional metadata (`name`, `ext`)
+     * @returns Generated inlay UUID, or `null` if permission is denied
+     */
+    createInlay(
+        data: Uint8Array | string,
+        options?: { name?: string; ext?: string }
+    ): Promise<string | null>;
+
+    /**
      * Saves an asset
      * @param data - Asset data
      * @returns Saved asset path

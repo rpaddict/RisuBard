@@ -1,50 +1,49 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, tick, unmount } from 'svelte'
-import RisuBardCommonSettings from './RisuBardCommonSettings.svelte'
-import { risuBardCommonSettingsItems } from 'src/ts/setting/risuBardCommonSettingsData'
+import { writable } from 'svelte/store'
+import { RisuBardWikiTab } from 'src/ts/routing'
+
+const { wikiSubmenu } = vi.hoisted(() => ({
+    wikiSubmenu: { store: null as any },
+}))
 
 vi.mock('../SettingRenderer.svelte', async () => ({ default: (await import('./CommonSettingsRenderer.fixture.svelte')).default }))
-vi.mock('src/ts/stores.svelte', () => ({ DBState: { db: {} } }))
+vi.mock('./RisuBardWikiPromptSettings.svelte', async () => ({ default: (await import('./CommonSettingsRenderer.fixture.svelte')).default }))
+vi.mock('src/ts/stores.svelte', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('src/ts/stores.svelte')>()
+    wikiSubmenu.store = writable(0)
+    return {
+        ...actual,
+        DBState: { db: {} },
+        RisuBardWikiSubmenuIndex: wikiSubmenu.store,
+    }
+})
+
+import RisuBardCommonSettings from './RisuBardCommonSettings.svelte'
+
 let component: ReturnType<typeof mount>
 afterEach(async () => {
     if (component) await unmount(component)
+    wikiSubmenu.store?.set(RisuBardWikiTab.Response)
     document.body.replaceChildren()
     vi.restoreAllMocks()
 })
 
-describe('common settings jump navigation', () => {
-    it('keeps every section and draft input mounted while jumping and transfers focus', async () => {
+describe('BardWiki consolidated settings tabs', () => {
+    it('renders four prominent top-level tabs and switches sections cleanly', async () => {
         component = mount(RisuBardCommonSettings, { target: document.body })
         await tick()
-        const headers = risuBardCommonSettingsItems.filter((item) => item.type === 'header')
-        const sections = [...document.querySelectorAll<HTMLElement>('[data-common-section]')]
-        expect(sections.map((section) => section.dataset.commonSection)).toEqual(headers.map((item) => item.id))
-        expect(document.querySelector('[role="tablist"]')).toBeNull()
-        expect(document.querySelectorAll('[data-test-renderer][data-compact="true"]')).toHaveLength(headers.length)
-        const input = document.querySelector<HTMLInputElement>('input')!
-        input.value = 'unfinished draft'
-        const lastSection = sections.at(-1)!
-        const scroll = vi.spyOn(lastSection, 'scrollIntoView').mockImplementation(() => {})
-        const buttons = [...document.querySelectorAll<HTMLButtonElement>('nav button')]
-        buttons.at(-1)!.click()
-        await tick()
-        expect(scroll).toHaveBeenCalledWith({ block: 'start', behavior: 'instant' })
-        expect(document.activeElement).toBe(lastSection)
-        expect(document.querySelector('input')).toBe(input)
-        expect(input.value).toBe('unfinished draft')
-        expect(document.querySelectorAll('[data-common-section]')).toHaveLength(headers.length)
-    })
 
-    it('jumps directly to embedding without hiding the analysis section', async () => {
-        component = mount(RisuBardCommonSettings, { target: document.body })
+        const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        expect(tabs).toHaveLength(4)
+        expect(document.querySelector('[data-test-renderer][data-compact="true"]')).not.toBeNull()
+
+        tabs[RisuBardWikiTab.Analysis].click()
         await tick()
-        const target = document.querySelector<HTMLElement>('[data-setting-id="risubard.embedding"]')!
-        const scroll = vi.spyOn(target, 'scrollIntoView').mockImplementation(() => {})
-        const button = [...document.querySelectorAll<HTMLButtonElement>('nav button')].find((button) => button.textContent === '의미 검색 임베딩')!
-        button.click()
+        expect(document.querySelector('[data-setting-id="risubard.embedding"]')).not.toBeNull()
+
+        tabs[RisuBardWikiTab.Writing].click()
         await tick()
-        expect(document.activeElement).toBe(target)
-        expect(scroll).toHaveBeenCalledOnce()
-        expect(target.closest('[data-common-section]')).not.toBeNull()
+        expect(document.querySelector('[data-setting-id="risubard.common.wikiWritingLanguage"]')).not.toBeNull()
     })
 })

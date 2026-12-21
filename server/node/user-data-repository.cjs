@@ -1190,7 +1190,7 @@ function createUserDataRepository(options = {}) {
             character.chats = character.chats.map(chat => {
                 if (!chat.id) throw new Error('Legacy chat ID migration required');
                 const stub = { id: chat.id, name: chat.name ?? '', _stub: true };
-                for (const field of ['lastDate', 'folderId', 'modules']) {
+                for (const field of ['lastDate', 'folderId', 'modules', 'bindedPersona', 'thumbnailEmoji']) {
                     if (field in chat) stub[field] = chat[field];
                 }
                 return stub;

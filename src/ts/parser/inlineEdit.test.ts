@@ -65,4 +65,38 @@ describe('inline body edit', () => {
         expect(edit('문장', '문장', '문장\n')).toBe('문장')
         expect(edit('문장', '문장', '문\n장')).toBe('문\n장')
     })
+
+    it('matches bracketed bot directives as locked elements', () => {
+        const source = '말을 마친 미르코는 팔짱을 꼈다.\n[MEMORY|미르코|야적장에서 지킴]'
+        const plain = `말을 마친 미르코는 팔짱을 꼈다.\n${LOCKED_CHAR}`
+        expect(edit(source, plain, `말을 마친 미르코는 팔짱을 풀었다.\n${LOCKED_CHAR}`))
+            .toBe('말을 마친 미르코는 팔짱을 풀었다.\n[MEMORY|미르코|야적장에서 지킴]')
+        expect(edit(source, plain, '말을 마친 미르코는 팔짱을 풀었다.\n')).toBeNull()
+    })
+
+    it('matches a locked illustration or directive between two paragraphs', () => {
+        const source = '첫 문단이다.\n\n[MHA_IMG|mirko|hero|smile]\n\n둘째 문단이다.'
+        const plain = `첫 문단이다.\n${LOCKED_CHAR}\n둘째 문단이다.`
+        expect(edit(source, plain, `첫 문단을 고쳤다.\n${LOCKED_CHAR}\n둘째 문단이다.`))
+            .toBe('첫 문단을 고쳤다.\n\n[MHA_IMG|mirko|hero|smile]\n\n둘째 문단이다.')
+        expect(edit(source, plain, `첫 문단이다.\n${LOCKED_CHAR}\n둘째 문단을 고쳤다.`))
+            .toBe('첫 문단이다.\n\n[MHA_IMG|mirko|hero|smile]\n\n둘째 문단을 고쳤다.')
+    })
+
+    it('aligns prose attached to script-injected edge widgets while keeping the widget locked', () => {
+        const source = '"관할 경찰에 연락해 뒀어."\n\n말을 마친 미르코는 팔짱을 꼈다.'
+        const leadPlain = `${LOCKED_CHAR}\n"관할 경찰에 연락해 뒀어."`
+        expect(edit(source, leadPlain, `${LOCKED_CHAR}\n"관할 경찰에 이미 연락해 뒀어."`))
+            .toBe('"관할 경찰에 이미 연락해 뒀어."\n\n말을 마친 미르코는 팔짱을 꼈다.')
+        expect(edit(source, leadPlain, `앞에 넣기${LOCKED_CHAR}\n"관할 경찰에 연락해 뒀어."`)).toBeNull()
+
+        const trailPlain = `말을 마친 미르코는 팔짱을 꼈다.\n${LOCKED_CHAR}`
+        expect(edit(source, trailPlain, `말을 마친 미르코는 팔짱을 풀었다.\n${LOCKED_CHAR}`))
+            .toBe('"관할 경찰에 연락해 뒀어."\n\n말을 마친 미르코는 팔짱을 풀었다.')
+        expect(edit(source, trailPlain, `말을 마친 미르코는 팔짱을 꼈다.\n${LOCKED_CHAR}뒤에 넣기`)).toBeNull()
+    })
+
+    it('still refuses a paragraph made only of a locked widget', () => {
+        expect(findInlineAlignments('본문입니다.', LOCKED_CHAR)).toEqual([])
+    })
 })

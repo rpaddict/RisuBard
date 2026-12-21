@@ -6,6 +6,7 @@
         copyPreset,
         downloadPreset,
         importPreset,
+        importStPreset,
         deleteBotPreset,
     } from '../../ts/storage/database.svelte'
     import { v4 as uuidv4 } from 'uuid'
@@ -156,7 +157,7 @@
                         DBState.db.botPresets = botPresets
                         assignPresetToFolder(newPreset.id, selectedFolderId)
                     }}><PlusIcon/></ShButton>
-                    <ShButton variant="ghost" size="icon-sm" aria-label={language.import} onclick={async () => {
+                    <ShButton variant="ghost" size="icon-sm" title={language.import} aria-label={language.import} onclick={async () => {
                         const before = DBState.db.botPresets.length
                         const previousIds = new Set(DBState.db.botPresets.map((preset) => preset.id))
                         await importPreset()
@@ -169,6 +170,27 @@
                             notifySuccess(language.presetImported)
                         }
                     }}><HardDriveUploadIcon/></ShButton>
+                    <ShButton
+                        data-st-preset-import
+                        variant="ghost"
+                        size="xs"
+                        className="h-8 px-2 text-xs font-semibold"
+                        title={language.presetImportSt}
+                        aria-label={language.presetImportSt}
+                        onclick={async () => {
+                            const before = DBState.db.botPresets.length
+                            const previousIds = new Set(DBState.db.botPresets.map((preset) => preset.id))
+                            await importStPreset()
+                            const after = DBState.db.botPresets.length
+                            if (after > before) {
+                                for (const preset of DBState.db.botPresets) {
+                                    if (typeof preset.id === 'string' && !previousIds.has(preset.id)) assignPresetToFolder(preset.id, selectedFolderId)
+                                }
+                                selectChatPromptPreset(after - 1)
+                                notifySuccess(language.presetImported)
+                            }
+                        }}
+                    ><HardDriveUploadIcon size={14}/><span>{language.presetImportSt}</span></ShButton>
                     <ShButton variant="ghost" size="icon-sm" aria-label={language.presetEdit} onclick={() => {
                         editMode = !editMode
                     }}><PencilIcon/></ShButton>

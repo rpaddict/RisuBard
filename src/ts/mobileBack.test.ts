@@ -3,7 +3,6 @@ import { get, writable } from 'svelte/store'
 
 vi.mock(import('./stores.svelte'), () => ({
     alertStore: writable({ type: 'none', msg: '' }),
-    bookmarkListOpen: writable(false),
     characterAssistantOpen: writable(false),
     DynamicGUI: writable(false),
     promptAssistantOpen: writable(false),
@@ -23,7 +22,7 @@ const releases: Array<() => void> = []
 
 beforeEach(() => {
     stores.alertStore.set({ type: 'none', msg: '' } as never)
-    for (const store of [stores.bookmarkListOpen, stores.characterAssistantOpen, stores.DynamicGUI,
+    for (const store of [stores.characterAssistantOpen, stores.DynamicGUI,
         stores.promptAssistantOpen, stores.readerBoardOpen, stores.risuBardGalleryOpen,
         stores.settingsOpen, stores.sideBarClosing, stores.sideBarStore]) {
         store.set(false)

@@ -43,7 +43,11 @@ function isLockedElement(el: Element): boolean {
     if (el.matches(LOCKED_SELECTOR)) return true
     // risu-mark only colors dialogue; other risu-* attributes make bot controls.
     if (Array.from(el.attributes).some(attr => attr.name.startsWith('risu-') && attr.name !== 'risu-mark')) return true
-    return getComputedStyle(el).display === 'none'
+    const display = getComputedStyle(el).display
+    if (display === 'none') return true
+    if (el.tagName !== 'BR' && el.tagName !== 'WBR' && !el.hasAttribute('risu-mark')
+        && display && display !== 'inline' && display !== 'contents') return true
+    return false
 }
 
 /** `transparent` elements are paragraphs (and their containers) inside a multi-paragraph session. */
@@ -57,6 +61,27 @@ function collectLocked(block: HTMLElement, transparent?: Set<Element>): Set<Elem
     }
     visit(block)
     return locked
+}
+
+/** Fallback for inline-styled widget spans (`<span class="...">`) inside a paragraph when plain alignment fails. */
+function collectExtraWidgetSpans(block: HTMLElement, baseLocked: Set<Element>, transparent?: Set<Element>): Set<Element> | null {
+    const extra = new Set(baseLocked)
+    let added = false
+    const visit = (node: Element) => {
+        for (const child of Array.from(node.children)) {
+            if (extra.has(child)) continue
+            if (!transparent?.has(child) && child.tagName === 'SPAN'
+                && !child.hasAttribute('risu-mark') && !child.hasAttribute(WRAP_ATTR)
+                && (child.classList.length > 0 || child.hasAttribute('style'))) {
+                extra.add(child)
+                added = true
+            } else {
+                visit(child)
+            }
+        }
+    }
+    visit(block)
+    return added ? extra : null
 }
 
 const LINE_BLOCK_TAGS = new Set(['DIV', 'P', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'DT', 'DD'])
@@ -100,7 +125,8 @@ interface Unit {
 function isInlineContent(el: Element): boolean {
     if (el.tagName === 'BR' || el.tagName === 'WBR') return true
     if (el.matches(BLOCK_SELECTOR)) return false
-    if (!getComputedStyle(el).display.startsWith('inline')) return false
+    if (getComputedStyle(el).display === 'contents') return false
+    if (isLockedElement(el)) return false
     return Array.from(el.children).every(isInlineContent)
 }
 
@@ -160,6 +186,121 @@ function unitText(unit: Unit): string {
     return readNodesText(unit.nodes, locked)
 }
 
+function canAlignUnit(source: string, unit: Unit): boolean {
+    const plain = unitText(unit)
+    if (plain.trim() && findInlineAlignments(source, plain).length > 0) return true
+    if (unit.block) {
+        const extra = collectExtraWidgetSpans(unit.block, collectLocked(unit.block))
+        if (extra) {
+            const extraPlain = readBlockText(unit.block, extra)
+            if (extraPlain.trim() && findInlineAlignments(source, extraPlain).length > 0) return true
+        }
+    }
+    return false
+}
+
+function unitRange(unit: Unit): Range {
+    const r = document.createRange()
+    r.setStartBefore(unit.nodes[0])
+    r.setEndAfter(unit.nodes[unit.nodes.length - 1])
+    return r
+}
+
+function clippedRangeText(bounds: Range, selectionRange: Range): string {
+    // DOM spec: START_TO_END compares this.end vs source.start; END_TO_START compares this.start vs source.end.
+    if (selectionRange.compareBoundaryPoints(Range.START_TO_END, bounds) <= 0) return ''
+    if (selectionRange.compareBoundaryPoints(Range.END_TO_START, bounds) >= 0) return ''
+    const clipped = document.createRange()
+    if (selectionRange.compareBoundaryPoints(Range.START_TO_START, bounds) > 0) {
+        clipped.setStart(selectionRange.startContainer, selectionRange.startOffset)
+    } else {
+        clipped.setStart(bounds.startContainer, bounds.startOffset)
+    }
+    if (selectionRange.compareBoundaryPoints(Range.END_TO_END, bounds) < 0) {
+        clipped.setEnd(selectionRange.endContainer, selectionRange.endOffset)
+    } else {
+        clipped.setEnd(bounds.endContainer, bounds.endOffset)
+    }
+    return clipped.toString()
+}
+
+function selectionTextInNode(node: Node, selectionRange: Range): string {
+    const bounds = document.createRange()
+    bounds.selectNodeContents(node)
+    return clippedRangeText(bounds, selectionRange)
+}
+
+function unitHasSelectedText(unit: Unit, selectionRange: Range): boolean {
+    return clippedRangeText(unitRange(unit), selectionRange).trim().length > 0
+}
+
+function isBackwardSelection(selection: Selection): boolean {
+    if (!selection.anchorNode || !selection.focusNode) return false
+    if (selection.anchorNode === selection.focusNode) return selection.anchorOffset > selection.focusOffset
+    return Boolean(selection.anchorNode.compareDocumentPosition(selection.focusNode) & Node.DOCUMENT_POSITION_PRECEDING)
+}
+
+function isInsideLocked(node: Node, block: HTMLElement, locked: Set<Element>): boolean {
+    for (let cur: Node | null = node; cur && cur !== block; cur = cur.parentNode) {
+        if (cur instanceof Element && locked.has(cur)) return true
+    }
+    return false
+}
+
+function collectEditableTextNodes(block: HTMLElement, locked: Set<Element>): Text[] {
+    const texts: Text[] = []
+    const visit = (node: Node) => {
+        for (const child of Array.from(node.childNodes)) {
+            if (child.nodeType === Node.TEXT_NODE) {
+                if ((child as Text).data.length > 0) texts.push(child as Text)
+            } else if (child instanceof Element && !locked.has(child)) {
+                visit(child)
+            }
+        }
+    }
+    visit(block)
+    return texts
+}
+
+function edgeEditablePoint(block: HTMLElement, locked: Set<Element>, fromStart: boolean): readonly [Node, number] {
+    const texts = collectEditableTextNodes(block, locked)
+    const picked = fromStart
+        ? texts.find(t => t.data.trim().length > 0) ?? texts[0]
+        : [...texts].reverse().find(t => t.data.trim().length > 0) ?? texts[texts.length - 1]
+    if (!picked) return [block, fromStart ? 0 : block.childNodes.length]
+    return [picked, fromStart ? 0 : picked.data.length]
+}
+
+function clampBoundaryPoint(
+    point: readonly [Node, number] | null,
+    block: HTMLElement,
+    locked: Set<Element>,
+    fromStart: boolean,
+): readonly [Node, number] {
+    if (point && block.contains(point[0]) && !isInsideLocked(point[0], block, locked)) {
+        if (point[0].nodeType === Node.TEXT_NODE) return point
+        const texts = collectEditableTextNodes(block, locked)
+        const probe = document.createRange()
+        probe.setStart(point[0], point[1])
+        probe.collapse(true)
+        if (fromStart) {
+            for (const text of texts) {
+                const tr = document.createRange()
+                tr.selectNodeContents(text)
+                if (probe.compareBoundaryPoints(Range.END_TO_END, tr) < 0) return [text, 0]
+            }
+        } else {
+            for (let k = texts.length - 1; k >= 0; k--) {
+                const text = texts[k]
+                const tr = document.createRange()
+                tr.selectNodeContents(text)
+                if (probe.compareBoundaryPoints(Range.START_TO_START, tr) > 0) return [text, text.data.length]
+            }
+        }
+    }
+    return edgeEditablePoint(block, locked, fromStart)
+}
+
 /** Moves the wrapper's children back out and rejoins text split around it. */
 function unwrap(wrapper: HTMLElement) {
     const parent = wrapper.parentNode
@@ -199,7 +340,8 @@ function pickAlignment(root: HTMLElement, block: HTMLElement, source: string, pl
     const target = plain.trim()
     const twins = editableUnits(root).filter(other => unitText(other).trim() === target)
     if (twins.length !== found.length) return null
-    return found[twins.findIndex(unit => unit.nodes.includes(block))] ?? null
+    const index = twins.findIndex(unit => unit.nodes.some(node => node === block || block.contains(node)))
+    return found[index] ?? null
 }
 
 function caretRangeAt(x: number, y: number): Range | null {
@@ -298,6 +440,18 @@ function caretOnEdgeLine(block: HTMLElement, caret: Range, first: boolean): bool
 
 export function createInlineBodyEditor(options: InlineBodyEditOptions) {
     let session: Session | null = null
+    let clickHandledInTurn = false
+    let cancelPendingDragUp: (() => void) | null = null
+
+    function markClickHandled() {
+        clickHandledInTurn = true
+        queueMicrotask(() => { clickHandledInTurn = false })
+    }
+
+    function clearPendingDragUp() {
+        cancelPendingDragUp?.()
+        cancelPendingDragUp = null
+    }
 
     function end(): Session | null {
         const current = session
@@ -335,41 +489,89 @@ export function createInlineBodyEditor(options: InlineBodyEditOptions) {
         }
     }
 
-    function startUnit(unit: Unit, place: (block: HTMLElement) => void): boolean {
-        if (unit.block) return start(unit.block, place)
-        return startWrapped(unit.nodes, 'span', place)
+    function startUnit(unit: Unit, place: (block: HTMLElement, locked: Set<Element>) => void, preserveSelection = false): boolean {
+        if (unit.block) return start(unit.block, place, { preserveSelection })
+        return startWrapped(unit.nodes, 'span', place, undefined, preserveSelection)
     }
 
     /** Wraps sibling nodes in a temporary element and edits that element as one block. */
-    function startWrapped(nodes: Node[], tag: 'span' | 'div', place: (block: HTMLElement) => void, transparent?: Set<Element>): boolean {
+    function startWrapped(
+        nodes: Node[],
+        tag: 'span' | 'div',
+        place: (block: HTMLElement, locked: Set<Element>) => void,
+        transparent?: Set<Element>,
+        preserveSelection = false,
+    ): boolean {
         const wrapper = document.createElement(tag)
         wrapper.setAttribute(WRAP_ATTR, '')
         nodes[0].parentNode!.insertBefore(wrapper, nodes[0])
         wrapper.append(...nodes)
-        if (start(wrapper, place, { transparent, release: () => unwrap(wrapper) })) return true
+        if (start(wrapper, place, { transparent, release: () => unwrap(wrapper), preserveSelection })) return true
         unwrap(wrapper)
         return false
     }
 
-    function unitAt(units: Unit[], node: Node | null): Unit | null {
-        return node ? units.find(unit => unitContains(unit, node)) ?? null : null
-    }
+    /**
+     * Opens whatever editable prose a drag selection covers — single paragraph, bare text run
+     * right next to an illustration/status widget, or multiple paragraphs — even when a drag
+     * endpoint lands on an adjacent non-editable element or container gap.
+     */
+    function startFromSelection(selection: Selection): boolean {
+        if (!selection.rangeCount || selection.isCollapsed) return false
+        const range = selection.getRangeAt(0)
+        const fullText = range.toString().trim()
+        if (!fullText) return false
+        if (selectionTextInNode(options.root, range).trim() !== fullText) return false
 
-    /** A drag that crosses paragraphs edits all of them, and what lies between, as one block. */
-    function startAcross(selection: Selection): boolean {
+        const source = options.getSource()
+        if (!source) return false
+
         const units = editableUnits(options.root)
-        const a = unitAt(units, selection.anchorNode)
-        const b = unitAt(units, selection.focusNode)
-        if (!a || !b || a === b) return false
-        const forward = a.nodes[0].compareDocumentPosition(b.nodes[0]) & Node.DOCUMENT_POSITION_FOLLOWING
-        const first = forward ? a : b
-        const last = forward ? b : a
+        const touched = units.filter(unit => unitHasSelectedText(unit, range))
+        while (touched.length && !canAlignUnit(source, touched[0])) touched.shift()
+        while (touched.length && !canAlignUnit(source, touched[touched.length - 1])) touched.pop()
+        if (!touched.length) return false
+
+        const first = touched[0]
+        const last = touched[touched.length - 1]
         const startNode = first.nodes[0]
         const endNode = last.nodes[last.nodes.length - 1]
-        const common = document.createRange()
-        common.setStartBefore(startNode)
-        common.setEndAfter(endNode)
-        const container = common.commonAncestorContainer
+
+        const scopeRange = document.createRange()
+        scopeRange.setStartBefore(startNode)
+        scopeRange.setEndAfter(endNode)
+        const startInside = range.compareBoundaryPoints(Range.START_TO_START, scopeRange) > 0
+        const endInside = range.compareBoundaryPoints(Range.END_TO_END, scopeRange) < 0
+        const startPoint = startInside ? [range.startContainer, range.startOffset] as const : null
+        const endPoint = endInside ? [range.endContainer, range.endOffset] as const : null
+        const backward = isBackwardSelection(selection)
+
+        const restoreSelection = (block: HTMLElement, locked: Set<Element>) => {
+            let start = clampBoundaryPoint(startPoint, block, locked, true)
+            let end = clampBoundaryPoint(endPoint, block, locked, false)
+            const check = document.createRange()
+            try {
+                check.setStart(start[0], start[1])
+                check.setEnd(end[0], end[1])
+                if (check.collapsed) {
+                    start = edgeEditablePoint(block, locked, true)
+                    end = edgeEditablePoint(block, locked, false)
+                }
+            } catch {
+                start = edgeEditablePoint(block, locked, true)
+                end = edgeEditablePoint(block, locked, false)
+            }
+            const sel = window.getSelection()
+            if (!sel) return
+            if (backward) sel.setBaseAndExtent(end[0], end[1], start[0], start[1])
+            else sel.setBaseAndExtent(start[0], start[1], end[0], end[1])
+        }
+
+        if (first === last) {
+            return startUnit(first, restoreSelection, true)
+        }
+
+        const container = scopeRange.commonAncestorContainer
         if (!(container instanceof HTMLElement) || !options.root.contains(container)) return false
         if (insideLockedAncestor(container, options.root) && container !== options.root) return false
         const topChild = (node: Node) => {
@@ -382,16 +584,16 @@ export function createInlineBodyEditor(options: InlineBodyEditOptions) {
             nodes.push(node)
             if (node === topChild(endNode)) break
         }
-        // Paragraphs inside the range, and the lists or quotes holding them, read as text.
+        // Editable paragraphs (and containers holding alignable bare runs) read as text;
+        // non-alignable widgets between them stay locked.
         const transparent = new Set<Element>()
         for (const unit of units) {
-            if (!unit.block || !nodes.some(node => node === unit.block || node.contains(unit.block))) continue
-            for (let el: Element | null = unit.block; el && el !== container; el = el.parentElement) transparent.add(el)
+            if (!nodes.some(node => unit.nodes.some(uNode => node === uNode || node.contains(uNode)))) continue
+            if (!unit.block && !canAlignUnit(source, unit)) continue
+            const base = unit.block ?? unit.nodes[0].parentElement
+            for (let el: Element | null = base; el && el !== container; el = el.parentElement) transparent.add(el)
         }
-        const points = [selection.anchorNode!, selection.anchorOffset, selection.focusNode!, selection.focusOffset] as const
-        return startWrapped(nodes, 'div', () => {
-            window.getSelection()?.setBaseAndExtent(...points)
-        }, transparent)
+        return startWrapped(nodes, 'div', restoreSelection, transparent, true)
     }
 
     /** Arrow keys past the first or last line continue in the neighboring paragraph. */
@@ -416,17 +618,32 @@ export function createInlineBodyEditor(options: InlineBodyEditOptions) {
         return true
     }
 
-    function start(block: HTMLElement, place: (block: HTMLElement) => void, extra: { transparent?: Set<Element>; release?: () => void } = {}): boolean {
+    function start(
+        block: HTMLElement,
+        place: (block: HTMLElement, locked: Set<Element>) => void,
+        extra: { transparent?: Set<Element>; release?: () => void; preserveSelection?: boolean } = {},
+    ): boolean {
         const source = options.getSource()
         if (!source) return false
-        const locked = collectLocked(block, extra.transparent)
-        const oldPlain = readBlockText(block, locked)
-        if (!oldPlain.trim()) return false
-        const alignment = pickAlignment(options.root, block, source, oldPlain)
+        let locked = collectLocked(block, extra.transparent)
+        let oldPlain = readBlockText(block, locked)
+        let alignment = oldPlain.trim() ? pickAlignment(options.root, block, source, oldPlain) : null
+        if (!alignment) {
+            const extraLocked = collectExtraWidgetSpans(block, locked, extra.transparent)
+            if (extraLocked) {
+                const nextPlain = readBlockText(block, extraLocked)
+                const nextAlignment = nextPlain.trim() ? pickAlignment(options.root, block, source, nextPlain) : null
+                if (nextAlignment) {
+                    locked = extraLocked
+                    oldPlain = nextPlain
+                    alignment = nextAlignment
+                }
+            }
+        }
         if (!alignment) return false
 
         const selection = window.getSelection()
-        const kept = !extra.release && selection && !selection.isCollapsed && block.contains(selection.anchorNode) && block.contains(selection.focusNode)
+        const kept = !extra.release && !extra.preserveSelection && selection && !selection.isCollapsed && block.contains(selection.anchorNode) && block.contains(selection.focusNode)
             ? selection.getRangeAt(0).cloneRange()
             : null
         const originalHtml = block.innerHTML
@@ -511,8 +728,8 @@ export function createInlineBodyEditor(options: InlineBodyEditOptions) {
             if (e.button !== 0) return
             const anchor = caretRangeAt(e.clientX, e.clientY)
             if (!anchor || !block.contains(anchor.startContainer)) return
-            const anchorNode = anchor.startContainer
-            const anchorOffset = anchor.startOffset
+            let anchorNode = anchor.startContainer
+            let anchorOffset = anchor.startOffset
             let extending = false
             const onMove = (m: MouseEvent) => {
                 if (m.type === 'mousemove' && !(m.buttons & 1)) return stop()
@@ -521,7 +738,16 @@ export function createInlineBodyEditor(options: InlineBodyEditOptions) {
                 if (!extending) {
                     if (block.contains(hit.startContainer)) return
                     extending = true
+                    const prevSibling = block.hasAttribute(WRAP_ATTR) && anchorNode === block.firstChild
+                        && anchorNode.nodeType === Node.TEXT_NODE && block.previousSibling?.nodeType === Node.TEXT_NODE
+                        ? block.previousSibling as Text
+                        : null
+                    const prevLen = prevSibling?.data.length ?? 0
                     commit()
+                    if (prevSibling && !anchorNode.isConnected && prevSibling.isConnected) {
+                        anchorNode = prevSibling
+                        anchorOffset += prevLen
+                    }
                 }
                 if (!anchorNode.isConnected) return stop()
                 window.getSelection()?.setBaseAndExtent(anchorNode, anchorOffset, hit.startContainer, hit.startOffset)
@@ -533,6 +759,11 @@ export function createInlineBodyEditor(options: InlineBodyEditOptions) {
             const onUp = (m: MouseEvent) => {
                 onMove(m)
                 stop()
+                if (extending) {
+                    queueMicrotask(() => {
+                        if (!clickHandledInTurn && !session) handleSelectionClick()
+                    })
+                }
             }
             document.addEventListener('mousemove', onMove)
             document.addEventListener('mouseup', onUp, true)
@@ -578,23 +809,50 @@ export function createInlineBodyEditor(options: InlineBodyEditOptions) {
             window.getSelection()?.removeAllRanges()
             window.getSelection()?.addRange(kept)
         } else {
-            place(block)
+            place(block, locked)
         }
         return true
     }
 
+    function handleSelectionClick(event?: MouseEvent): boolean {
+        if (session && !session.block.isConnected) end()
+        const target = event?.target instanceof Element ? event.target : null
+        if (target?.closest('button, a, input, select, textarea, label, summary, [risu-trigger], [risu-btn]')) return false
+        const selection = window.getSelection()
+        if (!selection || selection.isCollapsed || !selection.rangeCount) return false
+        if (session && session.block.contains(selection.anchorNode) && session.block.contains(selection.focusNode)) return true
+        const range = selection.getRangeAt(0)
+        const fullText = range.toString().trim()
+        if (!fullText || selectionTextInNode(options.root, range).trim() !== fullText) return false
+        if (session) commit()
+        return startFromSelection(selection)
+    }
+
     return {
+        /** Tracks drags that start inside the message body and end outside it (e.g. card padding or footer). */
+        handleMouseDown(event: MouseEvent) {
+            if (event.button !== 0 || session) return
+            clearPendingDragUp()
+            const onUp = () => {
+                clearPendingDragUp()
+                queueMicrotask(() => {
+                    if (!clickHandledInTurn && !session) handleSelectionClick()
+                })
+            }
+            document.addEventListener('mouseup', onUp, true)
+            cancelPendingDragUp = () => document.removeEventListener('mouseup', onUp, true)
+        },
+        handleSelectionClick,
         /** Returns true when the click belongs to inline editing and nothing else should handle it. */
         handleClick(event: MouseEvent): boolean {
+            markClickHandled()
             if (session && !session.block.isConnected) end()
             const target = event.target instanceof Element ? event.target : null
             if (!target || !options.root.contains(target)) return false
             if (session?.block.contains(target)) return true
             const selection = window.getSelection()
-            if (selection && !selection.isCollapsed && options.root.contains(selection.anchorNode)
-                && options.root.contains(selection.focusNode)) {
-                if (session) commit()
-                if (startAcross(selection)) return true
+            if (selection && !selection.isCollapsed && selection.rangeCount) {
+                if (handleSelectionClick()) return true
             }
             if (target.closest(LOCKED_SELECTOR) && options.root.contains(target.closest(LOCKED_SELECTOR))) return false
             const place = (block: HTMLElement) => placeCaret(event.clientX, event.clientY, block)
@@ -613,6 +871,7 @@ export function createInlineBodyEditor(options: InlineBodyEditOptions) {
         },
         isEditing: () => session !== null,
         destroy() {
+            clearPendingDragUp()
             commit()
         },
     }

@@ -18,8 +18,8 @@
         type StoryNodeRole,
         type StoryNodeTag,
     } from 'src/ts/risubard/memorySaveSlots'
-    import { STORY_NODE_TAG_LABELS, defaultNodeTitle, explicitNodeName, findNodeDescendants, isTreeNodeSlot, resolveActiveSaveAfterDeletion } from 'src/ts/risubard/storyTreeState'
-    import { STORY_TREE_LIVE_NODE_ID } from 'src/ts/risubard/storyTreeLayout'
+    import { STORY_NODE_TAG_LABELS, defaultNodeTitle, explicitNodeName, findNodeDescendants, isTreeNodeSlot, resolveActiveSaveAfterDeletion, resolveBranchParentForCurrentState, syncMainPathInSlots } from 'src/ts/risubard/storyTreeState'
+    import { STORY_TREE_LIVE_NODE_ID, resolveNewTreeCheckpointMeta } from 'src/ts/risubard/storyTreeLayout'
     import ShButton from '../UI/GUI/ShButton.svelte'
     import CheckInput from '../UI/GUI/CheckInput.svelte'
     import ShDialog from '../UI/GUI/ShDialog.svelte'
@@ -84,26 +84,50 @@
     let activeView = $state<'tree' | 'list'>('tree')
     let dialogMaximized = $state(false)
     let customDialogSize = $state<{ width: number; height: number } | null>(null)
-    let pendingDeleteConfirm = $state<{ message: string; resolve: (confirmed: boolean) => void } | null>(null)
+    type DeleteConfirmChoice = 'cancel' | 'single' | 'subtree'
+    let pendingDeleteConfirm = $state<{
+        message: string
+        primaryLabel: string
+        primaryChoice: 'single' | 'subtree'
+        primaryVariant: 'outline' | 'destructive'
+        subtreeLabel?: string
+        resolve: (choice: DeleteConfirmChoice) => void
+    } | null>(null)
     let dontAskDeleteAgain = $state(false)
     const showingTree = $derived(activeView === 'tree')
 
-    function confirmStoryTreeDeletion(message: string): Promise<boolean> {
-        if (!confirmStoryTreeDelete) return Promise.resolve(true)
+    function confirmStoryTreeDeletion(
+        message: string,
+        options?: {
+            primaryLabel?: string
+            primaryChoice?: 'single' | 'subtree'
+            primaryVariant?: 'outline' | 'destructive'
+            subtreeLabel?: string
+        },
+    ): Promise<DeleteConfirmChoice> {
+        const primaryChoice = options?.primaryChoice ?? 'single'
+        if (!confirmStoryTreeDelete) return Promise.resolve(primaryChoice)
         dontAskDeleteAgain = false
-        return new Promise<boolean>((resolve) => {
-            pendingDeleteConfirm = { message, resolve }
+        return new Promise<DeleteConfirmChoice>((resolve) => {
+            pendingDeleteConfirm = {
+                message,
+                primaryLabel: options?.primaryLabel ?? '삭제',
+                primaryChoice,
+                primaryVariant: options?.primaryVariant ?? 'destructive',
+                ...(options?.subtreeLabel ? { subtreeLabel: options.subtreeLabel } : {}),
+                resolve,
+            }
         })
     }
 
-    function finishDeleteConfirm(confirmed: boolean): void {
+    function finishDeleteConfirm(choice: DeleteConfirmChoice): void {
         const current = pendingDeleteConfirm
         pendingDeleteConfirm = null
-        if (confirmed && dontAskDeleteAgain) {
+        if (choice !== 'cancel' && dontAskDeleteAgain) {
             onConfirmStoryTreeDeleteChange?.(false)
         }
         dontAskDeleteAgain = false
-        current?.resolve(confirmed)
+        current?.resolve(choice)
     }
 
     function startDialogResize(event: PointerEvent): void {
@@ -374,14 +398,10 @@
                 createAuth: () => forageStorage.createAuth(),
             })
             if (sequence !== requestSequence) return
-            slots = slots.map((slot) => {
-                if (slot.saveId === updated.saveId) return updated
-                if (patch.isMainPath === true && slot.isMainPath) {
-                    const { isMainPath: _removed, ...rest } = slot
-                    return rest
-                }
-                return slot
-            })
+            const replaced = slots.map((slot) => (slot.saveId === updated.saveId ? updated : slot))
+            slots = patch.isMainPath === true
+                ? syncMainPathInSlots(replaced, updated.saveId)
+                : replaced
         } catch (cause) {
             if (sequence === requestSequence) error = cause instanceof Error ? cause.message : String(cause)
         } finally {
@@ -395,12 +415,29 @@
         if (!target) return
         const descendants = findNodeDescendants(slots.filter(isTreeNodeSlot), saveId)
         const label = defaultNodeTitle(target, currentChatName, slots)
-        const confirmMessage = deleteMode === 'subtree'
-            ? `'${label}' 노드와 하위 분기 ${descendants.size}개(총 ${descendants.size + 1}개)를 모두 삭제할까요?`
+        const totalSubtreeCount = descendants.size + 1
+        const chosenMode = deleteMode === 'subtree'
+            ? await confirmStoryTreeDeletion(
+                `'${label}' 노드와 뒤의 하위 노드 ${descendants.size}개(총 ${totalSubtreeCount}개)를 모두 삭제할까요?`,
+                {
+                    primaryLabel: `하위 전체 삭제 (${totalSubtreeCount})`,
+                    primaryChoice: 'subtree',
+                    primaryVariant: 'destructive',
+                },
+            )
             : descendants.size > 0
-                ? `'${label}' 노드만 삭제할까요? 연결된 자식 분기는 상위 노드에 자동으로 이어집니다.`
-                : `'${label}' 노드를 삭제할까요?`
-        if (!await confirmStoryTreeDeletion(confirmMessage)) return
+                ? await confirmStoryTreeDeletion(
+                    `'${label}' 노드를 어떻게 삭제할까요?\n이 노드만 삭제하면 뒤의 노드 ${descendants.size}개는 상위 노드에 자동으로 이어집니다.`,
+                    {
+                        primaryLabel: '이 노드만 삭제',
+                        primaryChoice: 'single',
+                        primaryVariant: 'outline',
+                        subtreeLabel: `하위 전체 삭제 (${totalSubtreeCount})`,
+                    },
+                )
+                : await confirmStoryTreeDeletion(`'${label}' 노드를 삭제할까요?`)
+        if (chosenMode === 'cancel') return
+        const resolvedDeleteMode: 'single' | 'subtree' = chosenMode
         const sequence = requestSequence
         loadingId = saveId
         error = ''
@@ -408,7 +445,7 @@
             const result = await deleteMemorySaveNode({
                 characterId,
                 saveId,
-                mode: deleteMode,
+                mode: resolvedDeleteMode,
                 fetchImpl: fetch,
                 createAuth: () => forageStorage.createAuth(),
             })
@@ -455,7 +492,7 @@
         const previewNames = targets.slice(0, 6).map((slot) => `T${slot.turnCount} ${defaultNodeTitle(slot, currentChatName, slots)}`).join('\n')
             + (targets.length > 6 ? `\n외 ${targets.length - 6}개` : '')
         const confirmMessage = `선택한 노드 ${targets.length}개를 삭제할까요? 연결된 하위 분기는 상위 노드에 자동으로 이어집니다.\n${previewNames}`
-        if (!await confirmStoryTreeDeletion(confirmMessage)) return false
+        if (await confirmStoryTreeDeletion(confirmMessage) === 'cancel') return false
         const sequence = requestSequence
         loadingId = '#delete-many'
         error = ''
@@ -523,19 +560,36 @@
 
     async function saveNewTreeCheckpoint(): Promise<void> {
         if (loading || loadingId || !onSave) return
-        const isFirstTreeNode = !slots.some(isTreeNodeSlot)
-        await save(
-            undefined,
-            false,
-            isFirstTreeNode
-                ? { nodeRole: 'checkpoint', nodeTag: 'main', isMainPath: true }
-                : undefined,
-        )
+        const activeNode = activeSaveId
+            ? slots.find((slot) => slot.saveId === activeSaveId && isTreeNodeSlot(slot))
+            : undefined
+        const parentSaveId = resolveBranchParentForCurrentState({
+            activeNode,
+            currentTurnCount: liveTurnCount,
+        })
+        const meta = resolveNewTreeCheckpointMeta({
+            existingSlots: slots,
+            parentSaveId,
+        })
+        await save(undefined, false, {
+            nodeRole: 'checkpoint',
+            ...(meta.nodeTag ? { nodeTag: meta.nodeTag } : {}),
+            ...(meta.isMainPath !== undefined ? { isMainPath: meta.isMainPath } : {}),
+        })
     }
 
     async function saveTreeCheckpointUnderParent(parentSaveId: string): Promise<void> {
         if (loading || loadingId || !onSave) return
-        await save(undefined, false, { parentSaveId, nodeRole: 'checkpoint' })
+        const meta = resolveNewTreeCheckpointMeta({
+            existingSlots: slots,
+            parentSaveId,
+        })
+        await save(undefined, false, {
+            parentSaveId,
+            nodeRole: 'checkpoint',
+            ...(meta.nodeTag ? { nodeTag: meta.nodeTag } : {}),
+            ...(meta.isMainPath !== undefined ? { isMainPath: meta.isMainPath } : {}),
+        })
     }
 
     async function refresh(): Promise<void> {
@@ -599,7 +653,13 @@
                 ? await onSave(saveId, target ? overwrite : false, options)
                 : await onSave(saveId, target ? overwrite : false)
             if (sequence !== requestSequence) return
-            slots = [...slots.filter((slot) => slot.saveId !== saved.saveId), saved]
+            const nextSlots = [
+                ...slots.filter((slot) => slot.saveId !== saved.saveId),
+                saved,
+            ]
+            slots = saved.isMainPath
+                ? syncMainPathInSlots(nextSlots, saved.saveId)
+                : nextSlots
             selectedId = saved.saveId
             ++previewSequence
             previewLoadingId = ''
@@ -1018,7 +1078,7 @@
 
 <ShDialog
     open={Boolean(pendingDeleteConfirm)}
-    onOpenChange={(nextOpen) => { if (!nextOpen) finishDeleteConfirm(false) }}
+    onOpenChange={(nextOpen) => { if (!nextOpen) finishDeleteConfirm('cancel') }}
     size="sm"
     tier="top"
     contentClass="story-delete-confirm-dialog"
@@ -1037,8 +1097,25 @@
                 <span>앞으로 묻지 않기 <em>(RisuBard 공통 설정에서 다시 켤 수 있습니다)</em></span>
             </label>
             <div class="delete-confirm__actions">
-                <ShButton variant="outline" size="sm" onclick={() => finishDeleteConfirm(false)}>취소</ShButton>
-                <ShButton data-story-delete-confirm-submit variant="destructive" size="sm" onclick={() => finishDeleteConfirm(true)}>삭제</ShButton>
+                <ShButton variant="outline" size="sm" onclick={() => finishDeleteConfirm('cancel')}>취소</ShButton>
+                <ShButton
+                    data-story-delete-confirm-submit
+                    variant={pendingDeleteConfirm.primaryVariant}
+                    size="sm"
+                    onclick={() => finishDeleteConfirm(pendingDeleteConfirm.primaryChoice)}
+                >
+                    {pendingDeleteConfirm.primaryLabel}
+                </ShButton>
+                {#if pendingDeleteConfirm.subtreeLabel}
+                    <ShButton
+                        data-story-delete-confirm-subtree
+                        variant="destructive"
+                        size="sm"
+                        onclick={() => finishDeleteConfirm('subtree')}
+                    >
+                        {pendingDeleteConfirm.subtreeLabel}
+                    </ShButton>
+                {/if}
             </div>
         </div>
     {/if}
@@ -1055,7 +1132,7 @@
     .delete-confirm__checkbox { display: flex; align-items: flex-start; gap: .45rem; color: var(--color-textcolor); font-size: .74rem; cursor: pointer; }
     .delete-confirm__checkbox input { margin-top: .16rem; accent-color: var(--color-primary); }
     .delete-confirm__checkbox em { display: block; font-style: normal; color: var(--color-textcolor2); font-size: .66rem; margin-top: .1rem; }
-    .delete-confirm__actions { display: flex; justify-content: flex-end; gap: .45rem; margin-top: .25rem; }
+    .delete-confirm__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .45rem; margin-top: .25rem; }
     :global(.save-slot-dialog__body) { position: relative; flex: 1; min-height: 0; }
     .dialog-size-btn { display: grid; width: 1.75rem; height: 1.75rem; place-items: center; border: 1px solid var(--color-darkborderc); border-radius: 999px; background: var(--color-bgcolor); color: var(--color-textcolor2); }
     .dialog-size-btn:hover { border-color: var(--color-borderc); color: var(--color-textcolor); }

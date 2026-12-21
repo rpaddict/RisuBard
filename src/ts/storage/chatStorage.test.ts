@@ -51,6 +51,22 @@ describe('chatToStub', () => {
         expect(stub.folderId).toBeNull()
     })
 
+    test('preserves thumbnailEmoji and bindedPersona across stub round-trips including cleared values', () => {
+        const stub = chatToStub(blankChat({ bindedPersona: 'p1', thumbnailEmoji: '🌙' }))
+        expect(stub.bindedPersona).toBe('p1')
+        expect(stub.thumbnailEmoji).toBe('🌙')
+        const placeholder = stubToPlaceholder(stub)
+        expect(placeholder.bindedPersona).toBe('p1')
+        expect(placeholder.thumbnailEmoji).toBe('🌙')
+
+        const clearedStub = chatToStub(blankChat({ thumbnailEmoji: '' }))
+        expect('thumbnailEmoji' in clearedStub).toBe(true)
+        expect(clearedStub.thumbnailEmoji).toBe('')
+        const clearedPlaceholder = stubToPlaceholder(clearedStub)
+        expect('thumbnailEmoji' in clearedPlaceholder).toBe(true)
+        expect(clearedPlaceholder.thumbnailEmoji).toBe('')
+    })
+
     test('omits folderId when the chat has no such key', () => {
         const stub = chatToStub(blankChat())
         expect('folderId' in stub).toBe(false)

@@ -112,7 +112,7 @@ export const risuBardCommonSettingsItems: SettingItem[] = [
         type: 'custom',
         componentId: 'RisuBardSourceRerankerSettings',
         fallbackLabel: '과거 원문 재순위 방식',
-        keywords: ['rerank', 'reranker', 'Cohere', 'Jina', 'API', '재순위', '리랭커', '과거', '원문'],
+        keywords: ['rerank', 'reranker', 'decisions', 'Cohere', 'Jina', 'OpenRouter', 'Gemini', 'Vertex', 'Jev', 'API', '재순위', '리랭커', '디시전', '버텍스', '과거', '원문'],
     },
     {
         id: 'risubard.chat.cacheFriendlyContext',
@@ -566,14 +566,46 @@ export const risuBardCommonSettingsItems: SettingItem[] = [
     },
 ]
 
-const arcPlotterStart = risuBardCommonSettingsItems.findIndex((item) =>
-    item.id === 'risubard.common.arcPlotter')
-const arcPlotterEnd = risuBardCommonSettingsItems.findIndex((item) =>
-    item.id === 'risubard.common.wikiWriting')
+const sectionStart = (id: string) =>
+    risuBardCommonSettingsItems.findIndex((item) => item.id === id)
+
+const wikiAnalysisStart = sectionStart('risubard.common.wikiAnalysis')
+const arcPlotterStart = sectionStart('risubard.common.arcPlotter')
+const wikiWritingStart = sectionStart('risubard.common.wikiWriting')
+const grimoireStart = sectionStart('risubard.common.grimoire')
+const saveAndLoadStart = sectionStart('risubard.common.saveAndLoad')
+const arcaExporterStart = sectionStart('risubard.common.arcaChatExporter')
+
+const pickItems = (ids: readonly string[]): SettingItem[] =>
+    ids
+        .map((id) => risuBardCommonSettingsItems.find((item) => item.id === id))
+        .filter((item): item is SettingItem => !!item)
+
+export const risuBardResponseItems =
+    risuBardCommonSettingsItems.slice(1, wikiAnalysisStart)
+export const risuBardWikiAnalysisItems =
+    risuBardCommonSettingsItems.slice(wikiAnalysisStart + 1, arcPlotterStart)
+export const risuBardWikiWritingItems =
+    risuBardCommonSettingsItems.slice(arcPlotterStart, grimoireStart)
+export const risuBardGrimoireItems =
+    risuBardCommonSettingsItems.slice(grimoireStart + 1, saveAndLoadStart)
+export const risuBardExporterItems =
+    risuBardCommonSettingsItems.slice(arcaExporterStart + 1)
+export const risuBardChatConvenienceItems = pickItems([
+    'risubard.common.showSaveLoadShortcuts',
+    'risubard.common.storyTreeConfirmDelete',
+])
+export const risuBardSystemSaveItems = pickItems([
+    'risubard.common.chatUploadChunkEnabled',
+    'risubard.common.chatUploadChunkSize',
+    'risubard.common.externalChangeReview',
+    'risubard.common.autosaveInterval',
+    'risubard.common.autosaveRetention',
+])
 
 export const risuBardCommonSettingsBeforeArcPlotterItems =
     risuBardCommonSettingsItems.slice(0, arcPlotterStart)
 export const risuBardArcPlotterSettingsItems =
-    risuBardCommonSettingsItems.slice(arcPlotterStart, arcPlotterEnd)
+    risuBardCommonSettingsItems.slice(arcPlotterStart, wikiWritingStart)
 export const risuBardCommonSettingsAfterArcPlotterItems =
-    risuBardCommonSettingsItems.slice(arcPlotterEnd)
+    risuBardCommonSettingsItems.slice(wikiWritingStart)

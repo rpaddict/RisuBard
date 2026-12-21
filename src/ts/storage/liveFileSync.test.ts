@@ -231,4 +231,35 @@ describe('live file metadata reconciliation', () => {
         expect(baseline.modules).toEqual(incoming)
         expect(result.conflicts).toEqual([])
     })
+
+    it('applies personas and updates mirrored active persona fields only when they changed', () => {
+        const personas = [{ id: 'p1', name: 'Main', personaPrompt: 'old prompt' }]
+        const baseline: any = {
+            characters: [], loreBook: [], personas: structuredClone(personas),
+            selectedPersona: 0, username: 'Main', personaPrompt: 'old prompt',
+        }
+        const current: any = {
+            characters: [], loreBook: [], personas: structuredClone(personas),
+            selectedPersona: 0, username: 'Local Unsaved Name', personaPrompt: 'old prompt',
+        }
+        const added = [...personas, { id: 'p2', name: 'Installed', personaPrompt: 'new' }]
+        const addResult = applyLiveFileSnapshot(current, baseline, {
+            characters: [], loreBook: [], personas: added,
+            selectedPersona: 0, username: 'Main', personaPrompt: 'old prompt',
+        })
+        expect(current.personas).toEqual(added)
+        expect(current.username).toBe('Local Unsaved Name')
+        expect(baseline.personas).toEqual(added)
+        expect(addResult.conflicts).toEqual([])
+
+        const edited = [{ id: 'p1', name: 'Main External', personaPrompt: 'external prompt' }, added[1]]
+        const editResult = applyLiveFileSnapshot(current, baseline, {
+            characters: [], loreBook: [], personas: edited,
+            selectedPersona: 0, username: 'Main External', personaPrompt: 'external prompt',
+        })
+        expect(current.personas).toEqual(edited)
+        expect(current.username).toBe('Main External')
+        expect(current.personaPrompt).toBe('external prompt')
+        expect(editResult.conflicts).toEqual([{ field: 'username', localValue: 'Local Unsaved Name' }])
+    })
 })

@@ -345,19 +345,74 @@ async function readChatStoredManifests(
     return results.filter((item): item is NonNullable<typeof item> => item !== null)
 }
 
-async function clearOtherMainPathFlags(
+async function syncMainPathChain(
     fileSystem: SaveFileSystem,
     userDataDirectory: string,
     characterId: string,
     sourceChatId: string,
-    exceptSaveId: string
+    targetSaveId: string
 ): Promise<void> {
     const slots = await readChatStoredManifests(
         fileSystem, userDataDirectory, characterId, sourceChatId
     )
+    const byId = new Map(slots.map((item) => [item.manifest.saveId, item.manifest]))
+    const childrenByParent = new Map<string, string[]>()
     for (const slot of slots) {
-        if (slot.manifest.saveId === exceptSaveId || !slot.manifest.isMainPath) continue
-        const { isMainPath: _removed, ...next } = slot.manifest
+        const parentId = slot.manifest.parentSaveId
+        if (!parentId) continue
+        const list = childrenByParent.get(parentId) ?? []
+        list.push(slot.manifest.saveId)
+        childrenByParent.set(parentId, list)
+    }
+
+    const ancestors = new Set<string>()
+    const visitedAncestors = new Set<string>([targetSaveId])
+    let cursor = byId.get(targetSaveId)?.parentSaveId
+    while (cursor && !visitedAncestors.has(cursor)) {
+        visitedAncestors.add(cursor)
+        const parent = byId.get(cursor)
+        if (!parent) break
+        ancestors.add(parent.saveId)
+        cursor = parent.parentSaveId
+    }
+
+    const descendants = new Set<string>()
+    const queue = [...(childrenByParent.get(targetSaveId) ?? [])]
+    while (queue.length > 0) {
+        const current = queue.shift()!
+        if (descendants.has(current) || current === targetSaveId) continue
+        descendants.add(current)
+        for (const child of childrenByParent.get(current) ?? []) {
+            queue.push(child)
+        }
+    }
+
+    for (const slot of slots) {
+        const saveId = slot.manifest.saveId
+        if (saveId === targetSaveId) continue
+        if (saveId.startsWith('__risubard_')) continue
+
+        if (ancestors.has(saveId)) {
+            if (!slot.manifest.isMainPath && slot.manifest.nodeTag === 'main') continue
+            const { isMainPath: _removed, ...rest } = slot.manifest
+            await writeManifestAtomically(fileSystem, slot.manifestPath, {
+                ...rest,
+                nodeTag: 'main',
+            })
+            continue
+        }
+
+        if (descendants.has(saveId)) {
+            if (!slot.manifest.isMainPath) continue
+            const { isMainPath: _removed, ...next } = slot.manifest
+            await writeManifestAtomically(fileSystem, slot.manifestPath, next)
+            continue
+        }
+
+        if (!slot.manifest.isMainPath && slot.manifest.nodeTag !== 'main') continue
+        const next: StoredMemorySaveManifest = { ...slot.manifest }
+        delete next.isMainPath
+        if (next.nodeTag === 'main') delete next.nodeTag
         await writeManifestAtomically(fileSystem, slot.manifestPath, next)
     }
 }
@@ -525,7 +580,7 @@ export async function createMemorySaveSlot(input: {
             action: 'finalize',
         }, { fileSystem })
         if (isMainPath) {
-            await clearOtherMainPathFlags(
+            await syncMainPathChain(
                 fileSystem, input.userDataDirectory, input.characterId,
                 sourceChatId, saveId
             )
@@ -737,7 +792,7 @@ export async function updateMemorySaveSlotMeta(input: {
     }
     await writeManifestAtomically(fileSystem, saved.manifestPath, next)
     if (input.isMainPath === true) {
-        await clearOtherMainPathFlags(
+        await syncMainPathChain(
             fileSystem, input.userDataDirectory, input.characterId,
             saved.manifest.sourceChatId, saved.manifest.saveId
         )

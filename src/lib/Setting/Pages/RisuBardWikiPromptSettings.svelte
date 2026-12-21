@@ -27,7 +27,18 @@
     import RisuBardWikiPromptV1Editor from './RisuBardWikiPromptV1Editor.svelte'
     import RisuBardWikiPromptV2Workspace from './RisuBardWikiPromptV2Workspace.svelte'
 
+    let {
+        embedded = false,
+        onFullWidthChange,
+    }: {
+        embedded?: boolean
+        onFullWidthChange?: (fullWidth: boolean) => void
+    } = $props()
+
     let activeTab = $state(0)
+    $effect(() => {
+        onFullWidthChange?.(activeTab === 2)
+    })
     let choosingPreset = $state(false)
     let renaming = $state(false)
     let selectedPresetFolder = $state<string | null | undefined>(undefined)
@@ -126,19 +137,17 @@
     }
 </script>
 
-<SettingPage
-    title={language.risuBardWikiPrompt.title}
-    description={language.risuBardWikiPrompt.description}
-    fullWidth={activeTab === 2}
->
-    {#snippet headerActions()}
-        <PresetHeader
-            compact
-            label={language.risuBardWikiPrompt.activePreset}
-            activeName={activePreset?.name ?? '—'}
-            onManage={openPresetList}
-        />
-    {/snippet}
+{#snippet promptBody()}
+    {#if embedded}
+        <div class="embedded-preset-bar">
+            <PresetHeader
+                compact
+                label={language.risuBardWikiPrompt.activePreset}
+                activeName={activePreset?.name ?? '—'}
+                onManage={openPresetList}
+            />
+        </div>
+    {/if}
 
     <SettingTabs
         tabs={[
@@ -147,7 +156,7 @@
             { label: language.promptV2.tab, value: 2 },
         ]}
         bind:selected={activeTab}
-        variant="prominent"
+        variant={embedded ? 'default' : 'prominent'}
     />
 
     {#if activePreset && activeTab === 2}
@@ -185,7 +194,29 @@
     {/if}
 
     <RisuBardWikiPromptReferenceSheet bind:open={promptingHelpOpen} />
-</SettingPage>
+{/snippet}
+
+{#if embedded}
+    <div class="wiki-prompt-embedded" class:wiki-prompt-embedded--fill={activeTab === 2}>
+        {@render promptBody()}
+    </div>
+{:else}
+    <SettingPage
+        title={language.risuBardWikiPrompt.title}
+        description={language.risuBardWikiPrompt.description}
+        fullWidth={activeTab === 2}
+    >
+        {#snippet headerActions()}
+            <PresetHeader
+                compact
+                label={language.risuBardWikiPrompt.activePreset}
+                activeName={activePreset?.name ?? '—'}
+                onManage={openPresetList}
+            />
+        {/snippet}
+        {@render promptBody()}
+    </SettingPage>
+{/if}
 
 <ShDialog bind:open={choosingPreset} size="xl" tier="base" closeOnEscape closeOnOutsideClick={false}>
     {#snippet title()}{language.risuBardWikiPrompt.title}{/snippet}
@@ -232,6 +263,9 @@
 </ShDialog>
 
 <style>
+    .wiki-prompt-embedded { display: flex; flex-direction: column; min-width: 0; }
+    .wiki-prompt-embedded--fill { flex: 1; min-height: 0; overflow: hidden; }
+    .embedded-preset-bar { margin-bottom: .75rem; }
     .basic-panel { border: 1px solid var(--settings-border, var(--risu-theme-darkborderc)); border-radius: var(--settings-radius, var(--risu-radius-xl)); background: var(--settings-surface, var(--risu-theme-bgcolor)); }
     .picker-toolbar { display: flex; align-items: center; gap: .25rem; }
     .picker-toolbar :global(.rename-on) { color: var(--risu-theme-textcolor); background: color-mix(in srgb, var(--risu-theme-selected) 55%, transparent); }

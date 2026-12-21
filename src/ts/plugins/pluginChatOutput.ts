@@ -218,3 +218,17 @@ export async function readInlayWithPermission<T>(
     }
     return await read()
 }
+
+export async function createInlayWithPermission<TInput>(
+    parseInput: () => TInput,
+    hasPermission: () => Promise<boolean>,
+    create: (input: TInput) => Promise<string>,
+): Promise<string | null> {
+    // Validate input before requesting permission so feature-detection probes
+    // like `createInlay(null)` fail with a validation error instead of opening a dialog.
+    const parsed = parseInput()
+    if (!await hasPermission()) {
+        return null
+    }
+    return await create(parsed)
+}

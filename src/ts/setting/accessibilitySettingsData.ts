@@ -8,6 +8,8 @@ import type { SettingItem } from './types';
 import { getCurrentChat, getDatabase, ensureChatOwnsToggleValues, loadTogglesFromChat } from '../storage/database.svelte';
 import { MAX_CHAT_PAGE_SIZE, MIN_CHAT_PAGE_SIZE } from '../chatPagination';
 
+import { risuBardChatConvenienceItems } from './risuBardCommonSettingsData';
+
 export const accessibilitySettingsItems: SettingItem[] = [
     // Checkboxes
     {
@@ -373,16 +375,27 @@ export const accessibilityEditingItems = pick([
     'acc.showInputActionBar',
 ]);
 
-export const accessibilityScrollItems = pick([
-    'acc.preserveChatScrollPosition',
-    'acc.autoScrollToNewMessage',
-    'acc.alwaysScrollToNewMessage',
-    'acc.newMessageButtonStyle',
-    'acc.nodeOnlyScrollButtonType',
-    'acc.pinChatScrollNavigator',
-    'acc.chatScrollNavigatorOffset',
-    'acc.chatPageSize',
-]);
+export const accessibilityScrollItems = [
+    ...pick([
+        'acc.preserveChatScrollPosition',
+        'acc.autoScrollToNewMessage',
+        'acc.alwaysScrollToNewMessage',
+        'acc.newMessageButtonStyle',
+        'acc.nodeOnlyScrollButtonType',
+        'acc.pinChatScrollNavigator',
+        'acc.chatScrollNavigatorOffset',
+        'acc.chatPageSize',
+    ]),
+    {
+        id: 'adv.scrollToActive',
+        type: 'check' as const,
+        labelKey: 'enableScrollToActiveChar',
+        bindKey: 'enableScrollToActiveChar' as const,
+        helpKey: 'enableScrollToActiveChar',
+        classes: 'mt-4',
+        keywords: ['scroll', 'active', 'character', '스크롤', '활성', '캐릭터', '활성 캐릭터'],
+    },
+];
 
 export const accessibilitySidebarItems = pick([
     'acc.showMenuChatList',
@@ -395,16 +408,19 @@ export const accessibilitySidebarItems = pick([
     'acc.showPersonaInSidebar',
 ]);
 
-export const accessibilityOtherItems = pick([
-    'acc.botSettingAtStart',
-    'acc.goCharacterOnImport',
-    'acc.createFolderOnBranch',
-    'acc.localActivationInGlobalLorebook',
-    'acc.requestInfoInsideChat',
-    'acc.inlayErrorResponse',
-    'acc.bulkEnabling',
-    'acc.showTranslationLoading',
-    'acc.disableMobileDragDrop',
-    'acc.disableToggleBinding',
-    'acc.moveInsteadOfCopyOnCMPConvert',
-]);
+export const accessibilityOtherItems = [
+    ...risuBardChatConvenienceItems,
+    ...pick([
+        'acc.botSettingAtStart',
+        'acc.goCharacterOnImport',
+        'acc.createFolderOnBranch',
+        'acc.localActivationInGlobalLorebook',
+        'acc.requestInfoInsideChat',
+        'acc.inlayErrorResponse',
+        'acc.bulkEnabling',
+        'acc.showTranslationLoading',
+        'acc.disableMobileDragDrop',
+        'acc.disableToggleBinding',
+        'acc.moveInsteadOfCopyOnCMPConvert',
+    ]),
+];

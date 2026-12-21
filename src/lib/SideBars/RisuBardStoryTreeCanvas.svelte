@@ -8,7 +8,6 @@
         CrosshairIcon,
         FlagIcon,
         FoldHorizontalIcon,
-        FolderXIcon,
         GitBranchIcon,
         GitBranchPlusIcon,
         HandIcon,
@@ -36,9 +35,13 @@
         StoryNodeTag,
     } from 'src/ts/risubard/memorySaveSlots'
     import {
+        STORY_TREE_CHAIN_EXPAND_LIMITS,
         STORY_TREE_LIVE_NODE_ID,
         buildStoryTreeLayout,
         getStoryTreeNodeDimensions,
+        parseStoryTreeChainExpandLimit,
+        selectLinearChainExpandNodeIds,
+        type StoryTreeChainExpandLimit,
         type StoryTreeNodeShape,
     } from 'src/ts/risubard/storyTreeLayout'
     import {
@@ -46,6 +49,7 @@
         STORY_NODE_TAG_LABELS,
         findNodeDescendants,
         isTreeNodeSlot,
+        needsMainPathSync,
         resolveNodeDisplayName,
     } from 'src/ts/risubard/storyTreeState'
     import ShButton from '../UI/GUI/ShButton.svelte'
@@ -110,6 +114,7 @@
 
     const NODE_SHAPE_STORAGE_KEY = 'risubard.storyTree.nodeShape'
     const COLLAPSE_LINEAR_STORAGE_KEY = 'risubard.storyTree.collapseLinearChains'
+    const CHAIN_EXPAND_LIMIT_STORAGE_KEY = 'risubard.storyTree.chainExpandLimit'
     function readInitialNodeShape(): StoryTreeNodeShape {
         try {
             return localStorage.getItem(NODE_SHAPE_STORAGE_KEY) === 'portrait' ? 'portrait' : 'square'
@@ -122,6 +127,13 @@
             return localStorage.getItem(COLLAPSE_LINEAR_STORAGE_KEY) === 'true'
         } catch {
             return false
+        }
+    }
+    function readInitialChainExpandLimit(): StoryTreeChainExpandLimit {
+        try {
+            return parseStoryTreeChainExpandLimit(localStorage.getItem(CHAIN_EXPAND_LIMIT_STORAGE_KEY))
+        } catch {
+            return 10
         }
     }
 
@@ -149,9 +161,20 @@
             // Ignore storage failures in private or restricted contexts.
         }
     }
-    let expandedChainIds = $state<Set<string>>(new Set())
+    let chainExpandLimit = $state<StoryTreeChainExpandLimit>(readInitialChainExpandLimit())
+    function setChainExpandLimit(next: StoryTreeChainExpandLimit): void {
+        if (chainExpandLimit === next) return
+        chainExpandLimit = next
+        try {
+            localStorage.setItem(CHAIN_EXPAND_LIMIT_STORAGE_KEY, String(next))
+        } catch {
+            // Ignore storage failures in private or restricted contexts.
+        }
+    }
+    let expandedLinearNodeIds = $state<Set<string>>(new Set())
     let selectionMode = $state(false)
     let reparentSourceId = $state('')
+    let subtreeDeletePreviewRootId = $state('')
     let helpOpen = $state(false)
     let multiSelectedIds = $state<Set<string>>(new Set())
     let marqueeRect = $state<{ left: number; top: number; width: number; height: number } | null>(null)
@@ -182,7 +205,7 @@
         tagFilter,
         collapsedBranchIds,
         collapseLinearChains,
-        expandedChainIds,
+        expandedLinearNodeIds,
         siblingOrder,
         nodeShape,
     }))
@@ -208,6 +231,13 @@
         const invalid = findNodeDescendants(slots.filter(isTreeNodeSlot), reparentSourceId)
         invalid.add(reparentSourceId)
         return invalid
+    })
+
+    const subtreeDeletePreviewIds = $derived.by(() => {
+        if (!subtreeDeletePreviewRootId) return new Set<string>()
+        const ids = findNodeDescendants(slots.filter(isTreeNodeSlot), subtreeDeletePreviewRootId)
+        ids.add(subtreeDeletePreviewRootId)
+        return ids
     })
 
     const hasCollapsedItems = $derived(
@@ -292,6 +322,12 @@
     })
 
     $effect(() => {
+        if (subtreeDeletePreviewRootId && (selectedId !== subtreeDeletePreviewRootId || selectionMode || Boolean(reparentSourceId))) {
+            subtreeDeletePreviewRootId = ''
+        }
+    })
+
+    $effect(() => {
         const nextId = selectedNodeSlot?.saveId ?? ''
         cornerMemoTargetId = nextId
         cornerMemoDraft = selectedNodeSlot?.memo ?? ''
@@ -357,7 +393,7 @@
         const patch: { nodeTag?: StoryNodeTag | null; isMainPath?: boolean } = {}
         if (tag === 'main') {
             if (target.slot.nodeTag !== 'main') patch.nodeTag = 'main'
-            if (!target.slot.isMainPath) patch.isMainPath = true
+            if (!target.slot.isMainPath || needsMainPathSync(slots, nodeId)) patch.isMainPath = true
         } else if (tag === 'branch') {
             if (target.slot.nodeTag !== 'branch') patch.nodeTag = 'branch'
             if (target.slot.isMainPath) patch.isMainPath = false
@@ -479,21 +515,23 @@
         collapsedBranchIds = next
     }
 
-    function expandChain(chainId: string): void {
-        const next = new Set(expandedChainIds)
-        next.add(chainId)
-        expandedChainIds = next
+    function expandChain(collapsedNodeIds: readonly string[]): void {
+        const toExpand = selectLinearChainExpandNodeIds(collapsedNodeIds, chainExpandLimit)
+        if (toExpand.length === 0) return
+        const next = new Set(expandedLinearNodeIds)
+        for (const id of toExpand) next.add(id)
+        expandedLinearNodeIds = next
     }
 
     function toggleLinearChainMode(): void {
         setCollapseLinearChains(!collapseLinearChains)
-        expandedChainIds = new Set()
+        expandedLinearNodeIds = new Set()
     }
 
     function expandAll(): void {
         collapsedBranchIds = new Set()
         setCollapseLinearChains(false)
-        expandedChainIds = new Set()
+        expandedLinearNodeIds = new Set()
     }
 
     function clampZoom(value: number): number {
@@ -689,36 +727,57 @@
                 </button>
             {/each}
         </div>
-        <div
-            class="tree-shape-toggle"
-            role="group"
-            aria-label="노드 형태"
-            data-story-tree-shape-toggle
-        >
-            <button
-                type="button"
-                data-story-tree-shape="square"
-                class="tree-shape-toggle__btn"
-                class:tree-shape-toggle__btn--active={nodeShape === 'square'}
-                aria-pressed={nodeShape === 'square'}
-                aria-label="정사각형 노드 (1:1)"
-                title="정사각형 노드 (1:1)"
-                onclick={() => setNodeShape('square')}
+        <div class="tree-filter-bar__controls">
+            <label
+                class="tree-expand-limit"
+                title="접힌 중간 노드를 한 번에 펼칠 최대 개수 (최근 턴부터)"
             >
-                <SquareIcon size={12} /><span>1:1</span>
-            </button>
-            <button
-                type="button"
-                data-story-tree-shape="portrait"
-                class="tree-shape-toggle__btn"
-                class:tree-shape-toggle__btn--active={nodeShape === 'portrait'}
-                aria-pressed={nodeShape === 'portrait'}
-                aria-label="3:4 직사각형 노드"
-                title="3:4 직사각형 노드 (좁고 컴팩트)"
-                onclick={() => setNodeShape('portrait')}
+                <span class="tree-expand-limit__label">노드 펼치기 제한</span>
+                <select
+                    class="tree-expand-limit__select"
+                    data-story-tree-expand-limit
+                    aria-label="노드 펼치기 제한"
+                    value={String(chainExpandLimit)}
+                    onchange={(event) => {
+                        setChainExpandLimit(parseStoryTreeChainExpandLimit(event.currentTarget.value))
+                    }}
+                >
+                    {#each STORY_TREE_CHAIN_EXPAND_LIMITS as limit}
+                        <option value={String(limit)}>{limit === 'all' ? '전체' : `${limit}개`}</option>
+                    {/each}
+                </select>
+            </label>
+            <div
+                class="tree-shape-toggle"
+                role="group"
+                aria-label="노드 형태"
+                data-story-tree-shape-toggle
             >
-                <RectangleVerticalIcon size={12} /><span>3:4</span>
-            </button>
+                <button
+                    type="button"
+                    data-story-tree-shape="square"
+                    class="tree-shape-toggle__btn"
+                    class:tree-shape-toggle__btn--active={nodeShape === 'square'}
+                    aria-pressed={nodeShape === 'square'}
+                    aria-label="정사각형 노드 (1:1)"
+                    title="정사각형 노드 (1:1)"
+                    onclick={() => setNodeShape('square')}
+                >
+                    <SquareIcon size={12} /><span>1:1</span>
+                </button>
+                <button
+                    type="button"
+                    data-story-tree-shape="portrait"
+                    class="tree-shape-toggle__btn"
+                    class:tree-shape-toggle__btn--active={nodeShape === 'portrait'}
+                    aria-pressed={nodeShape === 'portrait'}
+                    aria-label="3:4 직사각형 노드"
+                    title="3:4 직사각형 노드 (좁고 컴팩트)"
+                    onclick={() => setNodeShape('portrait')}
+                >
+                    <RectangleVerticalIcon size={12} /><span>3:4</span>
+                </button>
+            </div>
         </div>
     </div>
 
@@ -732,6 +791,7 @@
                 <span><strong>선택 모드</strong> 손 아이콘 클릭 후 다중 선택 및 일괄 삭제</span>
                 <span><strong>같은 턴 리롤</strong> 부모 아래 형제 분기로 자동 분기</span>
                 <span><strong>노드 뒤 저장 / 연결 변경</strong> 노드 클릭 후 하위 분기 저장 또는 부모 재연결</span>
+                <span><strong>삭제</strong> 단일 삭제 또는 하위 전체 삭제로 뒤의 노드까지 일괄 삭제</span>
             </div>
             <button type="button" class="node-popover__close" aria-label="도움말 닫기" onclick={() => { helpOpen = false }}>
                 <XIcon size={13} />
@@ -973,16 +1033,21 @@
                             </button>
                         </div>
                     {:else if node.isChainSummary && node.chainId}
+                        {@const collapsedCount = node.collapsedNodeIds?.length ?? 0}
+                        {@const stepCount = chainExpandLimit === 'all' ? collapsedCount : Math.min(collapsedCount, chainExpandLimit)}
                         <button
                             type="button"
                             data-story-node={node.id}
                             data-story-chain-expand={node.chainId}
                             class="tree-node tree-node--chain"
+                            class:tree-node--delete-preview={Boolean(node.collapsedNodeIds?.some((id) => subtreeDeletePreviewIds.has(id)))}
                             style={`left:${node.x - 29}px;top:${node.y - 22}px;width:58px;height:44px;`}
-                            title={`접힌 중간 저장 ${node.collapsedNodeIds?.length ?? 0}개 펼치기`}
-                            onclick={() => expandChain(node.chainId!)}
+                            title={stepCount < collapsedCount
+                                ? `접힌 중간 저장 ${collapsedCount}개 중 최근 ${stepCount}개 펼치기`
+                                : `접힌 중간 저장 ${collapsedCount}개 펼치기`}
+                            onclick={() => expandChain(node.collapsedNodeIds ?? [])}
                         >
-                            <strong class="tree-node__chain-count">+{node.collapsedNodeIds?.length ?? 0}</strong>
+                            <strong class="tree-node__chain-count">+{collapsedCount}</strong>
                             <span class="tree-node__chain-sub">펼치기</span>
                         </button>
                     {:else if node.slot}
@@ -1087,6 +1152,7 @@
                                     class:tree-node--tag-side={effectiveTag === 'side'}
                                     class:tree-node--tag-ending={effectiveTag === 'ending'}
                                     class:tree-node--tag-bad={effectiveTag === 'bad_ending'}
+                                    class:tree-node--delete-preview={subtreeDeletePreviewIds.has(node.id)}
                                     onpointerdown={(event) => event.stopPropagation()}
                                 >
                                     <div class="tree-node__head">
@@ -1149,6 +1215,7 @@
                                     class:tree-node--tag-side={effectiveTag === 'side'}
                                     class:tree-node--tag-ending={effectiveTag === 'ending'}
                                     class:tree-node--tag-bad={effectiveTag === 'bad_ending'}
+                                    class:tree-node--delete-preview={subtreeDeletePreviewIds.has(node.id)}
                                     title={reparentSourceId
                                         ? (reparentInvalidIds.has(node.id) ? '이 노드에는 연결할 수 없습니다' : `클릭해 T${node.slot.turnCount} 뒤에 연결`)
                                         : `T${node.slot.turnCount} - ${display.label}${display.isInherited ? ' (상속)' : ''}`}
@@ -1297,12 +1364,15 @@
                                         </button>
                                     {/if}
                                     {#if onDeleteNode}
+                                        <span class="tree-node-quick__divider" aria-hidden="true"></span>
                                         <button
                                             type="button"
                                             data-story-node-quick-delete={node.id}
                                             class="tree-node-quick__btn tree-node-quick__btn--delete"
                                             aria-label="이 노드만 삭제"
-                                            title="이 노드만 삭제"
+                                            title={descendants.size > 0
+                                                ? '삭제 옵션 열기 (이 노드만 삭제 / 하위 전체 삭제)'
+                                                : '이 노드만 삭제'}
                                             disabled={busy}
                                             onclick={(event) => { event.stopPropagation(); onDeleteNode?.(node.id, 'single') }}
                                         >
@@ -1312,13 +1382,22 @@
                                             <button
                                                 type="button"
                                                 data-story-node-delete-subtree={node.id}
-                                                class="tree-node-quick__btn tree-node-quick__btn--delete"
-                                                aria-label={`하위 분기 삭제 (${descendants.size + 1})`}
-                                                title={`하위 분기 삭제 (${descendants.size + 1})`}
+                                                class="tree-node-quick__btn tree-node-quick__btn--delete tree-node-quick__btn--delete-subtree"
+                                                aria-label={`이 노드와 하위 노드 ${descendants.size}개 모두 삭제 (총 ${descendants.size + 1}개)`}
+                                                title={`이 노드와 뒤의 하위 노드 ${descendants.size}개 모두 삭제 (총 ${descendants.size + 1}개)`}
                                                 disabled={busy}
-                                                onclick={(event) => { event.stopPropagation(); onDeleteNode?.(node.id, 'subtree') }}
+                                                onmouseenter={() => { subtreeDeletePreviewRootId = node.id }}
+                                                onmouseleave={() => { if (subtreeDeletePreviewRootId === node.id) subtreeDeletePreviewRootId = '' }}
+                                                onfocus={() => { subtreeDeletePreviewRootId = node.id }}
+                                                onblur={() => { if (subtreeDeletePreviewRootId === node.id) subtreeDeletePreviewRootId = '' }}
+                                                onclick={(event) => {
+                                                    event.stopPropagation()
+                                                    subtreeDeletePreviewRootId = ''
+                                                    onDeleteNode?.(node.id, 'subtree')
+                                                }}
                                             >
-                                                <FolderXIcon size={15} />
+                                                <Trash2Icon size={13} />
+                                                <span>하위 전체 ({descendants.size + 1})</span>
                                             </button>
                                         {/if}
                                     {/if}
@@ -1420,6 +1499,54 @@
         flex-wrap: wrap;
         align-items: center;
         gap: .28rem;
+    }
+    .tree-filter-bar__controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: .35rem;
+    }
+    .tree-expand-limit {
+        display: inline-flex;
+        align-items: center;
+        gap: .28rem;
+        padding: .1rem .1rem .1rem .48rem;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--color-bgcolor) 55%, var(--color-darkbg));
+        transition: border-color 120ms ease;
+    }
+    .tree-expand-limit:hover,
+    .tree-expand-limit:focus-within {
+        border-color: var(--color-borderc);
+    }
+    .tree-expand-limit__label {
+        color: var(--color-textcolor2);
+        font-size: .64rem;
+        font-weight: 600;
+        line-height: 1.2;
+        white-space: nowrap;
+    }
+    .tree-expand-limit__select {
+        border: 0;
+        border-radius: 999px;
+        padding: .14rem .42rem;
+        background: color-mix(in srgb, var(--color-primary) 20%, var(--color-darkbg));
+        color: var(--color-textcolor);
+        font-size: .64rem;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.2;
+        cursor: pointer;
+        color-scheme: dark;
+        outline: none;
+    }
+    .tree-expand-limit__select:focus-visible {
+        box-shadow: 0 0 0 1.5px var(--color-primary);
+    }
+    .tree-expand-limit__select option {
+        background: var(--color-darkbg);
+        color: var(--color-textcolor);
     }
     .tree-shape-toggle {
         display: inline-flex;
@@ -1697,6 +1824,7 @@
         align-items: center;
         gap: .2rem;
         padding: .22rem .3rem;
+        white-space: nowrap;
         transform: translateX(-50%);
         border: 1px solid var(--color-borderc);
         border-radius: 999px;
@@ -1757,6 +1885,23 @@
     }
     .tree-node-quick__btn--delete:hover {
         background: color-mix(in srgb, var(--color-danger) 22%, transparent);
+        color: var(--color-danger);
+    }
+    .tree-node-quick__btn--delete-subtree {
+        display: inline-flex;
+        width: auto;
+        padding: 0 .52rem;
+        gap: .24rem;
+        background: color-mix(in srgb, var(--color-danger) 14%, transparent);
+        color: var(--color-danger);
+        font-size: .66rem;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+    }
+    .tree-node-quick__btn--delete-subtree:hover,
+    .tree-node-quick__btn--delete-subtree:focus-visible {
+        background: color-mix(in srgb, var(--color-danger) 28%, transparent);
         color: var(--color-danger);
     }
     .node-popover {
@@ -1992,6 +2137,11 @@
     .tree-node--selected {
         border-color: var(--color-primary);
         background: color-mix(in srgb, var(--color-primary) 18%, var(--color-darkbg));
+    }
+    .tree-node--delete-preview {
+        border-color: var(--color-danger);
+        background: color-mix(in srgb, var(--color-danger) 16%, var(--color-darkbg));
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-danger) 35%, transparent);
     }
     .tree-node--dimmed {
         opacity: .26;

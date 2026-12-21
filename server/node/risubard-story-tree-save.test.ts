@@ -209,6 +209,68 @@ describe('Story Tree schemaVersion 3 save store and tree operations', () => {
         })).rejects.toThrow(/cycle/i)
     })
 
+    test('propagates main tag across the entire ancestor line and clears stale main tags on divergent branches', async () => {
+        const root = await createRoot()
+        const msgs = [{ role: 'char', chatId: 'm-1', data: '시작' }]
+        await createMemorySaveSlot({
+            userDataDirectory: root, characterId: 'char-1', sourceChatId: 'chat-main',
+            saveId: 't7', storageSchema: 3, sourceChatName: '시작', turnCount: 7,
+            nodeTag: 'main', isMainPath: true, chatBytes: packChat(msgs),
+        })
+        await createMemorySaveSlot({
+            userDataDirectory: root, characterId: 'char-1', sourceChatId: 'chat-main',
+            saveId: 't10', storageSchema: 3, sourceChatName: '갈림길', turnCount: 10,
+            parentSaveId: 't7', nodeTag: 'main', chatBytes: packChat(msgs),
+        })
+        await createMemorySaveSlot({
+            userDataDirectory: root, characterId: 'char-1', sourceChatId: 'chat-main',
+            saveId: 't11-mirko', storageSchema: 3, sourceChatName: '미르코', turnCount: 11,
+            parentSaveId: 't10', nodeTag: 'main', isMainPath: true, chatBytes: packChat(msgs),
+        })
+        await createMemorySaveSlot({
+            userDataDirectory: root, characterId: 'char-1', sourceChatId: 'chat-main',
+            saveId: 't12-side', storageSchema: 3, sourceChatName: '사이드', turnCount: 12,
+            parentSaveId: 't11-mirko', nodeTag: 'side', chatBytes: packChat(msgs),
+        })
+        await createMemorySaveSlot({
+            userDataDirectory: root, characterId: 'char-1', sourceChatId: 'chat-main',
+            saveId: 't11-upper', storageSchema: 3, sourceChatName: '상단1', turnCount: 11,
+            parentSaveId: 't10', nodeTag: 'branch', chatBytes: packChat(msgs),
+        })
+        await createMemorySaveSlot({
+            userDataDirectory: root, characterId: 'char-1', sourceChatId: 'chat-main',
+            saveId: 't13', storageSchema: 3, sourceChatName: '상단2', turnCount: 13,
+            parentSaveId: 't11-upper', nodeTag: 'branch', chatBytes: packChat(msgs),
+        })
+        await createMemorySaveSlot({
+            userDataDirectory: root, characterId: 'char-1', sourceChatId: 'chat-main',
+            saveId: 't15', storageSchema: 3, sourceChatName: '현재', turnCount: 15,
+            parentSaveId: 't13', nodeTag: 'branch', chatBytes: packChat(msgs),
+        })
+
+        // Selecting t15 as main must promote t7 -> t10 -> t11-upper -> t13 -> t15 to main
+        // and demote divergent t11-mirko while preserving t12-side
+        await updateMemorySaveSlotMeta({
+            userDataDirectory: root, characterId: 'char-1', saveId: 't15',
+            nodeTag: 'main', isMainPath: true,
+        })
+
+        const all = await listMemorySaveSlots({
+            userDataDirectory: root, characterId: 'char-1', sourceChatId: 'chat-main',
+        })
+        const byId = new Map(all.map((slot) => [slot.saveId, slot]))
+        expect(byId.get('t7')?.nodeTag).toBe('main')
+        expect(byId.get('t10')?.nodeTag).toBe('main')
+        expect(byId.get('t11-upper')?.nodeTag).toBe('main')
+        expect(byId.get('t13')?.nodeTag).toBe('main')
+        expect(byId.get('t15')?.nodeTag).toBe('main')
+        expect(byId.get('t15')?.isMainPath).toBe(true)
+
+        expect(byId.get('t11-mirko')?.isMainPath).toBeUndefined()
+        expect(byId.get('t11-mirko')?.nodeTag).toBeUndefined()
+        expect(byId.get('t12-side')?.nodeTag).toBe('side')
+    })
+
     test('deletes single intermediate node with child reparenting and deletes subtrees with blob GC', async () => {
         const root = await createRoot()
         const base = [{ role: 'char', chatId: 'm-0', data: '공통' }]
