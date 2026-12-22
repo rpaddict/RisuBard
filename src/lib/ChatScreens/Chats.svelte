@@ -70,6 +70,7 @@
             memoryConfirmed?: boolean
             canonicalReceipt?: Message['risubardCanonicalReceipt']
         }) => void
+        updateTotalLength?: (totalLength: number) => void
     }
     let mountInstances: Map<number, ChatInstance> = new Map();
 
@@ -227,6 +228,7 @@
                     memoryConfirmed: message.risubardMemoryConfirmed === true,
                     canonicalReceipt: message.risubardCanonicalReceipt,
                 })
+                mountInstances.get(currentHash)?.updateTotalLength?.(messages.length)
             }
             nextHash = currentHash;
 

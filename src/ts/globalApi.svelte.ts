@@ -624,10 +624,15 @@ export async function saveDb() {
         pluginCustomStorage: false
     }
 
-    let encoder = new RisuSaveEncoder()
-    await encoder.init(getDatabase(), {
-        compression: false
-    })
+    // Patch-capable runtimes only encode a full database.bin on fallback writes
+    // (built transiently below), so skip keeping a duplicate encoded DB in RAM.
+    let encoder: RisuSaveEncoder | null = null
+    if (!supportsPatchSync) {
+        encoder = new RisuSaveEncoder()
+        await encoder.init(getDatabase(), {
+            compression: false
+        })
+    }
 
     let patcher = new RisuSavePatcher()
     // set() advances the patch baseline before transport acknowledges it.
@@ -643,7 +648,7 @@ export async function saveDb() {
         patchSyncBaseline = null
     }
 
-    let acknowledgedDb = supportsPatchSync ? patcher.snapshot() : null
+    let acknowledgedDb = supportsPatchSync ? patcher.structuralSnapshot() : null
     const liveChatMetadataBaseline: LiveChatMetadataBaseline = new Map()
     let liveRevision: string | undefined
     let lastLiveError = ''
@@ -1203,13 +1208,16 @@ export async function saveDb() {
             }
             setDatabase(mergedDb)
 
-            encoder = new RisuSaveEncoder()
-            await encoder.init(getDatabase(), {
-                compression: false
-            })
             if (supportsPatchSync) {
+                encoder = null
                 patcher = new RisuSavePatcher()
                 await patcher.init(mergedBaseline)
+            }
+            else {
+                encoder = new RisuSaveEncoder()
+                await encoder.init(getDatabase(), {
+                    compression: false
+                })
             }
         }
         requeueTrackedChanges(toSave)
@@ -1512,17 +1520,27 @@ export async function saveDb() {
             // successful patch saves. Rebuild only on the uncommon full-write
             // path so the encoder includes every patch accepted since its last
             // use. Non-patch runtimes keep the incremental encoder path.
+            let encoded: ReturnType<RisuSaveEncoder['encode']>
             if (supportsPatchSync) {
-                encoder = new RisuSaveEncoder()
-                await encoder.init(db, {
+                const fullEncoder = new RisuSaveEncoder()
+                await fullEncoder.init(db, {
                     compression: false,
                     skipRemoteSavingOnCharacters: false,
                 })
+                encoded = fullEncoder.encode()
             }
             else {
-                await encoder.set(db, safeStructuredClone(toSave))
+                if (!encoder) {
+                    encoder = new RisuSaveEncoder()
+                    await encoder.init(db, {
+                        compression: false,
+                    })
+                }
+                else {
+                    await encoder.set(db, safeStructuredClone(toSave))
+                }
+                encoded = encoder.encode()
             }
-            const encoded = encoder.encode()
             if (!encoded) {
                 await sleep(1000)
                 return 'noop'
@@ -1728,11 +1746,13 @@ export async function saveDb() {
         }
         changed = false
         if (requiresFullEncoderReload.state) {
-            encoder = new RisuSaveEncoder()
-            await encoder.init(getDatabase(), {
-                compression: false,
-                skipRemoteSavingOnCharacters: false
-            })
+            if (!supportsPatchSync) {
+                encoder = new RisuSaveEncoder()
+                await encoder.init(getDatabase(), {
+                    compression: false,
+                    skipRemoteSavingOnCharacters: false
+                })
+            }
             requiresFullEncoderReload.state = false
         }
         await triggerSave()

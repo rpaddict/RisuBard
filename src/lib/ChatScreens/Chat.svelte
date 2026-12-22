@@ -158,6 +158,15 @@
         canonicalReceipt = state.canonicalReceipt
     }
 
+    export function updateTotalLength(nextTotalLength: number) {
+        if (totalLength === nextTotalLength) return
+        const prevTotalLength = totalLength
+        totalLength = nextTotalLength
+        if (idx >= 0 && !editMode && !renderRawStreaming && (idx > prevTotalLength - 6 || idx > nextTotalLength - 6)) {
+            updateDisplayedMessage()
+        }
+    }
+
     async function rm(){
         const messages = DBState.db.characters[selIdState.selId].chats[DBState.db.characters[selIdState.selId].chatPage].message
         const cascadeCount = messages.length - idx

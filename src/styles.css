@@ -498,6 +498,9 @@ body {
 html,
 body {
   height: var(--risu-height-size);
+  /* Block mobile pull-to-refresh when dragging outside inner scroll containers
+     (e.g. composer area or headers) without interfering with horizontal gestures. */
+  overscroll-behavior-y: contain;
 }
 
 .chattext p {
