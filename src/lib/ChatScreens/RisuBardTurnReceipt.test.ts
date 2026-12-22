@@ -21,9 +21,8 @@ describe('per-assistant canonical turn receipt', () => {
         expect(receipt).not.toContain('undo(change.documentId)')
         expect(receipt).not.toContain('undoConflict')
         expect(chat).toContain('role === \'char\' && canonicalReceipt')
-        expect(chats).toContain(
-            'canonicalReceipt: message.risubardCanonicalReceipt'
-        )
+        expect(chats).toContain('const canonicalReceipt = message.risubardCanonicalReceipt')
+        expect(chats).toContain('canonicalReceipt,')
         expect(chats).toContain('JSON.stringify(message.risubardCanonicalReceipt')
         // A message mounted with a preserved reading position must still react to a later receipt,
         // so the effect reads it before the deferred mount.
