@@ -4,20 +4,17 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { DBState, selectedCharID } from '../stores.svelte'
 import { risuChatParser } from './parser.svelte'
 import {
-    beginCbsBenchmarkTurn,
-    endCbsBenchmarkTurn,
     ensureRapidCbsReady,
-    formatCbsBenchmarkMarkdown,
-    getCbsBenchmarkSnapshot,
-    resetCbsBenchmark,
+    getRapidCbsLoadStatus,
+    initRapidCbsOnStartup,
+    isLegacyJsCbsEnabled,
     resetRapidCbsEngineForTest,
-    setCbsCompatMode,
-    setCbsEngineMode,
+    shouldUseRapidCbs,
 } from './rapidCbs'
 
 const wasmPath = resolve(process.cwd(), 'node_modules/@panpka/rapidcbs/dist/rcbs.wasm')
 
-function createMockDb() {
+function createMockDb(useLegacyJsCbsParser = false) {
     const chat = {
         id: 'chat-1',
         name: 'Test Chat',
@@ -68,13 +65,14 @@ function createMockDb() {
         globalChatVariables: { world_mode: 'hard' },
         templateDefaultVariables: '',
         disableToggleBinding: false,
+        useLegacyJsCbsParser,
         modules: [],
         enabledModules: [],
     }
     return { db: db as any, chara: chara as any, chat: chat as any }
 }
 
-describe('RapidCBS integration and A/B benchmark', () => {
+describe('RapidCBS default engine integration', () => {
     beforeAll(async () => {
         const bytes = readFileSync(wasmPath)
         const ok = await ensureRapidCbsReady(bytes)
@@ -82,21 +80,30 @@ describe('RapidCBS integration and A/B benchmark', () => {
     })
 
     beforeEach(() => {
-        const { db } = createMockDb()
+        const { db } = createMockDb(false)
         DBState.db = db
         selectedCharID.set(0)
-        setCbsEngineMode('js')
-        setCbsCompatMode('compat')
-        resetCbsBenchmark()
     })
 
     afterEach(() => {
-        setCbsEngineMode('js')
-        resetCbsBenchmark()
+        DBState.db.useLegacyJsCbsParser = false
+    })
+
+    it('uses RapidCBS by default and respects the legacy JS fallback setting', () => {
+        const { db } = createMockDb(false)
+        DBState.db = db
+
+        expect(getRapidCbsLoadStatus()).toBe('ready')
+        expect(isLegacyJsCbsEnabled(db)).toBe(false)
+        expect(shouldUseRapidCbs('Hello {{user}}', { db })).toBe(true)
+
+        db.useLegacyJsCbsParser = true
+        expect(isLegacyJsCbsEnabled(db)).toBe(true)
+        expect(shouldUseRapidCbs('Hello {{user}}', { db })).toBe(false)
     })
 
     it('matches legacy risuChatParser output across core CBS templates', () => {
-        const { db, chara, chat } = createMockDb()
+        const { db, chara, chat } = createMockDb(false)
         DBState.db = db
 
         const cases: Array<{ template: string, args?: Parameters<typeof risuChatParser>[1] }> = [
@@ -117,7 +124,7 @@ describe('RapidCBS integration and A/B benchmark', () => {
         ]
 
         for (const testCase of cases) {
-            setCbsEngineMode('js')
+            db.useLegacyJsCbsParser = true
             const jsOut = risuChatParser(testCase.template, {
                 ...testCase.args,
                 db,
@@ -125,7 +132,7 @@ describe('RapidCBS integration and A/B benchmark', () => {
                 chat,
             })
 
-            setCbsEngineMode('rapidcbs')
+            db.useLegacyJsCbsParser = false
             const rapidOut = risuChatParser(testCase.template, {
                 ...testCase.args,
                 db,
@@ -138,17 +145,15 @@ describe('RapidCBS integration and A/B benchmark', () => {
     })
 
     it('applies chat variable mutations identically when runVar is enabled', () => {
-        const { db: dbJs, chara: charaJs, chat: chatJs } = createMockDb()
+        const { db: dbJs, chara: charaJs, chat: chatJs } = createMockDb(true)
         DBState.db = dbJs
-        setCbsEngineMode('js')
         const jsOut = risuChatParser(
             '{{setvar::hp::99}}{{setdefaultvar::shield::20}}{{getvar::hp}}/{{getvar::shield}}',
             { db: dbJs, chara: charaJs, chat: chatJs, runVar: true },
         )
 
-        const { db: dbRapid, chara: charaRapid, chat: chatRapid } = createMockDb()
+        const { db: dbRapid, chara: charaRapid, chat: chatRapid } = createMockDb(false)
         DBState.db = dbRapid
-        setCbsEngineMode('rapidcbs')
         const rapidOut = risuChatParser(
             '{{setvar::hp::99}}{{setdefaultvar::shield::20}}{{getvar::hp}}/{{getvar::shield}}',
             { db: dbRapid, chara: charaRapid, chat: chatRapid, runVar: true },
@@ -159,47 +164,34 @@ describe('RapidCBS integration and A/B benchmark', () => {
         expect(chatRapid.scriptstate.$shield).toBe(chatJs.scriptstate.$shield)
     })
 
-    it('records per-turn A/B benchmark metrics and safely falls back when needed', () => {
-        const { db, chara, chat } = createMockDb()
+    it('falls back safely to legacy JS for unsupported args and cleans obsolete benchmark keys', async () => {
+        const { db, chara, chat } = createMockDb(false)
         DBState.db = db
 
-        setCbsEngineMode('js')
-        const jsTurn = beginCbsBenchmarkTurn()
-        risuChatParser('Hello {{user}} from {{char}}', { db, chara, chat })
-        risuChatParser('{{calc::10+20}}', { db, chara, chat })
-        endCbsBenchmarkTurn(jsTurn, 0)
-
-        setCbsEngineMode('rapidcbs')
-        const rapidTurn = beginCbsBenchmarkTurn()
-        risuChatParser('Hello {{user}} from {{char}}', { db, chara, chat })
-        // Passing cbsConditions.lastMessageId triggers safe fallback to legacy JS.
-        const fallbackOut = risuChatParser('{{lastmessageid}}', {
+        expect(shouldUseRapidCbs('{{lastmessageid}}', {
+            db,
+            cbsConditions: { lastMessageId: 42 },
+        })).toBe(false)
+        expect(risuChatParser('{{lastmessageid}}', {
             db,
             chara,
             chat,
             cbsConditions: { lastMessageId: 42 },
-        })
-        endCbsBenchmarkTurn(rapidTurn, 0)
+        })).toBe('42')
 
-        expect(fallbackOut).toBe('42')
+        localStorage.setItem('risubard.cbsEngine', 'rapidcbs')
+        localStorage.setItem('risubard.cbsCompat', 'compat')
+        localStorage.setItem('risubard.cbsBench.v1', '{"turns":[]}')
+        initRapidCbsOnStartup()
+        expect(localStorage.getItem('risubard.cbsEngine')).toBeNull()
+        expect(localStorage.getItem('risubard.cbsCompat')).toBeNull()
+        expect(localStorage.getItem('risubard.cbsBench.v1')).toBeNull()
 
-        const snap = getCbsBenchmarkSnapshot()
-        expect(snap.summary.js.turns).toBe(1)
-        expect(snap.summary.js.totalCalls).toBe(2)
-        expect(snap.summary.rapidcbs.turns).toBe(1)
-        expect(snap.summary.rapidcbs.totalCalls).toBe(2)
-        expect(snap.summary.rapidcbs.fallbacks).toBe(1)
-
-        const md = formatCbsBenchmarkMarkdown(snap)
-        expect(md).toContain('RisuBard CBS 엔진 A/B 측정 결과')
-        expect(md).toContain('#1')
-        expect(md).toContain('#2')
-    })
-
-    it('allows dropping and reinitializing WASM cleanly', async () => {
         resetRapidCbsEngineForTest()
-        const bytes = readFileSync(wasmPath)
-        const ok = await ensureRapidCbsReady(bytes)
+        expect(shouldUseRapidCbs('Hello {{user}}', { db })).toBe(false)
+        expect(risuChatParser('Hello {{user}}', { db, chara, chat })).toBe('Hello Alice')
+
+        const ok = await ensureRapidCbsReady(readFileSync(wasmPath))
         expect(ok).toBe(true)
     })
 })

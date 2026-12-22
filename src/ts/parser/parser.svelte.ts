@@ -25,8 +25,6 @@ import { registerCBS, type matcherArg, type RegisterCallback } from '../cbs';
 import cssSelectorParser from 'postcss-selector-parser'
 import { applyRisuSmartQuotes } from './smartQuotes';
 import {
-    getCbsEngineMode,
-    recordCbsCall,
     runRapidCbs,
     shouldUseRapidCbs,
 } from './rapidCbs';
@@ -1724,33 +1722,17 @@ export function risuChatParser(da:string, arg:{
     if (da == null) return ''
     const isTopLevel = parserCallDepth === 0
     parserCallDepth += 1
-    const startMs = isTopLevel ? performance.now() : 0
-    const selectedEngine = getCbsEngineMode()
-    let usedFallback = false
-    let output: string
-
     try {
-        if (isTopLevel && selectedEngine === 'rapidcbs') {
-            if (shouldUseRapidCbs(da, arg)) {
-                try {
-                    output = runRapidCbs(da, arg)
-                } catch {
-                    usedFallback = true
-                    output = risuChatParserLegacy(da, arg)
-                }
-            } else {
-                usedFallback = true
-                output = risuChatParserLegacy(da, arg)
+        if (isTopLevel && shouldUseRapidCbs(da, arg)) {
+            try {
+                return runRapidCbs(da, arg)
+            } catch {
+                return risuChatParserLegacy(da, arg)
             }
-        } else {
-            output = risuChatParserLegacy(da, arg)
         }
-        return output
+        return risuChatParserLegacy(da, arg)
     } finally {
         parserCallDepth -= 1
-        if (isTopLevel) {
-            recordCbsCall(selectedEngine, performance.now() - startMs, da.length, usedFallback)
-        }
     }
 }
 

@@ -935,6 +935,7 @@ export function setDatabase(data:Database){
     data.nodeOnlyHideRecentChats ??= false
     data.nodeOnlyAutoCleanAssets ??= false
     data.keepSessionAlive ??= 'off'
+    data.useLegacyJsCbsParser ??= false
     data.localNetworkMode ??= false
     if (typeof data.localNetworkMode !== 'boolean') data.localNetworkMode = false
     data.localNetworkTimeoutSec ??= 600
@@ -1861,6 +1862,7 @@ export interface Database{
     useChatSticker:boolean,
     useAdditionalAssetsPreview:boolean,
     usePlainFetch:boolean
+    useLegacyJsCbsParser?:boolean
     localNetworkMode:boolean
     localNetworkTimeoutSec:number
     memoryAlgorithmType:string // To enable new memory module/algorithms

@@ -36,13 +36,13 @@ async function handoffStartupLogo() {
 }
 
 export const ready = (async () => {
+    initRapidCbsOnStartup()
     await tick()
     await handoffStartupLogo()
     await loadData()
     // The account import screen has no database for the shortcuts to act on.
     if (!get(accountImportBlocking)) initHotkey()
     installUiSounds()
-    initRapidCbsOnStartup()
 })()
 
 export default app;

@@ -190,6 +190,7 @@ const advancedSettingsCatalog: SettingItem[] = [
     { id: 'adv.simpleTool', type: 'check', labelKey: 'simplifiedToolUse', bindKey: 'simplifiedToolUse', helpKey: 'simplifiedToolUse', classes: 'mt-4' },
     { id: 'adv.tokCache', type: 'check', labelKey: 'useTokenizerCaching', bindKey: 'useTokenizerCaching', helpKey: 'useTokenizerCaching', classes: 'mt-4' },
     { id: 'adv.devMode', type: 'check', labelKey: 'pluginDevelopMode', bindKey: 'pluginDevelopMode', helpKey: 'pluginDevelopMode', classes: 'mt-4' },
+    { id: 'adv.legacyJsCbs', type: 'check', labelKey: 'useLegacyJsCbsParser', bindKey: 'useLegacyJsCbsParser', helpKey: 'useLegacyJsCbsParser', classes: 'mt-4' },
 
     // More Experimental (Condition: useExperimental)
     {
@@ -268,7 +269,7 @@ export const advancedCompatibilityItems = selectAdvancedItems([
     'adv.showUnrec', 'adv.forceProxy', 'adv.autoFill', 'adv.newOai',
     'adv.dynamicModelRegistry', 'adv.disableSeperateParameterChangeOnPresetChange',
     'adv.allowV2Plugin', 'adv.cot', 'adv.devTools', 'adv.cssErr', 'adv.devMode',
-    'adv.plainFetch', 'adv.depTrig',
+    'adv.legacyJsCbs', 'adv.plainFetch', 'adv.depTrig',
 ]);
 
 export const advancedExperimentalItems = selectAdvancedItems([

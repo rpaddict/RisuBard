@@ -501,5 +501,6 @@ export const helpKo = {
         "waveLoras": "LoRA URL과 가중치를 최대 3개 등록. 모델이 LoRA를 지원할 때만 적용됩니다.",
         "waveImageReference": "참조 이미지 모드 (None / Upload / Use Character Image). 모델이 이미지 입력을 지원할 때만 동작.",
 
-        "bootBackupReminder": "켜두면 부팅할 때마다 즉시 서버 백업을 만들지 묻는 팝업이 뜹니다. 앱을 열기 전에 가벼운 안전망으로 활용할 수 있어요. 확인 시 풀 백업이 진행되며 그동안 로딩 화면에서 대기, 건너뛰면 곧장 앱으로 진입합니다."
+        "bootBackupReminder": "켜두면 부팅할 때마다 즉시 서버 백업을 만들지 묻는 팝업이 뜹니다. 앱을 열기 전에 가벼운 안전망으로 활용할 수 있어요. 확인 시 풀 백업이 진행되며 그동안 로딩 화면에서 대기, 건너뛰면 곧장 앱으로 진입합니다.",
+        "useLegacyJsCbsParser": "기본 RapidCBS(WASM) 파서 대신 기존 JavaScript 기반 `risuChatParser`를 강제로 사용합니다. 특정 봇 카드의 CBS 렌더링 호환성 문제를 점검할 때만 켜세요."
 }

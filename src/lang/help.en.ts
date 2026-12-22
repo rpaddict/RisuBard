@@ -885,4 +885,6 @@ export const helpEn = {
 
         bootBackupReminder:
             "When enabled, RisuBard prompts you on every boot whether to create a server backup right away. Useful as a lightweight safety net before opening the app each session. Confirming runs a full server backup (the loading screen waits while it finishes); skipping continues straight to the app.",
+        useLegacyJsCbsParser:
+            "Forces the legacy JavaScript `risuChatParser` instead of the default RapidCBS (WASM) engine. Enable only when troubleshooting a bot card with CBS rendering compatibility issues.",
 }

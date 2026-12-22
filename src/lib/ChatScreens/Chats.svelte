@@ -1,6 +1,6 @@
 <script lang="ts">
     import type { character, Message, StreamingDisplayOptimizationMode } from 'src/ts/storage/database.svelte';
-    import { mount, onDestroy, unmount } from 'svelte';
+    import { mount, onDestroy, unmount, untrack } from 'svelte';
     import Chat from './Chat.svelte';
     import { getCharImage } from 'src/ts/characters';
     import { createSimpleCharacter, DBState, selectedCharID, ReloadChatPointer } from 'src/ts/stores.svelte';
@@ -54,25 +54,32 @@
     let pageOnlyHasOoc = $derived(pageEnd > pageStart
         && messages.slice(pageStart, pageEnd).every((_, index) => hiddenOocIndices.has(pageStart + index)));
     let hashes: Set<number> = new Set();
+    type RerollControlsState = {
+        rerollIcon: false | 'force'
+        onNextSwipe: () => void
+        onDeleteSwipe: () => void
+        currentPage: number
+        totalPages: number
+    }
+    type StreamingDisplayState = {
+        isOptimizedStreamingMessage: boolean
+        streamingOptimizationMode: StreamingDisplayOptimizationMode
+        rawStreamingText: string
+        messageGenerationInfo?: Message['generationInfo']
+        memoryConfirmed?: boolean
+        canonicalReceipt?: Message['risubardCanonicalReceipt']
+    }
     type ChatInstance = {
-        updateRerollControls?: (state: {
-            rerollIcon: false | 'force'
-            onNextSwipe: () => void
-            onDeleteSwipe: () => void
-            currentPage: number
-            totalPages: number
-        }) => void
-        updateStreamingDisplay?: (state: {
-            isOptimizedStreamingMessage: boolean
-            streamingOptimizationMode: StreamingDisplayOptimizationMode
-            rawStreamingText: string
-            messageGenerationInfo?: Message['generationInfo']
-            memoryConfirmed?: boolean
-            canonicalReceipt?: Message['risubardCanonicalReceipt']
-        }) => void
+        updateRerollControls?: (state: RerollControlsState) => void
+        updateStreamingDisplay?: (state: StreamingDisplayState) => void
         updateTotalLength?: (totalLength: number) => void
     }
     let mountInstances: Map<number, ChatInstance> = new Map();
+    let pendingUpdates: Map<number, {
+        rerollControls: RerollControlsState
+        streamingDisplay: StreamingDisplayState
+        totalLength: number
+    }> = new Map();
 
     //Non-cryptographic hash function to generate a unique hash for each message
     function hashCode(str:string):number {
@@ -147,21 +154,36 @@
             let hashd = hashRenderContext + hashMessageData + (message.chatId ?? '') + i.toString() + messageLargePortrait.toString() + message.disabled?.toString() + reloadPointer.toString() + (message.swipeId ?? 0).toString() + (message.swipes?.length ?? 0).toString() + (turnNumber ?? 0).toString() + hashMemoryState;
             const currentHash = hashCode(hashd);
             currentHashes.add(currentHash);
+            const swipes = message.swipes;
+            const swipeId = message.swipeId ?? 0;
+            // Read mutable message fields before branching so this effect stays
+            // subscribed even when the hash leaves them out (streaming, preserved
+            // reading position) or a newly added message is still awaiting its mount microtask.
+            const messageData = message.data;
+            const memoryConfirmed = message.risubardMemoryConfirmed === true;
+            const canonicalReceipt = message.risubardCanonicalReceipt;
+            const messageGenerationInfo = message.generationInfo;
+            const totalLength = messages.length;
+            const rerollControls: RerollControlsState = {
+                rerollIcon: isRerollTarget ? 'force' : false,
+                onNextSwipe: isRerollTarget ? onNextSwipe : () => {},
+                onDeleteSwipe: isRerollTarget ? onDeleteSwipe : () => {},
+                currentPage: isRerollTarget ? swipeId + 1 : 1,
+                totalPages: isRerollTarget ? swipes?.length ?? 1 : 1,
+            };
+            const streamingDisplay: StreamingDisplayState = {
+                isOptimizedStreamingMessage: activeStreamingMessage,
+                streamingOptimizationMode: performanceMode,
+                rawStreamingText: messageData,
+                messageGenerationInfo,
+                memoryConfirmed,
+                canonicalReceipt,
+            };
             if(!hashes.has(currentHash)){
                 const b = document.createElement('div');
                 b.setAttribute('x-hashed', currentHash.toString());
                 b.classList.add('chat-message-container');
-                const swipes = message.swipes;
-                const swipeId = message.swipeId ?? 0;
-                // Read the text here, not only inside the microtask: when the hash
-                // leaves the text out (streaming, preserved reading position), this
-                // read is what makes the effect re-run as a new reply streams in.
-                const messageData = message.data;
-                // Same for the wiki result: with a preserved reading position the hash leaves it out, so
-                // a receipt set later (additional analysis, no new message) never re-ran this effect.
-                const memoryConfirmed = message.risubardMemoryConfirmed === true;
-                const canonicalReceipt = message.risubardCanonicalReceipt;
-                const messageGenerationInfo = message.generationInfo;
+                pendingUpdates.delete(currentHash);
                 // Mounting inside this $effect would make the message a child of it. When the effect
                 // re-runs, Svelte detaches it while an update may still be pending, and the message
                 // stops reacting (the edit button did nothing until the bot was reopened).
@@ -173,7 +195,7 @@
                         message: messageData,
                         isLastMemory: false,
                         idx: i,
-                        totalLength: messages.length,
+                        totalLength,
                         img: message.role === 'user' ? userImage : charImage,
                         onReroll: onReroll,
                         onNextSwipe: i === lastRealCharIdx ? onNextSwipe : () => {},
@@ -203,6 +225,13 @@
 
                 })
                 mountInstances.set(currentHash, inst);
+                const pending = pendingUpdates.get(currentHash);
+                if(pending){
+                    pendingUpdates.delete(currentHash);
+                    inst.updateRerollControls?.(pending.rerollControls);
+                    inst.updateStreamingDisplay?.(pending.streamingDisplay);
+                    inst.updateTotalLength?.(pending.totalLength);
+                }
                 })
                 const nextElement = nextHash === 0 ? null : chatBody.querySelector(`[x-hashed="${nextHash}"]`);
                 if(nextElement){
@@ -213,22 +242,23 @@
                 }
             }
             else{
-                mountInstances.get(currentHash)?.updateRerollControls?.({
-                    rerollIcon: isRerollTarget ? 'force' : false,
-                    onNextSwipe: isRerollTarget ? onNextSwipe : () => {},
-                    onDeleteSwipe: isRerollTarget ? onDeleteSwipe : () => {},
-                    currentPage: isRerollTarget ? (message.swipeId ?? 0) + 1 : 1,
-                    totalPages: isRerollTarget ? message.swipes?.length ?? 1 : 1,
-                })
-                mountInstances.get(currentHash)?.updateStreamingDisplay?.({
-                    isOptimizedStreamingMessage: activeStreamingMessage,
-                    streamingOptimizationMode: performanceMode,
-                    rawStreamingText: message.data,
-                    messageGenerationInfo: message.generationInfo,
-                    memoryConfirmed: message.risubardMemoryConfirmed === true,
-                    canonicalReceipt: message.risubardCanonicalReceipt,
-                })
-                mountInstances.get(currentHash)?.updateTotalLength?.(messages.length)
+                if(mountInstances.has(currentHash)){
+                    // Keep child prop reads/writes (e.g. updateTotalLength) out of this
+                    // effect's dependencies so it never re-runs synchronously before a
+                    // newly added message finishes its mount microtask.
+                    untrack(() => {
+                        mountInstances.get(currentHash)?.updateRerollControls?.(rerollControls)
+                        mountInstances.get(currentHash)?.updateStreamingDisplay?.(streamingDisplay)
+                        mountInstances.get(currentHash)?.updateTotalLength?.(messages.length)
+                    })
+                }
+                else{
+                    pendingUpdates.set(currentHash, {
+                        rerollControls,
+                        streamingDisplay,
+                        totalLength,
+                    });
+                }
             }
             nextHash = currentHash;
 
@@ -237,6 +267,7 @@
         //@ts-expect-error Set<T> requires type arg, and Set.difference needs 'esnext' lib (polyfilled by Core-js)
         const toRemove:Set = hashes.difference(currentHashes);
         toRemove.forEach((hash) => {
+            pendingUpdates.delete(hash);
             const inst = mountInstances.get(hash);
             if(inst){
                 unmount(inst);
@@ -258,6 +289,7 @@
             unmount(inst);
         });
         mountInstances.clear();
+        pendingUpdates.clear();
     })
 
     function checkIfAtBottom() {
