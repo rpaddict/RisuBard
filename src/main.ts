@@ -13,6 +13,7 @@ import { get } from "svelte/store";
 import { accountImportBlocking } from "./ts/stores.svelte";
 import { applyEarlyLanguage } from "./lang";
 import { installUiSounds } from "./ts/uiSound";
+import { initRapidCbsOnStartup } from "./ts/parser/rapidCbs";
 
 window.addEventListener('vite:preloadError', (event) => {
     console.error("Chunk load error detected:", event);
@@ -41,6 +42,7 @@ export const ready = (async () => {
     // The account import screen has no database for the shortcuts to act on.
     if (!get(accountImportBlocking)) initHotkey()
     installUiSounds()
+    initRapidCbsOnStartup()
 })()
 
 export default app;

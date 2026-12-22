@@ -55,6 +55,9 @@ importers:
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
+      '@panpka/rapidcbs':
+        specifier: ^0.3.0
+        version: 0.3.0
       '@protontech/crypto':
         specifier: 2.1.3
         version: 2.1.3(patch_hash=34b244e4b3d68d92412900d92e05228dcc97661447ee55ee9d01398d7bfbadc8)(@types/node@22.19.3)(typescript@5.9.3)
@@ -891,6 +894,9 @@ packages:
 
   '@oxc-project/types@0.124.0':
     resolution: {integrity: sha512-VBFWMTBvHxS11Z5Lvlr3IWgrwhMTXV+Md+EQF0Xf60+wAdsGFTBx7X7K/hP4pi8N7dcm1RvcHwDxZ16Qx8keUg==}
+
+  '@panpka/rapidcbs@0.3.0':
+    resolution: {integrity: sha512-Q3v/2RgsorDIs/6FPLXIoJNAro731B0NOO1zSM6oa0H6XOyEUhUikdFLjrxeci+q0XwxrXXI/5rAPki1J/amrg==}
 
   '@popperjs/core@2.11.8':
     resolution: {integrity: sha512-P1st0aksCrn9sGZhp8GMYwBnQsbvAWsZAX44oXNNvLHGqAOcoVxmjZiohstwQ7SqKnbR47akdNi+uleWD8+g6A==}
@@ -3433,6 +3439,8 @@ snapshots:
       typescript: 5.9.3
 
   '@oxc-project/types@0.124.0': {}
+
+  '@panpka/rapidcbs@0.3.0': {}
 
   '@popperjs/core@2.11.8': {}
 

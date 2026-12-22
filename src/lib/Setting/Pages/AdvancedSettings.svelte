@@ -18,6 +18,7 @@
     import SettingTabs from "src/lib/UI/GUI/SettingTabs.svelte";
     import ShAlert from "src/lib/UI/GUI/ShAlert.svelte";
     import SettingRenderer from "../SettingRenderer.svelte";
+    import CbsEngineBenchmarkSettings from "./Advanced/CbsEngineBenchmarkSettings.svelte";
 
     const copy = language.settingsWorkspace.advancedWorkspace;
 </script>
@@ -61,6 +62,13 @@
             {@render settingsSection('advanced-features', copy.sections.features.title, copy.sections.features.description, advancedFeatureItems)}
             {@render settingsSection('advanced-utilities', copy.sections.utilities.title, copy.sections.utilities.description, advancedUtilityItems)}
         {:else}
+            <section class="advanced-section" aria-labelledby="advanced-cbs-engine">
+                <header>
+                    <h2 id="advanced-cbs-engine">{copy.sections.cbsEngine.title}</h2>
+                    <p>{copy.sections.cbsEngine.description}</p>
+                </header>
+                <CbsEngineBenchmarkSettings />
+            </section>
             {@render settingsSection('advanced-experimental', copy.sections.experimental.title, copy.sections.experimental.description, advancedExperimentalItems)}
             {@render settingsSection('advanced-compatibility', copy.sections.compatibility.title, copy.sections.compatibility.description, advancedCompatibilityItems)}
         {/if}

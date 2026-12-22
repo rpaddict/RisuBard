@@ -79,7 +79,7 @@ const {
 } = require('./risubard-memory-routes.cjs');
 const { registerActiveChatRoutes } = require('./active-chat-routes.cjs');
 const { applyPatch } = require('fast-json-patch');
-const { decodeRisuSave, encodeRisuSaveLegacyBuffer, createCachedHash, copyPatchPaths, normalizeJSON, normalizeForwardHeaders, hasRemoteBlocks } = require('./utils.cjs');
+const { decodeRisuSave, encodeRisuSaveLegacyBuffer, createCachedHash, copyPatchPaths, normalizeJSON, normalizeForwardHeaders, filterProxyResponseHeaders, hasRemoteBlocks } = require('./utils.cjs');
 // Patch-sync hashes reuse cached subtree hashes; patched containers are copies.
 const calculateHash = createCachedHash();
 const { spawn, execSync } = require('child_process');
@@ -2319,7 +2319,9 @@ function normalizeProxyResponseHeaders(headers) {
     const normalized = {};
     for (const [key, value] of Object.entries(headers || {})) {
         if (value === undefined) continue;
-        normalized[key.toLowerCase()] = Array.isArray(value) ? value.join(', ') : String(value);
+        const lower = key.toLowerCase();
+        if (lower === 'set-cookie' || lower === 'set-cookie2') continue;
+        normalized[lower] = Array.isArray(value) ? value.join(', ') : String(value);
     }
     return normalized;
 }
@@ -3358,20 +3360,10 @@ const reverseProxyFunc = async (req, res, next) => {
             signal: proxyAbort.signal
         });
         // get response headers
-        const head = new Headers(originalResponse.headers);
-        head.delete('content-security-policy');
-        head.delete('content-security-policy-report-only');
-        head.delete('clear-site-data');
-        head.delete('Cache-Control');
-        head.delete('Content-Encoding');
-        // Node's fetch already decompressed the body, so the upstream
-        // (compressed) Content-Length no longer matches and would truncate the
-        // response. Drop it and let the body stream out chunked.
-        head.delete('Content-Length');
-        const headObj = {};
-        for (let [k, v] of head) {
-            headObj[k] = v;
-        }
+        // Drop CSP/cache/compression headers (Node's fetch already decompressed
+        // the body so upstream Content-Length would truncate) and upstream
+        // Set-Cookie headers (e.g. Cloudflare __cf_bm) that carry foreign domains.
+        const headObj = filterProxyResponseHeaders(originalResponse.headers);
         // send response headers to client
         res.header(headObj);
         // send response status to client
@@ -3509,7 +3501,9 @@ async function hubProxyFunc(req, res) {
     const excludedHeaders = [
         'content-encoding',
         'content-length',
-        'transfer-encoding'
+        'transfer-encoding',
+        'set-cookie',
+        'set-cookie2'
     ];
 
     try {

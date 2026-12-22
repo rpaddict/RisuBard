@@ -137,4 +137,16 @@ describe('API v3 plugin sandbox document', () => {
         expect(registerSetting).not.toHaveBeenCalled()
         stop()
     })
+
+    test('blocks direct fetch and XHR inside sandbox without weakening CSP', () => {
+        const iframe = document.createElement('iframe')
+        const host = new SandboxHost({})
+        const stop = host.run(iframe, '')
+
+        expect(iframe.getAttribute('csp')).toContain("connect-src 'none'")
+        expect(iframe.srcdoc).toContain("Direct fetch is disabled in V3 plugin sandbox")
+        expect(iframe.srcdoc).toContain('XMLHttpRequest.prototype.send')
+
+        stop()
+    })
 })

@@ -681,6 +681,34 @@ function normalizeForwardHeaders(input) {
     return normalized;
 }
 
+const STRIPPED_PROXY_RESPONSE_HEADERS = new Set([
+    'content-security-policy',
+    'content-security-policy-report-only',
+    'clear-site-data',
+    'cache-control',
+    'content-encoding',
+    'content-length',
+    'set-cookie',
+    'set-cookie2',
+]);
+
+// Strip hop-by-hop, policy, and upstream cookie headers before forwarding an
+// upstream HTTP response to the browser (e.g. Cloudflare __cf_bm cookies carry
+// foreign Domain attributes that browsers reject on RisuBard's origin).
+function filterProxyResponseHeaders(headers) {
+    const out = {};
+    if (!headers) return out;
+    const entries = typeof headers.entries === 'function'
+        ? headers.entries()
+        : Object.entries(headers);
+    for (const [key, value] of entries) {
+        if (typeof key !== 'string' || value === undefined) continue;
+        if (STRIPPED_PROXY_RESPONSE_HEADERS.has(key.toLowerCase())) continue;
+        out[key.toLowerCase()] = Array.isArray(value) ? value.join(', ') : String(value);
+    }
+    return out;
+}
+
 module.exports = {
     // Classes
     RisuSaveDecoder,
@@ -694,6 +722,7 @@ module.exports = {
     copyPatchPaths,
     normalizeJSON,
     normalizeForwardHeaders,
+    filterProxyResponseHeaders,
     checkHeader,
     checkCompressionStreams,
     hasRemoteBlocks,

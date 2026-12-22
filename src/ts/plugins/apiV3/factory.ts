@@ -438,6 +438,31 @@ await (async function() {
         }
     }
 
+    // Sandbox CSP enforces connect-src 'none', so direct fetch/XHR inside the
+    // iframe always fails while emitting noisy browser CSP/CORS console errors
+    // (e.g. plugins probing a local service before falling back to nativeFetch).
+    // Fail cleanly without hitting the browser network stack while keeping CSP intact.
+    const blockedDirectFetch = () => Promise.reject(
+        new TypeError('Direct fetch is disabled in V3 plugin sandbox; use risuai.nativeFetch() instead.')
+    );
+    try {
+        Object.defineProperty(window, 'fetch', {
+            value: blockedDirectFetch,
+            writable: true,
+            configurable: true,
+        });
+    } catch (_) {
+        window.fetch = blockedDirectFetch;
+    }
+    if (typeof window.XMLHttpRequest === 'function') {
+        window.XMLHttpRequest.prototype.send = function() {
+            queueMicrotask(() => {
+                try { this.dispatchEvent(new ProgressEvent('error')); } catch (_) {}
+                try { this.dispatchEvent(new ProgressEvent('loadend')); } catch (_) {}
+            });
+        };
+    }
+
     Object.freeze(window.postMessage);
 })();
 `;

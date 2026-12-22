@@ -24,6 +24,7 @@ import { getPartialPresetStreamText } from './request/presetStreamPump';
 import { stableDiff } from "./stableDiff";
 import { processScript, processScriptFull, risuChatParser } from "./scripts";
 import { getGlobalChatVar } from "../parser/chatVar.svelte";
+import { beginCbsBenchmarkTurn, endCbsBenchmarkTurn } from "../parser/rapidCbs";
 import { exampleMessage } from "./exampleMessages";
 import { sayTTS } from "./tts";
 import { v4 } from "uuid";
@@ -2041,6 +2042,27 @@ export let previewFormated:OpenAIChat[] = []
 export let previewBody:string = ''
 
 export async function sendChat(chatProcessIndex = -1,arg:{
+    chatAdditonalTokens?:number,
+    signal?:AbortSignal,
+    continue?:boolean,
+    usedContinueTokens?:number,
+    preview?:boolean
+    previewPrompt?:boolean
+    target?: GenerationTarget
+    requestSettings?: Database
+} = {}):Promise<boolean> {
+    const trackCbsTurn = !arg.preview && !arg.previewPrompt
+    const cbsTurnToken = trackCbsTurn ? beginCbsBenchmarkTurn() : -1
+    try {
+        return await sendChatImpl(chatProcessIndex, arg)
+    } finally {
+        if (cbsTurnToken !== -1) {
+            endCbsBenchmarkTurn(cbsTurnToken)
+        }
+    }
+}
+
+async function sendChatImpl(chatProcessIndex = -1,arg:{
     chatAdditonalTokens?:number,
     signal?:AbortSignal,
     continue?:boolean,

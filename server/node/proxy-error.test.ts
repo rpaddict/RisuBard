@@ -8,6 +8,7 @@ const {
     classifyProxyError,
     createProxyErrorLogThrottle,
 } = require('./proxy-error.cjs')
+const { filterProxyResponseHeaders } = require('./utils.cjs')
 
 describe('proxy-error', () => {
     it('extracts network error codes from direct errors, fetch causes, and AggregateError causes', () => {
@@ -96,5 +97,22 @@ describe('proxy-error', () => {
         expect(throttle.shouldLog('k2', 63_000)).toEqual({ emit: true, suppressed: 0 })
         expect(throttle.shouldLog('k3', 64_000)).toEqual({ emit: true, suppressed: 0 })
         expect(throttle.shouldLog(key, 65_000)).toEqual({ emit: true, suppressed: 0 })
+    })
+
+    it('strips upstream Set-Cookie and policy/encoding headers from proxy responses', () => {
+        const headers = new Headers({
+            'Content-Type': 'application/json',
+            'Set-Cookie': '__cf_bm=abc123; path=/; domain=.anthropic.com; HttpOnly',
+            'Set-Cookie2': 'legacy=1',
+            'Content-Security-Policy': "default-src 'self'",
+            'Content-Encoding': 'gzip',
+            'Content-Length': '999',
+            'X-Request-Id': 'req-42',
+        })
+
+        expect(filterProxyResponseHeaders(headers)).toEqual({
+            'content-type': 'application/json',
+            'x-request-id': 'req-42',
+        })
     })
 })

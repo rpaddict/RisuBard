@@ -24,6 +24,12 @@ import { getModelInfo } from '../model/modellist';
 import { registerCBS, type matcherArg, type RegisterCallback } from '../cbs';
 import cssSelectorParser from 'postcss-selector-parser'
 import { applyRisuSmartQuotes } from './smartQuotes';
+import {
+    getCbsEngineMode,
+    recordCbsCall,
+    runRapidCbs,
+    shouldUseRapidCbs,
+} from './rapidCbs';
 
 const markdownItOptions = {
     html: true,
@@ -1696,7 +1702,59 @@ function blockEndMatcher(p1:string,type:{type:blockMatch,type2?:string,mode?:str
     }
 }
 
+let parserCallDepth = 0
+
 export function risuChatParser(da:string, arg:{
+    chatID?:number
+    chat?:Chat
+    db?:Database
+    chara?:string|character
+    rmVar?:boolean,
+    var?:{[key:string]:string}
+    tokenizeAccurate?:boolean
+    consistantChar?:boolean
+    visualize?:boolean,
+    role?:string
+    runVar?:boolean
+    functions?:Map<string,{data:string,arg:string[]}>
+    callStack?:number
+    cbsConditions?:CbsConditions
+    globalChatVariables?: Record<string, string>
+} = {}):string{
+    if (da == null) return ''
+    const isTopLevel = parserCallDepth === 0
+    parserCallDepth += 1
+    const startMs = isTopLevel ? performance.now() : 0
+    const selectedEngine = getCbsEngineMode()
+    let usedFallback = false
+    let output: string
+
+    try {
+        if (isTopLevel && selectedEngine === 'rapidcbs') {
+            if (shouldUseRapidCbs(da, arg)) {
+                try {
+                    output = runRapidCbs(da, arg)
+                } catch {
+                    usedFallback = true
+                    output = risuChatParserLegacy(da, arg)
+                }
+            } else {
+                usedFallback = true
+                output = risuChatParserLegacy(da, arg)
+            }
+        } else {
+            output = risuChatParserLegacy(da, arg)
+        }
+        return output
+    } finally {
+        parserCallDepth -= 1
+        if (isTopLevel) {
+            recordCbsCall(selectedEngine, performance.now() - startMs, da.length, usedFallback)
+        }
+    }
+}
+
+function risuChatParserLegacy(da:string, arg:{
     chatID?:number
     chat?:Chat
     db?:Database
