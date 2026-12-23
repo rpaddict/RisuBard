@@ -42,9 +42,16 @@ export function deepTouch(value: any, seen?: WeakSet<object>): void {
     seen.add(value)
     if (Array.isArray(value)) {
         const len = value.length
-        for (let i = 0; i < len; i++) deepTouch(value[i], seen)
+        for (let i = 0; i < len; i++) {
+            const item = value[i]
+            if (item !== null && typeof item === 'object') deepTouch(item, seen)
+        }
     } else if (isPlainObject(value)) {
-        for (const key of Object.keys(value)) deepTouch(value[key], seen)
+        const keys = Object.keys(value)
+        for (let i = 0; i < keys.length; i++) {
+            const entry = value[keys[i]]
+            if (entry !== null && typeof entry === 'object') deepTouch(entry, seen)
+        }
     } else {
         $state.snapshot(value)
     }

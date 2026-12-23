@@ -268,4 +268,32 @@ describe('ensureChatHydrated', () => {
             vi.unstubAllGlobals()
         }
     })
+
+    test('runs onApplied after placing the hydrated chat in memory and before resolving', async () => {
+        vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+            cb(0)
+            return 1
+        })
+        try {
+            const placeholder = stubToPlaceholder({ id: 'chat-applied', name: 'Chat', _stub: true })
+            const full = blankChat({ id: 'chat-applied', name: 'Chat', message: [{ role: 'char', data: 'hi' }] })
+            const chats = [placeholder]
+            const events: string[] = []
+            mocks.fetchChatContent.mockResolvedValueOnce(full)
+
+            const result = await ensureChatHydrated(chats, 0, 'char-1', {
+                onApplied: (hydrated) => {
+                    expect(chats[0]).toBe(full)
+                    expect(hydrated).toBe(full)
+                    events.push('onApplied')
+                },
+            })
+            events.push('resolved')
+
+            expect(result).toBe(full)
+            expect(events).toEqual(['onApplied', 'resolved'])
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
 })

@@ -14,7 +14,7 @@ import { requestChatData } from "./request/request";
 import { collectStreamingText } from "./request/shared";
 import { generateAIImage } from "./stableDiff";
 import { writeInlayImage } from "./files/inlays";
-import { runScripted } from "./scriptings";
+import { buildTriggerEngineKey, mightDefineLuaGlobalFunction, runScripted } from "./scriptings";
 import { calcString } from "./infunctions";
 import { debugTiming } from "../debugTiming";
 
@@ -1104,6 +1104,22 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
         return null
     }
 
+    if (mode === 'display') {
+        const hasDisplayTrigger = triggers.some((trigger) => {
+            const firstEffect = trigger?.effect?.[0]
+            if (firstEffect?.type === 'triggerlua') {
+                return mightDefineLuaGlobalFunction(firstEffect.code ?? '', 'display')
+            }
+            if (firstEffect?.type === 'triggercode') {
+                return true
+            }
+            return trigger?.type === 'display'
+        })
+        if (!hasDisplayTrigger) {
+            return null
+        }
+    }
+
     let tempVars:Record<string, string> = arg.tempVars ?? {}
     
     let localVarScopes: Record<number, Record<string, string>>[] = [{}]
@@ -1225,10 +1241,24 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
     }
     
     
+    let charLuaSlot = 0
+    const moduleLuaSlots = new Map<string, number>()
+
     for(const trigger of triggers){
         let tempVars:Record<string, number> = {}
+        const isLuaTrigger = trigger.effect[0]?.type === 'triggerlua'
+        let luaSlotIndex = 0
+        if(isLuaTrigger){
+            if(trigger.moduleId){
+                luaSlotIndex = moduleLuaSlots.get(trigger.moduleId) ?? 0
+                moduleLuaSlots.set(trigger.moduleId, luaSlotIndex + 1)
+            }
+            else{
+                luaSlotIndex = charLuaSlot++
+            }
+        }
 
-        if(trigger.effect[0]?.type === 'triggercode' || trigger.effect[0]?.type === 'triggerlua'){
+        if(trigger.effect[0]?.type === 'triggercode' || isLuaTrigger){
             //
         }
         else if(arg.manualName){
@@ -1551,9 +1581,14 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
                 }
 
                 case 'triggerlua':{
+                    const effectiveMode = mode === 'manual' ? arg.manualName : mode
+                    if(mode === 'display' && !mightDefineLuaGlobalFunction(effect.code ?? '', 'display')){
+                        break
+                    }
                     const triggerCodeResult = await runScripted(effect.code,{
                         lowLevelAccess: trigger.lowLevelAccess,
-                        mode: mode === 'manual' ? arg.manualName : mode,
+                        mode: effectiveMode,
+                        engineKey: buildTriggerEngineKey(effectiveMode ?? mode, trigger, luaSlotIndex),
                         setVar: setVar,
                         getVar: getVar,
                         char: char,

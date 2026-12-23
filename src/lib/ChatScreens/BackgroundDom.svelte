@@ -6,12 +6,14 @@
 
     let backgroundHTML = $derived(DBState.db?.characters?.[selIdState.selId]?.backgroundHTML)
     let currentChar:character = $derived(DBState.db?.characters?.[selIdState.selId])
+    let currentChat = $derived(currentChar?.chats?.[currentChar.chatPage])
+    let chatReady = $derived(!currentChat || !currentChat._placeholder)
 
 </script>
 
 
 {#if backgroundHTML || $moduleBackgroundEmbedding}
-    {#if selIdState.selId > -1}
+    {#if selIdState.selId > -1 && chatReady}
         {#key $ReloadGUIPointer}
             <div class="absolute top-0 left-0 w-full h-full">
                 {#await ParseMarkdown(risuChatParser((backgroundHTML || '') + '\n' + ($moduleBackgroundEmbedding || ''), {chara:currentChar}), currentChar, 'back') then md} 

@@ -937,12 +937,34 @@ export function changeChar(index: number, arg:{
                     chatDeselected.set(true)
                     loadingOverlayStore.set({ active: false, text: '', onCancel: null })
                 }})
-                void ensureChatHydrated(char.chats, char.chatPage, char.chaId).then((hydrated) => {
+                let bindingsApplied = false
+                let bindingsMutatedChat = false
+                void ensureChatHydrated(char.chats, char.chatPage, char.chaId, {
+                    onApplied: (hydrated) => {
+                        if(cancelled) return
+                        const currentChar = getDatabase().characters[capturedIndex]
+                        const activeChatId = currentChar?.chats?.[currentChar.chatPage]?.id
+                        if(get(selectedCharID) === capturedIndex && activeChatId === capturedChatId) {
+                            const prevBinded = hydrated.bindedBotPreset
+                            const prevOwned = hydrated.useLocallySetGlobalVariables
+                            const prevLegacy = hydrated.savedToggleValues
+                            loadChatBindings(hydrated)
+                            bindingsApplied = true
+                            bindingsMutatedChat = hydrated.bindedBotPreset !== prevBinded
+                                || hydrated.useLocallySetGlobalVariables !== prevOwned
+                                || hydrated.savedToggleValues !== prevLegacy
+                        }
+                    },
+                }).then((hydrated) => {
                     if(cancelled) return
                     const currentChar = getDatabase().characters[capturedIndex]
                     const activeChatId = currentChar?.chats?.[currentChar.chatPage]?.id
                     if(hydrated && get(selectedCharID) === capturedIndex && activeChatId === capturedChatId) {
-                        loadChatBindings(hydrated)
+                        if(!bindingsApplied) {
+                            loadChatBindings(hydrated)
+                        } else if(bindingsMutatedChat) {
+                            trackChatForSave(currentChar.chaId, hydrated.id)
+                        }
                         reportActiveChat({
                             characterId: currentChar.chaId,
                             characterName: currentChar.name,

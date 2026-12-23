@@ -163,6 +163,9 @@ export async function ensureChatHydrated(
     chats: Chat[],
     index: number,
     chaId: string,
+    options?: {
+        onApplied?: (hydrated: Chat) => void
+    },
 ): Promise<Chat | null> {
     const slot = chats[index]
     if (!slot) return null
@@ -209,6 +212,7 @@ export async function ensureChatHydrated(
             // Apply to memory — mark JustApplied to suppress the reactive write-back
             hydrationJustApplied.add(key)
             chats[currentIndex] = full
+            options?.onApplied?.(chats[currentIndex])
 
             // Wait one tick so Svelte reactivity settles before allowing dirty tracking
             await tick()

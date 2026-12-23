@@ -6,7 +6,7 @@ const path = require('path');
 const {
     atomicWriteJson,
     checksumMismatchError,
-    commitTransaction,
+    commitTransaction: commitStorageTransaction,
     moveToTrash,
     readVerifiedJson,
     refreshChecksum,
@@ -172,6 +172,26 @@ function createUserDataRepository(options = {}) {
     fs.mkdirSync(dataRoot, { recursive: true });
     recoverTransactions(dataRoot);
     const directories = createCharacterDirectoryResolver(dataRoot);
+    const INDEXED_CHAT_CACHE_MAX = 4;
+    const INDEXED_CHAT_CACHE_TTL_MS = 30_000;
+    const indexedChatCache = new Map();
+
+    function commitTransaction(root, operations, txOptions) {
+        const result = commitStorageTransaction(root, operations, txOptions);
+        indexedChatCache.clear();
+        return result;
+    }
+
+    function fileStamp(relativePath) {
+        const target = resolveInside(dataRoot, relativePath);
+        try {
+            const stat = fs.statSync(target);
+            return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+        } catch (error) {
+            if (error?.code === 'ENOENT') return 'missing';
+            throw error;
+        }
+    }
 
     function checksumMismatch(relativePath) {
         const error = new Error(`Canonical file checksum mismatch: ${relativePath}`);
@@ -589,6 +609,7 @@ function createUserDataRepository(options = {}) {
             fs.closeSync(fd);
         }
         refreshChecksum(dataRoot, messagesPath(characterId, chatId));
+        indexedChatCache.clear();
     }
 
     function commitUserMessage(characterId, chatId, message) {
@@ -1201,9 +1222,52 @@ function createUserDataRepository(options = {}) {
 
     function loadIndexedChat(characterId, chatIndex) {
         if (!Number.isInteger(chatIndex) || chatIndex < 0) return null;
+        const cacheKey = `${characterId}\0${chatIndex}`;
+        const sidebarStamp = fileStamp('index/sidebar.json');
+        const now = Date.now();
+        const cached = indexedChatCache.get(cacheKey);
+        if (cached && cached.expiresAt > now && cached.sidebarStamp === sidebarStamp) {
+            if (
+                fileStamp(cached.metadataPath) === cached.metadataStamp
+                && fileStamp(cached.messagesPath) === cached.messagesStamp
+            ) {
+                indexedChatCache.delete(cacheKey);
+                indexedChatCache.set(cacheKey, cached);
+                return {
+                    ...cached.chat,
+                    message: Array.isArray(cached.chat.message) ? cached.chat.message.slice() : cached.chat.message,
+                };
+            }
+            indexedChatCache.delete(cacheKey);
+        }
+
         const summary = loadSidebarIndex().characters.find(character => character.id === characterId);
         const chat = summary?.chats?.[chatIndex];
-        return chat ? loadChat(summary.id, chat.id) : null;
+        if (!chat) return null;
+
+        const metaRel = chatMetadataPath(summary.id, chat.id);
+        const msgRel = messagesPath(summary.id, chat.id);
+        const metadataStamp = fileStamp(metaRel);
+        const messagesStamp = fileStamp(msgRel);
+        const loaded = loadChat(summary.id, chat.id);
+
+        if (indexedChatCache.size >= INDEXED_CHAT_CACHE_MAX) {
+            const oldestKey = indexedChatCache.keys().next().value;
+            if (oldestKey !== undefined) indexedChatCache.delete(oldestKey);
+        }
+        indexedChatCache.set(cacheKey, {
+            sidebarStamp,
+            metadataPath: metaRel,
+            metadataStamp,
+            messagesPath: msgRel,
+            messagesStamp,
+            chat: loaded,
+            expiresAt: now + INDEXED_CHAT_CACHE_TTL_MS,
+        });
+        return {
+            ...loaded,
+            message: Array.isArray(loaded.message) ? loaded.message.slice() : loaded.message,
+        };
     }
 
     // Chat list hover card: chat metadata plus only the last message line.

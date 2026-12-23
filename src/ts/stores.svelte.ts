@@ -3,7 +3,6 @@ import type { character, Database } from "./storage/database.svelte";
 import { type simpleCharacterArgument } from "./parser/parser.svelte";
 import type { alertData } from "./alert";
 import { moduleUpdate } from "./process/modules";
-import { deepTouch } from "./gui/deepTouch.svelte";
 import { resetScriptCache } from "./process/scripts";
 import type { hubType } from "./characterCards";
 import type { PluginSafetyErrors } from "./plugins/pluginSafety";
@@ -272,16 +271,44 @@ $effect.root(() => {
             }
         }
     })
-    $effect(() => {
-        try { deepTouch(DBState.db.modules) } catch (e) {
-            console.warn('[ModuleUpdate] deepTouch(modules) failed:', e)
-            return
+    $effect.pre(() => {
+        const modules = DBState?.db?.modules
+        if (Array.isArray(modules)) {
+            for (let i = 0; i < modules.length; i++) {
+                const mod = modules[i]
+                mod?.id
+                mod?.namespace
+                mod?.hideIcon
+                mod?.backgroundEmbedding
+            }
         }
-        DBState?.db?.enabledModules
-        DBState?.db?.enabledModules?.length
-        DBState?.db?.characters?.[selIdState.selId]?.chats?.[DBState?.db?.characters?.[selIdState.selId]?.chatPage]?.modules?.length
-        DBState?.db?.characters?.[selIdState.selId]?.hideChatIcon
-        DBState?.db?.characters?.[selIdState.selId]?.backgroundHTML
+        const enabledModules = DBState?.db?.enabledModules
+        if (Array.isArray(enabledModules)) {
+            for (let i = 0; i < enabledModules.length; i++) enabledModules[i]
+        }
+        const personaIndex = DBState?.db?.selectedPersona ?? 0
+        const activePersona = DBState?.db?.personas?.[personaIndex]
+        activePersona?.id
+        activePersona?.embeddedModule?.id
+        activePersona?.embeddedModule?.hideIcon
+        activePersona?.embeddedModule?.backgroundEmbedding
+        const personaModules = activePersona?.id ? DBState?.db?.personaEnabledModules?.[activePersona.id] : undefined
+        if (Array.isArray(personaModules)) {
+            for (let i = 0; i < personaModules.length; i++) personaModules[i]
+        }
+        const activeChar = DBState?.db?.characters?.[selIdState.selId]
+        const charModules = activeChar?.modules
+        if (Array.isArray(charModules)) {
+            for (let i = 0; i < charModules.length; i++) charModules[i]
+        }
+        const activeChat = activeChar?.chats?.[activeChar?.chatPage]
+        const chatModules = activeChat?.modules
+        if (Array.isArray(chatModules)) {
+            for (let i = 0; i < chatModules.length; i++) chatModules[i]
+        }
+        activeChat?.bindedPersona
+        activeChar?.hideChatIcon
+        activeChar?.backgroundHTML
         DBState?.db?.moduleIntergration
         moduleUpdate()
     })

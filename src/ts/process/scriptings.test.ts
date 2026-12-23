@@ -397,4 +397,64 @@ describe('bounded scripting engine lifecycle', () => {
     await reset?.()
     expect(wasm.engines.every((engine) => engine.global.closed)).toBe(true)
   })
+
+  test('isolates character and module editDisplay triggers without thrashing Lua engines and skips scripts without listenEdit', async () => {
+    const scriptings = await loadScriptings()
+    const modules = await import('./modules')
+    vi.spyOn(modules, 'getModuleTriggers').mockReturnValue([
+      {
+        comment: 'module-display',
+        type: 'manual',
+        conditions: [],
+        effect: [{ type: 'triggerlua', code: '-- listenEdit("editDisplay", fn)' }],
+        moduleId: 'mod-a',
+      },
+      {
+        comment: 'module-output-only',
+        type: 'manual',
+        conditions: [],
+        effect: [{ type: 'triggerlua', code: 'function onOutput(id) return true end' }],
+        moduleId: 'mod-b',
+      },
+    ] as never)
+
+    const char = {
+      type: 'character',
+      chaId: 'char-1',
+      chatPage: 0,
+      chats: [{ id: 'chat-1', message: [] }],
+      triggerscript: [
+        {
+          comment: 'bot-display',
+          type: 'manual',
+          conditions: [],
+          effect: [{ type: 'triggerlua', code: '-- listenEdit("editDisplay", botFn)' }],
+        },
+        {
+          comment: 'bot-button-only',
+          type: 'manual',
+          conditions: [],
+          effect: [{ type: 'triggerlua', code: 'function onButtonClick(id, btn) end' }],
+        },
+      ],
+    }
+
+    for (let i = 0; i < 5; i += 1) {
+      await scriptings.runLuaEditTrigger(char as never, 'editdisplay', `msg-${i}`, { index: i })
+    }
+
+    // Only the 2 scripts referencing listenEdit boot engines, each created once across all 5 messages.
+    expect(wasm.createCount).toBe(2)
+    expect(wasm.engines.every((engine) => !engine.global.closed)).toBe(true)
+  })
+
+  test('detects global Lua handler definitions without matching CSS text', async () => {
+    const { mightDefineLuaGlobalFunction, mightUseLuaListenEdit } = await loadScriptings()
+    expect(mightDefineLuaGlobalFunction('function display(id) end', 'display')).toBe(true)
+    expect(mightDefineLuaGlobalFunction('display = async(function(id) end)', 'display')).toBe(true)
+    expect(mightDefineLuaGlobalFunction('_G["display"] = fn', 'display')).toBe(true)
+    expect(mightDefineLuaGlobalFunction('local html = "<div style=\\"display: none\\"></div>"', 'display')).toBe(false)
+    expect(mightUseLuaListenEdit('listenEdit("editDisplay", fn)')).toBe(true)
+    expect(mightUseLuaListenEdit('function onButtonClick(id) end')).toBe(false)
+  })
 })

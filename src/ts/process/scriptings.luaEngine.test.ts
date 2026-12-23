@@ -85,3 +85,37 @@ test('passes API results to Lua as plain tables without JS constructors', async 
 
   expect(result.res).toEqual({ type: 'table', hasConstructor: false })
 })
+
+test('hasListenEdit skips JSON roundtrip when mode has no listener and runs when registered', async () => {
+  const outputOnly = await runScripted(
+    `
+      listenEdit('editOutput', function(id, data)
+        return data .. '!'
+      end)
+    `,
+    {
+      char: { type: 'character' } as never,
+      chat: { message: [] } as never,
+      mode: 'editDisplay',
+      engineKey: 'editDisplay:test:output-only',
+      data: 'untouched',
+    }
+  )
+  expect(outputOnly.res).toBe('untouched')
+
+  const displayEdited = await runScripted(
+    `
+      listenEdit('editDisplay', function(id, data)
+        return '[' .. data .. ']'
+      end)
+    `,
+    {
+      char: { type: 'character' } as never,
+      chat: { message: [] } as never,
+      mode: 'editDisplay',
+      engineKey: 'editDisplay:test:with-display',
+      data: 'hello',
+    }
+  )
+  expect(displayEdited.res).toBe('[hello]')
+})

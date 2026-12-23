@@ -204,6 +204,34 @@ describe('canonical entity tree', () => {
         expect(repository.exportLegacyDatabase()).toEqual(database)
     })
 
+    it('reuses stat-validated indexed chat cache across repeated paged reads and invalidates on writes', () => {
+        const dataRoot = root()
+        const repository = createUserDataRepository({ dataRoot })
+        const database = legacyDatabase()
+        repository.importLegacyDatabase(database, { mode: 'sync' })
+
+        const reads = vi.spyOn(fs, 'readFileSync')
+        const first = repository.loadIndexedChat('char-1', 0)
+        expect(first.message).toHaveLength(2)
+        expect(reads.mock.calls.some(([file]) => String(file).endsWith('messages.jsonl'))).toBe(true)
+
+        // Mutating the returned object or message array must not corrupt cached reads.
+        first.name = 'mutated'
+        first.message.push({ role: 'user', data: 'detached' })
+
+        reads.mockClear()
+        const second = repository.loadIndexedChat('char-1', 0)
+        expect(second.name).toBe('Chat')
+        expect(second.message).toHaveLength(2)
+        expect(reads.mock.calls.some(([file]) => String(file).endsWith('messages.jsonl'))).toBe(false)
+
+        // Appending a message invalidates the cache so subsequent reads see the update.
+        repository.appendMessage('char-1', 'chat-1', { role: 'user', data: 'third' })
+        const third = repository.loadIndexedChat('char-1', 0)
+        expect(third.message).toHaveLength(3)
+        expect(third.message[2]).toEqual({ role: 'user', data: 'third' })
+    })
+
     it('previews an indexed chat from its metadata and last message line only', () => {
         const dataRoot = root()
         const repository = createUserDataRepository({ dataRoot })
