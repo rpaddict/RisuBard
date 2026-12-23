@@ -279,14 +279,24 @@
                                     <img loading="lazy" src={assetFilePath[assets[1]]} class="w-16 h-16 m-1 rounded-md" alt={assets[0]}/>
                                 {/if}
                             {/if}
-                            <TextInput fullwidth marginBottom bind:value={currentModule.assets[i][0]} placeholder="..." />
+                            <TextInput
+                                fullwidth
+                                marginBottom
+                                bind:value={currentModule.assets[i][0]}
+                                onchange={() => {
+                                    if (Array.isArray(currentModule.assets)) {
+                                        currentModule.assets = currentModule.assets.slice()
+                                    }
+                                }}
+                                placeholder="..."
+                            />
                         </td>
                         
                         <th class="font-medium cursor-pointer w-10">
                             <button class="hover:text-danger/80" onclick={() => {
                                 let additionalAssets = currentModule.assets
                                 additionalAssets.splice(i, 1)
-                                currentModule.assets = additionalAssets
+                                currentModule.assets = additionalAssets.slice()
                             }}>
                                 <TrashIcon />
                             </button>

@@ -59,12 +59,16 @@ vi.mock('./request/request', () => ({ requestChatData: vi.fn(async () => ({ type
 vi.mock('./stableDiff', () => ({ generateAIImage: vi.fn() }))
 
 let runScripted: typeof import('./scriptings').runScripted
+let luaScriptMayHaveHandler: typeof import('./scriptings').luaScriptMayHaveHandler
+let luaScriptMayHaveListenEdit: typeof import('./scriptings').luaScriptMayHaveListenEdit
 
 beforeAll(async () => {
   const jsonLua = await readFile(resolve(process.cwd(), 'public/lua/json.lua'), 'utf8')
   vi.stubGlobal('fetch', vi.fn(async () => new Response(jsonLua, { status: 200 })))
   const scriptings = await import('./scriptings')
   runScripted = scriptings.runScripted
+  luaScriptMayHaveHandler = scriptings.luaScriptMayHaveHandler
+  luaScriptMayHaveListenEdit = scriptings.luaScriptMayHaveListenEdit
 })
 
 test('passes API results to Lua as plain tables without JS constructors', async () => {
@@ -118,4 +122,31 @@ test('hasListenEdit skips JSON roundtrip when mode has no listener and runs when
     }
   )
   expect(displayEdited.res).toBe('[hello]')
+})
+
+test('records observed Lua handlers and listenEdit modes so dynamic globals do not spawn redundant VMs', async () => {
+  const code = `
+    local helper = _G
+    listenEdit('editDisplay', function(id, data)
+      return data .. ':ok'
+    end)
+  `
+  // Before running, _G causes conservative true
+  expect(luaScriptMayHaveHandler(code, 'display')).toBe(true)
+  expect(luaScriptMayHaveHandler(code, 'onButtonClick')).toBe(true)
+
+  const res = await runScripted(code, {
+    char: { type: 'character' } as never,
+    chat: { message: [] } as never,
+    mode: 'editDisplay',
+    engineKey: 'editDisplay:test:observed-caps',
+    data: 'msg',
+  })
+  expect(res.res).toBe('msg:ok')
+
+  // After running once, exact capabilities are observed
+  expect(luaScriptMayHaveHandler(code, 'display')).toBe(false)
+  expect(luaScriptMayHaveHandler(code, 'onButtonClick')).toBe(false)
+  expect(luaScriptMayHaveListenEdit(code, 'editDisplay')).toBe(true)
+  expect(luaScriptMayHaveListenEdit(code, 'editOutput')).toBe(false)
 })

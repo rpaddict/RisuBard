@@ -14,7 +14,7 @@ import { requestChatData } from "./request/request";
 import { collectStreamingText } from "./request/shared";
 import { generateAIImage } from "./stableDiff";
 import { writeInlayImage } from "./files/inlays";
-import { buildTriggerEngineKey, mightDefineLuaGlobalFunction, runScripted } from "./scriptings";
+import { buildTriggerEngineKey, luaScriptMayHaveHandler, runScripted } from "./scriptings";
 import { calcString } from "./infunctions";
 import { debugTiming } from "../debugTiming";
 
@@ -1108,7 +1108,7 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
         const hasDisplayTrigger = triggers.some((trigger) => {
             const firstEffect = trigger?.effect?.[0]
             if (firstEffect?.type === 'triggerlua') {
-                return mightDefineLuaGlobalFunction(firstEffect.code ?? '', 'display')
+                return luaScriptMayHaveHandler(firstEffect.code ?? '', 'display')
             }
             if (firstEffect?.type === 'triggercode') {
                 return true
@@ -1582,7 +1582,7 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
 
                 case 'triggerlua':{
                     const effectiveMode = mode === 'manual' ? arg.manualName : mode
-                    if(mode === 'display' && !mightDefineLuaGlobalFunction(effect.code ?? '', 'display')){
+                    if(mode === 'display' && !luaScriptMayHaveHandler(effect.code ?? '', 'display')){
                         break
                     }
                     const triggerCodeResult = await runScripted(effect.code,{

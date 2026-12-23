@@ -7,7 +7,7 @@
     import type { Chat, ChatFolder, character } from "src/ts/storage/database.svelte";
     import { newChatModelDefaults } from "src/ts/storage/database.svelte";
     import { ensureChatHydrated } from "src/ts/storage/chatStorage";
-    import { DBState, ReloadGUIPointer, SizeStore } from 'src/ts/stores.svelte';
+    import { DBState, SizeStore } from 'src/ts/stores.svelte';
     import { selectedCharID, chatDeselected } from "src/ts/stores.svelte";
 
     import CheckInput from "../UI/GUI/CheckInput.svelte";
@@ -171,7 +171,6 @@
         chara.chats = chara.chats
         changeChatTo(0)
         void requestImmediateSave()
-        $ReloadGUIPointer += 1
     }
 
     async function renameChat(target: Chat): Promise<void> {
@@ -361,7 +360,6 @@
         chara.chats = newChats
         const page = activeChatRef ? newChats.indexOf(activeChatRef) : -1
         if (page >= 0) chara.chatPage = page
-        $ReloadGUIPointer += 1
     }
 
     const createStb = () => {
@@ -517,7 +515,9 @@
         if (chat.id && (event.ctrlKey || event.metaKey)) { toggleChatSelected(chat.id); return }
         // In touch selection mode a tap adds or removes the chat instead of opening it.
         if (chat.id && selectedChatIds.length > 0 && lastPointerType === 'touch') { toggleChatSelected(chat.id); return }
-        changeChatTo(index)
+        if (index !== chara.chatPage || $chatDeselected || chat._placeholder) {
+            changeChatTo(index)
+        }
     }
 
     function cancelLongPress(): void {
@@ -616,7 +616,6 @@
         } else {
             pendingRenameFolderId = id
         }
-        $ReloadGUIPointer += 1
         return id
     }
 
@@ -640,7 +639,6 @@
         const count = chatGroups.get(folder.id)?.length ?? 0
         const note = count > 0 ? ` (안의 챗 ${count}개는 지워지지 않고 폴더 밖으로 옮겨집니다)` : ''
         if (!await alertConfirm(`${language.removeConfirm}${folder.name}${note}`)) return
-        $ReloadGUIPointer += 1
         const folders = chara.chatFolders
         folders.splice(index, 1)
         chara.chats.forEach(chat => {
@@ -1131,7 +1129,7 @@
                                 title={chat.name}
                                 class="chat-thumb-btn relative flex aspect-square w-full items-center justify-center overflow-hidden border transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-borderc {DBState.db.roundIcons ? 'rounded-full' : 'chat-thumb-square'} {isDropOver ? 'border-primary ring-2 ring-primary scale-105 bg-selected/60' : isActive ? 'border-primary ring-2 ring-primary ring-offset-2 ring-offset-darkbg bg-selected' : isSelected ? 'border-borderc ring-2 ring-borderc bg-selected/50' : isFlyoutOpen ? 'border-primary/80 bg-selected/40' : 'border-darkborderc bg-darkbutton hover:border-borderc hover:bg-selected/30'}"
                                 onclick={(e) => onThumbClick(e, chat)}
-                                ondblclick={() => { changeChatTo(index); closeThumbFlyout() }}
+                                ondblclick={() => { if (!isActive || chat._placeholder) changeChatTo(index); closeThumbFlyout() }}
                                 onpointerdown={(e) => onChatRowPointerDown(e, chat)}
                                 onpointermove={onChatRowPointerMove}
                                 onpointerup={cancelLongPress}
@@ -1327,7 +1325,6 @@
                                         <button aria-expanded={!folder.folded} aria-label={`${folder.name} 폴더, 챗 ${folderChats.length}개`}
                                             onclick={() => {
                                                 chara.chatFolders[i].folded = !folder.folded
-                                                $ReloadGUIPointer += 1
                                             }}
                                             class="flex min-w-0 grow items-center gap-1.5 rounded-md p-1 text-left cursor-pointer">
                                             <ChevronRightIcon size={16} class="shrink-0 text-textcolor2 transition-transform {folder.folded ? '' : 'rotate-90'}" />
@@ -1410,7 +1407,7 @@
                         data-chat-flyout-open
                         class="block w-full text-left text-sm font-semibold leading-snug text-textcolor hover:text-primary cursor-pointer line-clamp-2"
                         title={flyChat.name}
-                        onclick={() => { const targetIndex = flyIndex; closeThumbFlyout(); changeChatTo(targetIndex) }}
+                        onclick={() => { const targetIndex = flyIndex; const shouldOpen = !flyActive || flyChat._placeholder; closeThumbFlyout(); if (shouldOpen) changeChatTo(targetIndex) }}
                     >{flyChat.name}</button>
                     <div class="mt-0.5 flex items-center gap-1.5 text-[11px] text-textcolor2">
                         {#if flyActive}

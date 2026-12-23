@@ -1,0 +1,93 @@
+// @vitest-environment happy-dom
+
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { mount, tick, unmount } from 'svelte'
+import { writable } from 'svelte/store'
+
+const mocks = vi.hoisted(() => ({
+    ParseMarkdown: vi.fn(async (value: string) => `<div data-bg-widget>${value}</div>`),
+    risuChatParser: vi.fn((template: string, arg?: { chara?: any }) => {
+        const chara = arg?.chara
+        const activeChat = chara?.chats?.[chara.chatPage]
+        const status = activeChat?.scriptstate?.$status ?? 'idle'
+        return `${template.trim()}:${status}`
+    }),
+}))
+
+vi.mock('src/ts/stores.svelte', async () => {
+    const { writable } = await import('svelte/store')
+    const DBState = $state({ db: { characters: [] as any[] } })
+    const selIdState = $state({ selId: 0 })
+    return {
+        DBState,
+        selIdState,
+        ReloadGUIPointer: writable(0),
+        moduleBackgroundEmbedding: writable(''),
+    }
+})
+
+vi.mock('src/ts/parser/parser.svelte', () => ({
+    ParseMarkdown: mocks.ParseMarkdown,
+    risuChatParser: mocks.risuChatParser,
+}))
+
+import BackgroundDom from './BackgroundDom.svelte'
+import { DBState, moduleBackgroundEmbedding, ReloadGUIPointer, selIdState } from 'src/ts/stores.svelte'
+
+let mounted: ReturnType<typeof mount> | undefined
+
+beforeEach(() => {
+    vi.clearAllMocks()
+    ReloadGUIPointer.set(0)
+    moduleBackgroundEmbedding.set('')
+    selIdState.selId = 0
+    DBState.db = {
+        characters: [{
+            chaId: 'char-1',
+            backgroundHTML: 'HUD',
+            chatPage: 0,
+            chats: [
+                { id: 'chat-a', scriptstate: { $status: 'ready' } },
+                { id: 'chat-b', scriptstate: { $status: 'other' } },
+            ],
+        }],
+    } as any
+})
+
+afterEach(async () => {
+    if (mounted) await unmount(mounted)
+    mounted = undefined
+    document.body.replaceChildren()
+})
+
+describe('BackgroundDom', () => {
+    test('does not re-run ParseMarkdown or replace DOM when chats reorder around the same active chat', async () => {
+        mounted = mount(BackgroundDom, { target: document.body })
+        await tick()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        const initialWidget = document.querySelector('[data-bg-widget]')
+        expect(initialWidget?.textContent).toBe('HUD:ready')
+        expect(mocks.ParseMarkdown).toHaveBeenCalledTimes(1)
+
+        const char = DBState.db.characters[0]
+        const activeChat = char.chats[0]
+        char.chats = [char.chats[1], activeChat]
+        char.chatPage = 1
+        await tick()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        expect(mocks.ParseMarkdown).toHaveBeenCalledTimes(1)
+        expect(document.querySelector('[data-bg-widget]')).toBe(initialWidget)
+
+        // Explicit ReloadGUIPointer still refreshes both risuChatParser and ParseMarkdown.
+        let nonReactiveCounter = 0
+        mocks.risuChatParser.mockImplementation(() => `HUD:reloaded-${++nonReactiveCounter}`)
+        ReloadGUIPointer.set(1)
+        await tick()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        expect(mocks.ParseMarkdown).toHaveBeenCalledTimes(2)
+        expect(document.querySelector('[data-bg-widget]')?.textContent).toBe('HUD:reloaded-1')
+    })
+})

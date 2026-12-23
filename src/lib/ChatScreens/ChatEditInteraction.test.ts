@@ -347,4 +347,38 @@ describe('message edit button', () => {
         await settle()
         expect(first.querySelector('.message-edit-area')).not.toBeNull()
     })
+
+    test('keeps mounted message DOM when chatPage index shifts for the same chat id', async () => {
+        DBState.db.preserveChatScrollPosition = true
+        const character = DBState.db.characters[0]
+        const activeChat = { id: 'room-a', message: [{ role: 'char', chatId: 'm1', data: '<p>Stay mounted</p>' }] }
+        const otherChat = { id: 'room-b', message: [] }
+        character.chats = [activeChat, otherChat] as any
+        character.chatPage = 0
+        mounted = mount(Chats, {
+            target: document.body,
+            props: {
+                messages: activeChat.message as any,
+                currentCharacter: character,
+                onReroll: vi.fn(),
+                unReroll: vi.fn(),
+                currentUsername: 'User',
+                userIcon: '',
+                pageStart: 0,
+                pageEnd: 1,
+            },
+        })
+        await tick(); await tick(); await tick()
+        const initialMessage = document.querySelector('[data-chat-index="0"]')
+        const initialParagraph = initialMessage?.querySelector('.chattext p')
+        expect(initialParagraph?.textContent).toBe('Stay mounted')
+
+        // Simulate reordering chats so the same open chat moves from index 0 to index 1.
+        character.chats = [otherChat, activeChat] as any
+        character.chatPage = 1
+        await tick(); await tick(); await tick()
+
+        expect(document.querySelector('[data-chat-index="0"]')).toBe(initialMessage)
+        expect(document.querySelector('[data-chat-index="0"] .chattext p')).toBe(initialParagraph)
+    })
 })

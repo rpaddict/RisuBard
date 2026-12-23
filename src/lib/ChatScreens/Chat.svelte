@@ -269,14 +269,14 @@
         try{
             const cbsConditions:CbsConditions = {
                 firstmsg: firstMessage ?? false,
-                chatRole: DBState.db.characters[selIdState.selId].chats[DBState.db.characters[selIdState.selId].chatPage]?.message?.[idx]?.role ?? null,
+                chatRole: role ?? DBState.db.characters[selIdState.selId].chats[DBState.db.characters[selIdState.selId].chatPage]?.message?.[idx]?.role ?? null,
             }
             return cbsConditions
         }
         catch(e){
             return {
                 firstmsg: firstMessage ?? false,
-                chatRole: null,
+                chatRole: role ?? null,
             }
         }
     }

@@ -14,6 +14,8 @@ import { alertConfirm, alertError, alertNormal, waitAlert } from "src/ts/alert";
 import { registerFullscreenPluginFrame, unregisterFullscreenPluginFrame, withPluginFramesBehindDialog } from "./pluginFrameLayer";
 import { language } from "src/lang";
 import { checkCharOrder, forageStorage, getFetchLogs } from "src/ts/globalApi.svelte";
+import { fastSnapshot } from "src/ts/gui/fastSnapshot.svelte";
+import { invalidateCharacterSnapshotCache, snapshotDatabaseFieldForPlugin } from "./pluginSnapshotCache.svelte";
 import { changeColorScheme, updateColorScheme, updateTextThemeAndCSS, type ColorScheme } from "src/ts/gui/colorscheme";
 import { get } from "svelte/store";
 import { registerMCPModule, unregisterMCPModule } from "src/ts/process/mcp/pluginmcp";
@@ -850,7 +852,7 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
                 if(includeOnly !== 'all' && !includeOnly.includes(key)){
                     continue;
                 }
-                (liteDB as any)[key] = $state.snapshot((db as any)[key]);
+                (liteDB as any)[key] = snapshotDatabaseFieldForPlugin(key, (db as any)[key]);
             }
             const characters = (liteDB as any).characters
             const selectedId = get(selectedCharID)
@@ -887,7 +889,7 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
             const db = DBState.db
             return {
                 name: db.colorSchemeName,
-                scheme: $state.snapshot(db.colorScheme)
+                scheme: fastSnapshot(db.colorScheme)
             }
         },
 
@@ -923,7 +925,7 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
             const db = DBState.db
             return {
                 name: db.textTheme,
-                customTheme: $state.snapshot(db.customTextTheme)
+                customTheme: fastSnapshot(db.customTextTheme)
             }
         },
 
@@ -955,7 +957,7 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
             const charId = charIds[index];
             if(charId){
                 return decoratePluginCharacter(
-                    $state.snapshot(db.characters[charId])
+                    fastSnapshot(db.characters[charId])
                 );
             }
             return null;
@@ -965,6 +967,7 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
             const charIds = Object.keys(db.characters);
             const charId = charIds[index];
             if(charId){
+                invalidateCharacterSnapshotCache(DBState.db.characters[charId])
                 DBState.db.characters[charId] =
                     stripBardWikiVirtualMemoryFromCharacter(char)
             }
@@ -979,7 +982,7 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
                 if(chats && chats[chatIndex]){
                     return decoratePluginChat(
                         character,
-                        $state.snapshot(chats[chatIndex])
+                        fastSnapshot(chats[chatIndex])
                     );
                 }
             }

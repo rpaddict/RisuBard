@@ -322,7 +322,10 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
                 }
             }
             else{
-                data = risuChatParser(data.replace(reg, outScript), parserOptions())
+                const replaced = data.replace(reg, outScript)
+                if(replaced !== data){
+                    data = risuChatParser(replaced, parserOptions())
+                }
             }
         }
     }

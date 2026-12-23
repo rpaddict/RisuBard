@@ -148,7 +148,7 @@
             const hashMessageData = activeStreamingMessage || preserveReadingPosition ? '' : message.data;
             const hashMemoryState = preserveReadingPosition ? '' : (message.risubardMemoryConfirmed ?? false).toString() + JSON.stringify(message.risubardCanonicalReceipt ?? null);
             const hashRenderContext = preserveReadingPosition
-                ? JSON.stringify([currentCharacter.chaId, currentCharacter.chatPage, currentChat?.id, message.role, message.isComment])
+                ? JSON.stringify([currentCharacter.chaId, currentChat?.id || currentCharacter.chatPage, message.role, message.isComment])
                 : '';
             // Becoming an older reply only changes controls, not the reading DOM.
             let hashd = hashRenderContext + hashMessageData + (message.chatId ?? '') + i.toString() + messageLargePortrait.toString() + message.disabled?.toString() + reloadPointer.toString() + (message.swipeId ?? 0).toString() + (message.swipes?.length ?? 0).toString() + (turnNumber ?? 0).toString() + hashMemoryState;

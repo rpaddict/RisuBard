@@ -4,7 +4,7 @@
     import { DBState } from 'src/ts/stores.svelte';
     import { newChatModelDefaults } from 'src/ts/storage/database.svelte';
     import { createUniqueDisplayName } from 'src/ts/displayName';
-    import { ReloadGUIPointer, selectedCharID } from "../../ts/stores.svelte";
+    import { chatDeselected, selectedCharID } from "../../ts/stores.svelte";
     import { DownloadIcon, SquarePenIcon, HardDriveUploadIcon, PlusIcon, TrashIcon, XIcon } from "@lucide/svelte";
     import { exportChat, importChat } from "../../ts/characters";
     import { findCharacterbyId } from "../../ts/util";
@@ -53,7 +53,9 @@
         {#each DBState.db.characters[$selectedCharID].chats as chat, i}
             <button onclick={() => {
                 if(!editMode){
-                    changeChatTo(i)
+                    if(i !== DBState.db.characters[$selectedCharID].chatPage || $chatDeselected || chat._placeholder){
+                        changeChatTo(i)
+                    }
                     close()
                 }
             }} class="flex items-center text-textcolor border-t-1 border-solid border-0 border-darkborderc p-2 cursor-pointer" class:bg-selected={i === DBState.db.characters[$selectedCharID].chatPage}>

@@ -2,7 +2,7 @@
     import { tick } from 'svelte'
     import { ArrowDownAZIcon, DownloadIcon, FolderIcon, FolderInputIcon, FolderMinusIcon, FolderPlusIcon, InboxIcon, LayersIcon, ListOrderedIcon, MessagesSquareIcon, PencilIcon, SearchIcon, TrashIcon, UserRoundIcon, XIcon } from '@lucide/svelte'
     import type { Chat, character } from 'src/ts/storage/database.svelte'
-    import { DBState, ReloadGUIPointer } from 'src/ts/stores.svelte'
+    import { DBState } from 'src/ts/stores.svelte'
     import { chatDeselected } from 'src/ts/stores.svelte'
     import { alertInput, notifySuccess } from 'src/ts/alert'
     import { exportChat } from 'src/ts/characters'
@@ -146,7 +146,10 @@
     }
 
     function openChat(id: string): void {
-        changeChatTo(id)
+        const target = chara.chats.find(chat => chat.id === id)
+        if (id !== activeId || target?._placeholder) {
+            changeChatTo(id)
+        }
         onOpenChange(false)
     }
 
@@ -180,7 +183,6 @@
         if (!name) return null
         const id = v4()
         chara.chatFolders = [{ id, name, folded: false }, ...folders]
-        $ReloadGUIPointer += 1
         void requestImmediateSave()
         return id
     }
@@ -198,7 +200,6 @@
         if (count === 0) return
         if (folder) folder.folded = false
         chara.chats = chara.chats
-        $ReloadGUIPointer += 1
         void requestImmediateSave()
         notifySuccess(folder ? `챗 ${count}개를 '${folder.name}' 폴더로 옮겼습니다.` : `챗 ${count}개를 폴더 밖으로 옮겼습니다.`)
     }

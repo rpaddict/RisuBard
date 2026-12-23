@@ -84,6 +84,12 @@ interface Props {
     ]
 
     let open = $state(false)
+    const isDisplayRegexType = (type: string | undefined) => type === 'editdisplay' || type === 'edittrans'
+    let lastRegexType = untrack(() => value?.type)
+
+    $effect(() => {
+        lastRegexType = value?.type
+    })
 
     $effect(() => {
         if (openSignal && !untrack(() => open)) {
@@ -130,12 +136,15 @@ interface Props {
     {#if open}
         <div class="seperator p-2">
             <span class="text-textcolor mt-6">{language.name}</span>
-            <TextInput className="mt-2" bind:value={value.comment} onchange={(e) => {
-                $ReloadGUIPointer += 1
-            }} />
+            <TextInput className="mt-2" bind:value={value.comment} />
             <span class="text-textcolor mt-4">Modification Type</span>
             <SelectInput className="mt-2 mb-4" bind:value={value.type} onchange={(e) => {
-                $ReloadGUIPointer += 1
+                const nextType = e.currentTarget.value
+                const prevType = lastRegexType
+                lastRegexType = nextType
+                if (isDisplayRegexType(prevType) || isDisplayRegexType(nextType)) {
+                    $ReloadGUIPointer += 1
+                }
             }}>
                 <OptionInput value="editinput">{language.editInput}</OptionInput>
                 <OptionInput value="editoutput">{language.editOutput}</OptionInput>
@@ -147,8 +156,10 @@ interface Props {
             <span class="text-textcolor mt-6">IN:</span>
             <TextInput className="mt-2" bind:value={value.in} />
             <span class="text-textcolor mt-6">OUT:</span>
-            <TextAreaInput className="mt-2 mb-4" highlight autocomplete="off" bind:value={value.out} onInput={(e) => {
-                $ReloadGUIPointer += 1
+            <TextAreaInput className="mt-2 mb-4" highlight autocomplete="off" bind:value={value.out} onInput={() => {
+                if (isDisplayRegexType(value.type)) {
+                    $ReloadGUIPointer += 1
+                }
             }} />
             {#if value.ableFlag}
                 <!-- <span class="text-textcolor mt-6">FLAG:</span>

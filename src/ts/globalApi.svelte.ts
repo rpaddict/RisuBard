@@ -24,6 +24,7 @@ import { language } from "src/lang";
 import { startObserveDom } from "./observer.svelte";
 import { updateGuisize } from "./gui/guisize";
 import { deepTouch } from "./gui/deepTouch.svelte";
+import { invalidateCharacterSnapshotCache, invalidateModuleSnapshotCache, setExternalModuleSnapshotWatcherActive } from "./plugins/apiV3/pluginSnapshotCache.svelte";
 import { updateLorebooks } from "./characters";
 import { initMobileGesture } from "./hotkey";
 import { moduleUpdate } from "./process/modules";
@@ -399,11 +400,13 @@ export function requestImmediateSave(options?: {
  * other chat needs this; a failed save keeps it queued like any other change.
  */
 export function trackChatForSave(chaId: string, chatId: string) {
+    invalidateCharacterSnapshotCache()
     trackChatForSaveImpl(chaId, chatId)
 }
 
 /** Saves a bot changed while it is not the selected one (only that bot is watched for edits). */
 export function trackCharacterForSave(chaId: string) {
+    invalidateCharacterSnapshotCache()
     trackCharacterForSaveImpl(chaId)
 }
 
@@ -788,7 +791,12 @@ export async function saveDb() {
         isActive: () => saveRuntime.isActive() && !gotChannel,
         getInFlight: () => saveInFlight,
         setInFlight: operation => { saveInFlight = operation },
-        sync: () => applyRemoteSnapshot(snapshot, etag),
+        sync: async () => {
+            const res = await applyRemoteSnapshot(snapshot, etag)
+            invalidateModuleSnapshotCache()
+            invalidateCharacterSnapshotCache()
+            return res
+        },
     })()
     // The in-place merge needs the patch-sync baseline; without it the scan reloads the page.
     if (supportsPatchSync) applyLiveSnapshotImpl = applySnapshotInPlace
@@ -885,6 +893,7 @@ export async function saveDb() {
         let didInitPluginsEffect = false
         let didInitPluginStorageEffect = false
         let didInitGeneralEffect = false
+        let trackedActiveCharId = ''
         let trackedActiveChatKey = ''
         const generating = fromStore(generationStates)
         const trackGenerationSaves = createGenerationSaveTracker()
@@ -956,16 +965,56 @@ export async function saveDb() {
             saveTimeoutExecute()
         })
         $effect(() => {
-            try { deepTouch(DBState.db.modules) } catch (e) {
-                console.warn('[Save] deepTouch(modules) failed:', e)
-                return
+            setExternalModuleSnapshotWatcherActive(true)
+            return () => {
+                setExternalModuleSnapshotWatcherActive(false)
+            }
+        })
+        $effect(() => {
+            const modules = DBState.db.modules
+            const len = Array.isArray(modules) ? modules.length : 0
+            for (let i = 0; i < len; i++) {
+                modules[i]
             }
             if (!didInitModulesEffect) {
                 didInitModulesEffect = true
-                return
+            } else {
+                invalidateModuleSnapshotCache()
+                changeTracker.modules = true
+                saveTimeoutExecute()
             }
-            changeTracker.modules = true
-            saveTimeoutExecute()
+            if (!Array.isArray(modules)) return
+            for (let i = 0; i < len; i++) {
+                const mod = modules[i]
+                if (!mod || typeof mod !== 'object') continue
+                let modInit = false
+                $effect(() => {
+                    try {
+                        const keys = Object.keys(mod)
+                        for (let k = 0; k < keys.length; k++) {
+                            const key = keys[k]
+                            if (key === 'assets') {
+                                const assets = mod.assets
+                                if (Array.isArray(assets)) {
+                                    assets.length
+                                }
+                            } else {
+                                deepTouch((mod as any)[key])
+                            }
+                        }
+                    } catch (e) {
+                        console.warn('[Save] deepTouch(module) failed:', e)
+                        return
+                    }
+                    if (!modInit) {
+                        modInit = true
+                        return
+                    }
+                    invalidateModuleSnapshotCache(mod)
+                    changeTracker.modules = true
+                    saveTimeoutExecute()
+                })
+            }
         })
         $effect(() => {
             deepTouch(DBState.db.plugins)
@@ -996,6 +1045,12 @@ export async function saveDb() {
         const CHAT_MESSAGE_WATCH_CHUNK = 32
 
         function markCharacterDirty(chaId: string) {
+            const activeChar = DBState?.db?.characters?.[selIdState]
+            if (activeChar?.chaId === chaId) {
+                invalidateCharacterSnapshotCache(activeChar)
+            } else {
+                invalidateCharacterSnapshotCache()
+            }
             if (changeTracker.character[0] !== chaId) {
                 changeTracker.character.unshift(chaId)
             }
@@ -1005,6 +1060,12 @@ export async function saveDb() {
         function markActiveChatDirty(chaId: string, chatId: string) {
             if (isHydrating(chaId, chatId)) {
                 return
+            }
+            const activeChar = DBState?.db?.characters?.[selIdState]
+            if (activeChar?.chaId === chaId) {
+                invalidateCharacterSnapshotCache(activeChar)
+            } else {
+                invalidateCharacterSnapshotCache()
             }
             if (
                 changeTracker.chat[0]?.[0] !== chaId ||
@@ -1042,6 +1103,7 @@ export async function saveDb() {
             const activeChar = DBState?.db?.characters?.[selIdState]
             const chaId = activeChar?.chaId
             if (!activeChar || !chaId) {
+                trackedActiveCharId = ''
                 if (!didInitGeneralEffect) {
                     didInitGeneralEffect = true
                     changeTracker.character = []
@@ -1052,8 +1114,12 @@ export async function saveDb() {
 
             if (!didInitGeneralEffect) {
                 didInitGeneralEffect = true
+                trackedActiveCharId = chaId
                 changeTracker.character = []
                 changeTracker.chat = []
+            } else if (trackedActiveCharId !== chaId) {
+                // Selecting a different character establishes a new baseline; only later edits are dirty.
+                trackedActiveCharId = chaId
             } else {
                 markCharacterDirty(chaId)
             }

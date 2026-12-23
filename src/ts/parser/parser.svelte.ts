@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import DOMPurify from 'dompurify';
 import markdownit from 'markdown-it'
 import { appVer, getCurrentCharacter, getDatabase, type Chat, type Database, type character, type customscript, type triggerscript } from '../storage/database.svelte';
@@ -465,6 +466,8 @@ async function getFileSrcCached(path:string){
 let assetsCache: AssetPaths | null = null
 let emoAssetsCache: AssetPaths | null = null
 let assetsCacheCharacterId = ''
+let closestAssetMisses = new Set<string>()
+let closestAssetMaxDiff: number | undefined = undefined
 
 export function resetAssetsCache(charAssets: string[][], emoAssets: string[][], moduleAssets: string[][], characterId = '') {
     const assetPaths: AssetPaths = {}
@@ -477,22 +480,61 @@ export function resetAssetsCache(charAssets: string[][], emoAssets: string[][], 
     assetsCache = assetPaths
     emoAssetsCache = charEmoPaths
     assetsCacheCharacterId = characterId
+    closestAssetMisses = new Set()
+    closestAssetMaxDiff = undefined
 }
 
 $effect.root(() => {
     $effect(() => {
         const charId = selIdState?.selId
         if (charId === undefined) return
-        const char = DBState.db.characters?.[charId]
+        const db = DBState.db
+        const char = db.characters?.[charId]
         if (!char || char.type !== 'character') {
             return
         }
 
+        // Track only lightweight reactive references and lengths so bot switches
+        // never subscribe to tens of thousands of individual asset tuples.
         const charAssets = char.additionalAssets ?? []
+        charAssets.length
         const emoAssets = char.emotionImages ?? []
-        const moduleAssets = getModuleAssets()
+        emoAssets.length
+        const enabledModules = db.enabledModules
+        if (Array.isArray(enabledModules)) {
+            for (let i = 0; i < enabledModules.length; i++) enabledModules[i]
+        }
+        const charModules = char.modules
+        if (Array.isArray(charModules)) {
+            for (let i = 0; i < charModules.length; i++) charModules[i]
+        }
+        const activeChat = char.chats?.[char.chatPage]
+        const chatModules = activeChat?.modules
+        if (Array.isArray(chatModules)) {
+            for (let i = 0; i < chatModules.length; i++) chatModules[i]
+        }
+        activeChat?.bindedPersona
+        const activePersona = db.personas?.[db.selectedPersona ?? 0]
+        activePersona?.id
+        activePersona?.embeddedModule?.assets?.length
+        const personaModules = activePersona?.id ? db.personaEnabledModules?.[activePersona.id] : undefined
+        if (Array.isArray(personaModules)) {
+            for (let i = 0; i < personaModules.length; i++) personaModules[i]
+        }
+        db.moduleIntergration
+        db.modules?.length
 
-        resetAssetsCache(charAssets, emoAssets, moduleAssets, char.chaId)
+        const activeModules = untrack(() => getModules({ character: char, chat: activeChat }))
+        for (let i = 0; i < activeModules.length; i++) {
+            const modAssets = activeModules[i]?.assets
+            if (Array.isArray(modAssets)) {
+                modAssets.length
+            }
+        }
+
+        untrack(() => {
+            resetAssetsCache(charAssets, emoAssets, getModuleAssets({ character: char, chat: activeChat }), char.chaId)
+        })
     })
 })
 
@@ -616,11 +658,21 @@ async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|c
     return data
 }
 
-// Searches character and module assets; the result is cached under the requested name.
+// Searches character and module assets; both hits and misses are cached under the requested name.
 function getClosestMatch(name:string, assetPaths:AssetPaths){
-    const match = findClosestAsset(name, assetPaths, DBState.db.assetMaxDifference)
+    const maxDiff = DBState.db.assetMaxDifference
+    if (closestAssetMaxDiff !== maxDiff) {
+        closestAssetMisses.clear()
+        closestAssetMaxDiff = maxDiff
+    }
+    if (closestAssetMisses.has(name)) {
+        return null
+    }
+    const match = findClosestAsset(name, assetPaths, maxDiff)
     if(match){
         assetPaths[name] = match
+    } else {
+        closestAssetMisses.add(name)
     }
     return match
 }

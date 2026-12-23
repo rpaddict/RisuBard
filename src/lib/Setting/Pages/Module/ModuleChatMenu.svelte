@@ -56,7 +56,6 @@
     async function deleteModule(moduleId: string, name: string) {
         if (!await alertConfirm(language.removeConfirm + name)) return
         removeModules([moduleId])
-        $ReloadGUIPointer += 1
         notifySuccess(language.moduleDeleted)
     }
 </script>

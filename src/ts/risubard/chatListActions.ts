@@ -4,7 +4,7 @@ import { ensureChatHydrated } from '../storage/chatStorage'
 import { alertClear, alertConfirm, alertError, alertWait, notifyError, notifySuccess } from '../alert'
 import { language } from '../../lang'
 import { changeChatTo, downloadFile, forageStorage, requestImmediateSave } from '../globalApi.svelte'
-import { DBState, ReloadGUIPointer, selectedCharID } from '../stores.svelte'
+import { chatDeselected, DBState, selectedCharID } from '../stores.svelte'
 import { preservePainterChatGallery } from '../bardPainter/gallery'
 import { syncMemorySaveChatName } from './memorySaveSlots'
 
@@ -68,18 +68,27 @@ export async function deleteCharacterChats(targetCharacter: character, chatIds: 
         if (await preparePainterChatForDeletion(targetCharacter, id)) deletableIds.push(id)
     }
     if (deletableIds.length === 0) return []
-    const activeChatId = targetCharacter.chats[targetCharacter.chatPage]?.id
+    const activeChat = targetCharacter.chats[targetCharacter.chatPage]
+    const activeChatId = activeChat?.id
     const remaining = targetCharacter.chats.filter(chat => !deletableIds.includes(chat.id))
     if (remaining.length === 0) { notifyError(language.errors.onlyOneChat); return [] }
-    const nextChat = remaining.find(chat => chat.id === activeChatId) ?? remaining[0]
+    const survivedIndex = activeChatId
+        ? remaining.findIndex(chat => chat.id === activeChatId)
+        : (activeChat ? remaining.indexOf(activeChat) : -1)
+    const activeChatSurvived = survivedIndex >= 0
+    const nextPage = activeChatSurvived ? survivedIndex : 0
+    const nextChat = remaining[nextPage]
     const hydrated = await hydrateBeforeRemoval(targetCharacter, nextChat)
     if (!hydrated) return []
-    remaining[remaining.indexOf(nextChat)] = hydrated
+    remaining[nextPage] = hydrated
     targetCharacter.chats = remaining
-    const nextPage = Math.max(0, remaining.findIndex(chat => chat.id === activeChatId))
-    if (isSelectedCharacter(targetCharacter)) changeChatTo(nextPage)
-    else targetCharacter.chatPage = nextPage
-    ReloadGUIPointer.update(value => value + 1)
+    if (activeChatSurvived && !get(chatDeselected)) {
+        targetCharacter.chatPage = nextPage
+    } else if (isSelectedCharacter(targetCharacter)) {
+        changeChatTo(nextPage)
+    } else {
+        targetCharacter.chatPage = nextPage
+    }
     void requestImmediateSave()
     if (deletableIds.length < targetIds.length) {
         notifyError(`선택한 챗 중 ${targetIds.length - deletableIds.length}개는 삭제하지 못했습니다.`)

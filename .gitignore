@@ -76,3 +76,8 @@ test/fixtures/
 
 # Local scratch output (backups, browser runs, reports); never released
 tmp/
+
+# Local Arca release post drafts (keep patchnote/*.md for GitHub Releases)
+/patchnote/*-arca*.html
+/patchnote/*-arca*.txt
+/patchnote/arca/

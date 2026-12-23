@@ -1,3 +1,5 @@
+import { NO_TRANSFERABLES_SYMBOL } from "src/ts/gui/fastSnapshot.svelte";
+
 type MsgType =
     | 'CALL_ROOT'
     | 'CALL_INSTANCE'
@@ -529,6 +531,7 @@ export class SandboxHost {
 
     private collectTransferables(obj: any, transferables: Transferable[] = []): Transferable[] {
         if (!obj || typeof obj !== 'object') return transferables;
+        if ((obj as any)[NO_TRANSFERABLES_SYMBOL]) return transferables;
 
         if (obj instanceof ArrayBuffer ||
             obj instanceof MessagePort ||
@@ -542,10 +545,21 @@ export class SandboxHost {
             transferables.push(obj.buffer);
         }
         else if (Array.isArray(obj)) {
-            obj.forEach(item => this.collectTransferables(item, transferables));
+            for (let i = 0; i < obj.length; i++) {
+                const item = obj[i];
+                if (item && typeof item === 'object') {
+                    this.collectTransferables(item, transferables);
+                }
+            }
         }
         else if (obj.constructor === Object) {
-            Object.values(obj).forEach(value => this.collectTransferables(value, transferables));
+            const keys = Object.keys(obj);
+            for (let i = 0; i < keys.length; i++) {
+                const value = obj[keys[i]];
+                if (value && typeof value === 'object') {
+                    this.collectTransferables(value, transferables);
+                }
+            }
         }
 
         return transferables;
