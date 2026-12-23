@@ -104,15 +104,17 @@
     description={language.settingsWorkspace.pages.risubardHelpersDesc}
     fullWidth={$RisuBardHelperSubmenuIndex === RisuBardHelperTab.AssistantPrompt}
 >
-    <SettingTabs
-        tabs={[
-            { label: language.risuBardInputAssistant.title, value: RisuBardHelperTab.InputAssistant },
-            { label: language.risuBardAssistantPrompt.title, value: RisuBardHelperTab.AssistantPrompt },
-            { label: language.settingsWorkspace.tabs.chatExporter, value: RisuBardHelperTab.Exporter },
-        ]}
-        bind:selected={$RisuBardHelperSubmenuIndex}
-        variant="prominent"
-    />
+    {#snippet subheader()}
+        <SettingTabs
+            tabs={[
+                { label: language.risuBardInputAssistant.title, value: RisuBardHelperTab.InputAssistant },
+                { label: language.risuBardAssistantPrompt.title, value: RisuBardHelperTab.AssistantPrompt },
+                { label: language.settingsWorkspace.tabs.chatExporter, value: RisuBardHelperTab.Exporter },
+            ]}
+            bind:selected={$RisuBardHelperSubmenuIndex}
+            variant="prominent"
+        />
+    {/snippet}
 
     {#if $RisuBardHelperSubmenuIndex === RisuBardHelperTab.InputAssistant}
     <div class="input-assistant-settings">

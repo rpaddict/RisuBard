@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync, execSync } = require('child_process');
 const { rollbackInterruptedUpdate } = require('./updater-recovery.cjs');
-const { validatePackage, restoreEntries } = require(fs.existsSync(path.join(__dirname, 'portable-update.cjs'))
+const { validatePackage, restoreEntries, resolveExtractedRoot } = require(fs.existsSync(path.join(__dirname, 'portable-update.cjs'))
     ? './portable-update.cjs' : '../server/node/portable-update.cjs');
 
 const REPO = 'rpaddict/RisuBard';
@@ -133,14 +133,6 @@ function getPlatformSuffix() {
     return `linux-${arch}`;
 }
 
-function resolveExtractedRoot(extractedDir) {
-    const entries = fs.readdirSync(extractedDir, { withFileTypes: true });
-    if (entries.length === 1 && entries[0].isDirectory()) {
-        return path.join(extractedDir, entries[0].name);
-    }
-    return extractedDir;
-}
-
 function validateExtractedRoot(extractedRoot) {
     validatePackage(extractedRoot);
     for (const entry of REQUIRED_ENTRIES) {
@@ -245,6 +237,9 @@ async function main() {
         const statePath = path.join(ROOT, '.update-tmp', 'install-state.json');
         const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : null;
         if (state?.phase === 'complete') {
+            validatePackage(ROOT);
+            fs.rmSync(path.join(ROOT, '.update-tmp'), { recursive: true, force: true });
+        } else if (state?.phase === 'rolled-back' && fs.readdirSync(interrupted).length === 0) {
             validatePackage(ROOT);
             fs.rmSync(path.join(ROOT, '.update-tmp'), { recursive: true, force: true });
         } else if (!state && isFinalizedInstall()) {
@@ -411,7 +406,7 @@ async function main() {
         if (skipBinReplacement) {
             fs.writeFileSync(skipBinUpdate, 'same');
         } else {
-            fs.cpSync(newBin, stagedBin, { recursive: true });
+            fs.cpSync(newBin, stagedBin, { recursive: true, verbatimSymlinks: true });
             log('Staged bundled Node update (will be applied after updater exits).');
         }
     }

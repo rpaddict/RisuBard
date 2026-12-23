@@ -23,16 +23,18 @@
     description={language.settingsWorkspace.pages.risubardWikiDesc}
     fullWidth={isFullWidth}
 >
-    <SettingTabs
-        tabs={[
-            { label: language.settingsWorkspace.tabs.wikiResponse, value: RisuBardWikiTab.Response },
-            { label: language.settingsWorkspace.tabs.wikiAnalysis, value: RisuBardWikiTab.Analysis },
-            { label: language.settingsWorkspace.tabs.wikiWriting, value: RisuBardWikiTab.Writing },
-            { label: language.settingsWorkspace.tabs.wikiPrompt, value: RisuBardWikiTab.Prompt },
-        ]}
-        bind:selected={$RisuBardWikiSubmenuIndex}
-        variant="prominent"
-    />
+    {#snippet subheader()}
+        <SettingTabs
+            tabs={[
+                { label: language.settingsWorkspace.tabs.wikiResponse, value: RisuBardWikiTab.Response },
+                { label: language.settingsWorkspace.tabs.wikiAnalysis, value: RisuBardWikiTab.Analysis },
+                { label: language.settingsWorkspace.tabs.wikiWriting, value: RisuBardWikiTab.Writing },
+                { label: language.settingsWorkspace.tabs.wikiPrompt, value: RisuBardWikiTab.Prompt },
+            ]}
+            bind:selected={$RisuBardWikiSubmenuIndex}
+            variant="prominent"
+        />
+    {/snippet}
 
     <div class="wiki-tab-body" class:wiki-tab-body--fill={isFullWidth}>
         {#if $RisuBardWikiSubmenuIndex === RisuBardWikiTab.Response}
@@ -53,7 +55,7 @@
 <style>
     .wiki-tab-body {
         min-width: 0;
-        padding-top: 1.25rem;
+        padding-top: 0;
     }
 
     .wiki-tab-body--fill {

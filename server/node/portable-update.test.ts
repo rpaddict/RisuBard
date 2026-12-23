@@ -7,10 +7,14 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
 const {
+    nodeBinaryName,
+    resolveExtractedRoot,
+    prepareStagingDirectory,
     validatePackage,
     waitForExit,
     restoreEntries,
     installStaged,
+    stagePortableUpdate,
     stageWindowsUpdate,
     cleanupUpdateLeftovers,
     buildWindowsConsoleStartCommand,
@@ -288,5 +292,94 @@ describe('Windows replacement console command', () => {
         expect(visible).toContain('Start-Process')
         expect(visible).not.toContain('-WindowStyle Hidden')
         expect(buildWindowsConsoleStartCommand(true)).toContain('-WindowStyle Hidden')
+    })
+})
+
+describe('cross-platform portable self-update hardening', () => {
+    test('selects the platform bundled node binary name', () => {
+        expect(nodeBinaryName('win32')).toBe('node.exe')
+        expect(nodeBinaryName('darwin')).toBe('node')
+        expect(nodeBinaryName('linux')).toBe('node')
+    })
+
+    test('resolveExtractedRoot ignores macOS metadata entries next to the release folder', () => {
+        const extracted = temporaryRoot()
+        write(extracted, 'RisuBard-v1.1.9-macos-arm64/package.json', '{}')
+        write(extracted, '._RisuBard-v1.1.9-macos-arm64', 'appledouble')
+        write(extracted, '.DS_Store', 'finder')
+        write(extracted, '__MACOSX/RisuBard-v1.1.9-macos-arm64/._package.json', 'appledouble')
+        expect(resolveExtractedRoot(extracted)).toBe(path.join(extracted, 'RisuBard-v1.1.9-macos-arm64'))
+    })
+
+    test('clears a stale half-deleted backup left behind by an already finalized installation without restoring it over node_modules', async () => {
+        const root = temporaryRoot()
+        packageFixture(root, '1.1.8')
+        write(root, '.installed-version', 'v1.1.8')
+        // Simulates old Unix self-update where unawaited fs.rm(.update-tmp) was cut short by process.exit(0)
+        // leaving a half-deleted backup with missing node_modules.
+        write(root, '.update-tmp/backup/package.json', JSON.stringify({ version: '1.1.7' }))
+        write(root, '.update-tmp/backup/node_modules/.partial', 'broken')
+
+        const tmp = await prepareStagingDirectory(root)
+        expect(tmp).toBe(path.join(root, '.update-tmp'))
+        expect(fs.existsSync(path.join(tmp, 'backup'))).toBe(false)
+        expect(readVersion(root)).toBe('1.1.8')
+        expect(fs.existsSync(path.join(root, 'node_modules/express/package.json'))).toBe(true)
+        expect(fs.readdirSync(root).some(name => name.startsWith('.update-stale-'))).toBe(false)
+    })
+
+    test('clears .update-tmp after a completed or cleanly rolled-back update when the installed package is healthy', async () => {
+        for (const phase of ['complete', 'rolled-back'] as const) {
+            const root = temporaryRoot()
+            packageFixture(root, '1.1.8')
+            write(root, '.installed-version', 'v1.1.8')
+            fs.mkdirSync(path.join(root, '.update-tmp/backup'), { recursive: true })
+            write(root, '.update-tmp/install-state.json', JSON.stringify({ version: '1.1.9', phase }))
+            if (phase === 'complete') {
+                write(root, '.update-tmp/backup/package.json', JSON.stringify({ version: '1.1.7' }))
+            }
+            await prepareStagingDirectory(root)
+            expect(fs.existsSync(path.join(root, '.update-tmp/backup'))).toBe(false)
+            expect(fs.existsSync(path.join(root, '.update-tmp/install-state.json'))).toBe(false)
+        }
+    })
+
+    test('refuses to discard an unfinalized or non-empty rolled-back backup', async () => {
+        const root = temporaryRoot()
+        packageFixture(root, '1.1.8')
+        write(root, '.installed-version', 'v1.1.7')
+        write(root, '.update-tmp/backup/package.json', JSON.stringify({ version: '1.1.7' }))
+        await expect(prepareStagingDirectory(root)).rejects.toThrow('Previous update backup exists')
+        expect(fs.existsSync(path.join(root, '.update-tmp/backup/package.json'))).toBe(true)
+
+        const partialRollback = temporaryRoot()
+        packageFixture(partialRollback, '1.1.8')
+        write(partialRollback, '.installed-version', 'v1.1.8')
+        write(partialRollback, '.update-tmp/backup/node_modules/express/package.json', '{}')
+        write(partialRollback, '.update-tmp/install-state.json', JSON.stringify({ version: '1.1.9', phase: 'rolled-back' }))
+        await expect(prepareStagingDirectory(partialRollback)).rejects.toThrow('Previous update backup exists')
+        expect(fs.existsSync(path.join(partialRollback, '.update-tmp/backup/node_modules/express/package.json'))).toBe(true)
+    })
+
+    test('stagePortableUpdate copies staged packages with verbatimSymlinks enabled', async () => {
+        const root = temporaryRoot()
+        const source = temporaryRoot()
+        packageFixture(source, '1.1.9')
+        const cpSpy = vi.spyOn(fs.promises, 'cp').mockRejectedValueOnce(new Error('stop after cp check'))
+        await expect(stagePortableUpdate(root, source, process.pid)).rejects.toThrow('stop after cp check')
+        expect(cpSpy).toHaveBeenCalledWith(
+            source,
+            path.join(root, '.update-tmp', 'staged'),
+            expect.objectContaining({ recursive: true, verbatimSymlinks: true }),
+        )
+        expect(fs.existsSync(path.join(root, '.update-tmp'))).toBe(false)
+    })
+
+    test('server.cjs delegates all portable self-updates to stagePortableUpdate without legacy Unix in-process swap', () => {
+        const serverSource = fs.readFileSync(require.resolve('./server.cjs'), 'utf8')
+        expect(serverSource).toContain('stagePortableUpdate(process.cwd(), sourceDir, process.pid, tmpDir)')
+        expect(serverSource).not.toContain('moveAcrossVolumes(')
+        expect(serverSource).not.toContain('fs.rm(updateTmp')
+        expect(serverSource).not.toContain('risu-restart-')
     })
 })

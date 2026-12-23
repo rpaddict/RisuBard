@@ -364,14 +364,16 @@
 </script>
 
 <SettingPage title={language.system}>
-    <SettingTabs tabs={[
-        { label: language.systemDashboard, value: 0 },
-        { label: language.systemBackups, value: 1 },
-        { label: language.systemLogs, value: 2 },
-        { label: language.requestLogsTab, value: 3 },
-        { label: language.usageTab, value: 4 },
-        { label: language.pluginStorageTab, value: 5 },
-    ]} bind:selected={$SystemSubmenuIndex} variant="prominent" />
+    {#snippet subheader()}
+        <SettingTabs tabs={[
+            { label: language.systemDashboard, value: 0 },
+            { label: language.systemBackups, value: 1 },
+            { label: language.systemLogs, value: 2 },
+            { label: language.requestLogsTab, value: 3 },
+            { label: language.usageTab, value: 4 },
+            { label: language.pluginStorageTab, value: 5 },
+        ]} bind:selected={$SystemSubmenuIndex} variant="prominent" />
+    {/snippet}
 
     {#if $SystemSubmenuIndex === 0}
     <SystemDashboard />

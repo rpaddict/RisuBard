@@ -235,12 +235,14 @@
     description={language.settingsWorkspace.aiWorkspace.sections['auxiliary-ai'].description}
     showTitle={!embedded}
 >
-<SettingTabs tabs={[
-    { label: language.longTermMemory, value: 0 },
-    { label: 'TTS', value: 1 },
-    { label: language.emotionImage, value: 2 },
-    { label: language.imageGeneration, value: 3 },
-]} bind:selected={$OtherBotsSubmenuIndex} variant="prominent" />
+{#snippet subheader()}
+    <SettingTabs tabs={[
+        { label: language.longTermMemory, value: 0 },
+        { label: 'TTS', value: 1 },
+        { label: language.emotionImage, value: 2 },
+        { label: language.imageGeneration, value: 3 },
+    ]} bind:selected={$OtherBotsSubmenuIndex} variant="prominent" />
+{/snippet}
 
 {#if $OtherBotsSubmenuIndex === 3}
     <Accordion name={language.imageGeneration} styled disabled>

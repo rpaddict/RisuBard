@@ -26,6 +26,7 @@ import { languageEnglish } from 'src/lang/en';
 import {
     SettingsRoute,
     SystemTab,
+    AccessibilityTab,
     RisuBardWikiTab,
     RisuBardGrimoireTab,
     RisuBardHelperTab,
@@ -115,7 +116,7 @@ const declarativeSources: DeclarativeSource[] = [
     { items: risuBardWikiWritingItems, route: SettingsRoute.RisuBardCommon, subTab: RisuBardWikiTab.Writing, tabLabel: () => language.settingsWorkspace.tabs.wikiWriting },
     { items: risuBardGrimoireItems, route: SettingsRoute.RisuBardGrimoirePrompt, subTab: RisuBardGrimoireTab.Settings, tabLabel: () => language.settingsWorkspace.tabs.grimoireSettings },
     { items: risuBardExporterItems, route: SettingsRoute.RisuBardInputAssistant, subTab: RisuBardHelperTab.Exporter, tabLabel: () => language.settingsWorkspace.tabs.chatExporter },
-    { items: risuBardSystemSaveItems, route: SettingsRoute.System, subTab: SystemTab.Backups, tabLabel: () => language.systemBackups },
+    { items: risuBardSystemSaveItems, route: SettingsRoute.Accessibility, subTab: AccessibilityTab.Save, tabLabel: () => language.settingsWorkspace.tabs.chatSave },
     { items: displayThemeSettingsItems, route: SettingsRoute.Display, subTab: 0, tabLabel: () => language.theme },
     { items: displaySizeSettingsItems, route: SettingsRoute.Display, subTab: 1, tabLabel: () => language.sizeAndSpeed },
     { items: displayOtherHomeItems, route: SettingsRoute.Display, subTab: 2, tabLabel: () => language.settingsWorkspace.tabs.displayLayout, sectionLabel: () => language.sectionHomeList },

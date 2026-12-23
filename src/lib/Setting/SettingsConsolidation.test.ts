@@ -8,6 +8,7 @@ const sidebarPath = resolve(process.cwd(), 'src/lib/SideBars/Sidebar.svelte')
 const appPath = resolve(process.cwd(), 'src/App.svelte')
 const personaManagerPath = resolve(process.cwd(), 'src/lib/Others/PersonaManager.svelte')
 const backupPath = resolve(process.cwd(), 'src/lib/Setting/Pages/SystemBackup.svelte')
+const accessibilityPath = resolve(process.cwd(), 'src/lib/Setting/Pages/AccessibilitySettings.svelte')
 const searchManifestPath = resolve(process.cwd(), 'src/ts/setting/searchManifestData.ts')
 
 describe('settings consolidation', () => {
@@ -52,11 +53,15 @@ describe('settings consolidation', () => {
         expect(source).toContain('<LanguageSettings />')
     })
 
-    test('keeps system save settings inside the System backup tab', () => {
+    test('moves save and load settings from System backup to Chat Controls Save tab', () => {
         const backup = readFileSync(backupPath, 'utf8')
+        const accessibility = readFileSync(accessibilityPath, 'utf8')
 
-        expect(backup).toContain('risuBardSystemSaveItems')
-        expect(backup).toContain('data-system-save-settings')
+        expect(backup).not.toContain('risuBardSystemSaveItems')
+        expect(backup).not.toContain('data-system-save-settings')
+        expect(accessibility).toContain('risuBardSystemSaveItems')
+        expect(accessibility).toContain('AccessibilityTab.Save')
+        expect(accessibility).toContain('data-chat-save-settings')
     })
 
     test('keeps persona management as an overlay at the top of the bot sidebar', () => {

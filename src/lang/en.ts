@@ -1688,6 +1688,7 @@ export const languageEnglish = {
         tabs: {
             displayLayout: "Layout",
             chatConvenience: "Convenience",
+            chatSave: "Save",
             wikiResponse: "Response & recall",
             wikiAnalysis: "Analysis & budget",
             wikiWriting: "ArcPlotter & writing",

@@ -14,14 +14,16 @@
     description={language.settingsWorkspace.pages.risubardGrimoireDesc}
     fullWidth={$RisuBardGrimoireSubmenuIndex === RisuBardGrimoireTab.Prompt}
 >
-    <SettingTabs
-        tabs={[
-            { label: language.settingsWorkspace.tabs.grimoireSettings, value: RisuBardGrimoireTab.Settings },
-            { label: language.settingsWorkspace.tabs.grimoirePrompt, value: RisuBardGrimoireTab.Prompt },
-        ]}
-        bind:selected={$RisuBardGrimoireSubmenuIndex}
-        variant="prominent"
-    />
+    {#snippet subheader()}
+        <SettingTabs
+            tabs={[
+                { label: language.settingsWorkspace.tabs.grimoireSettings, value: RisuBardGrimoireTab.Settings },
+                { label: language.settingsWorkspace.tabs.grimoirePrompt, value: RisuBardGrimoireTab.Prompt },
+            ]}
+            bind:selected={$RisuBardGrimoireSubmenuIndex}
+            variant="prominent"
+        />
+    {/snippet}
 
     {#if $RisuBardGrimoireSubmenuIndex === RisuBardGrimoireTab.Settings}
         <div class="grimoire-settings-body">
@@ -36,7 +38,7 @@
 
 <style>
     .grimoire-settings-body {
-        padding-top: 1.25rem;
+        padding-top: 0;
     }
 
     .grimoire-prompt-body {

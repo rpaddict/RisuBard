@@ -179,22 +179,37 @@
     description={language.settingsWorkspace.aiWorkspace.sections['model-presets'].description}
     showTitle={!embedded}
 >
+    {#snippet subheader()}
+        {#if editingId}
+            <ShButton variant="ghost" size="sm" className="mb-3 self-start" onclick={() => { editingId = null }}>
+                <ArrowLeftIcon size={16}/>
+                <span class="ml-1">{language.backToList}</span>
+            </ShButton>
+
+            <SettingTabs
+                tabs={[
+                    { label: language.basicInfo, value: 0 },
+                    { label: language.basicSettings, value: 1 },
+                    { label: language.advancedSettings, value: 2 },
+                    { label: language.modelPresetTabTest, value: 3 },
+                ]}
+                bind:selected={submenu}
+            />
+        {:else}
+            <SettingTabs
+                tabs={[
+                    { label: language.modelPresetTabPresets, value: 0 },
+                    { label: language.apiKeyManagerMenu, value: 1 },
+                    { label: language.modelPresetTabModules, value: 3 },
+                    { label: language.modelPresetTabOptions, value: 2 },
+                ]}
+                bind:selected={$ModelPresetListTabIndex}
+                variant="prominent"
+            />
+        {/if}
+    {/snippet}
+
     {#if editingId}
-        <ShButton variant="ghost" size="sm" className="mb-4 self-start" onclick={() => { editingId = null }}>
-            <ArrowLeftIcon size={16}/>
-            <span class="ml-1">{language.backToList}</span>
-        </ShButton>
-
-        <SettingTabs
-            tabs={[
-                { label: language.basicInfo, value: 0 },
-                { label: language.basicSettings, value: 1 },
-                { label: language.advancedSettings, value: 2 },
-                { label: language.modelPresetTabTest, value: 3 },
-            ]}
-            bind:selected={submenu}
-        />
-
         {#if editingPreset}
             {#if submenu === 0}
                 <ModelPresetBasicInfo preset={editingPreset} onAfterDelete={() => { editingId = null }} />
@@ -426,17 +441,6 @@
             {/if}
         {/if}
     {:else}
-        <SettingTabs
-            tabs={[
-                { label: language.modelPresetTabPresets, value: 0 },
-                { label: language.apiKeyManagerMenu, value: 1 },
-                { label: language.modelPresetTabModules, value: 3 },
-                { label: language.modelPresetTabOptions, value: 2 },
-            ]}
-            bind:selected={$ModelPresetListTabIndex}
-            variant="prominent"
-        />
-
         {#if $ModelPresetListTabIndex === 1}
             <ApiKeyPoolManager />
         {:else if $ModelPresetListTabIndex === 2}

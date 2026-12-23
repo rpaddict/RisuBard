@@ -92,9 +92,9 @@ describe('searchSettings — storage diagnostics', () => {
 })
 
 describe('searchSettings — relocated and consolidated settings', () => {
-    test('routes autosave settings to the System backups tab', () => {
+    test('routes autosave settings to the Chat Controls Save tab', () => {
         const hits = searchSettings('자동 저장', ctx)
-        expect(hits.some((result) => result.route === SettingsRoute.System && result.subTab === 1)).toBe(true)
+        expect(hits.some((result) => result.route === SettingsRoute.Accessibility && result.subTab === 4)).toBe(true)
     })
 
     test('routes Arca chat exporter settings to the Chat helpers exporter tab', () => {

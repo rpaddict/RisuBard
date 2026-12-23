@@ -15,6 +15,7 @@
         leading,
         titleSuffix,
         headerActions,
+        subheader,
     }: {
         title: string;
         description?: string;
@@ -28,8 +29,10 @@
         leading?: Snippet;
         titleSuffix?: Snippet;
         headerActions?: Snippet;
+        subheader?: Snippet;
     } = $props();
     let pageElement: HTMLElement | null = $state(null);
+    let isFramed = $derived(showTitle && !fullWidth && !resizable);
 </script>
 
 <section
@@ -37,6 +40,7 @@
     data-settings-page
     data-skin-part="settings-page"
     class="settings-standard-page"
+    class:settings-standard-page--framed={isFramed}
     class:settings-standard-page--full-width={fullWidth}
     class:settings-standard-page--resizable={resizable}
     class:settings-standard-page--wide={wide}
@@ -53,7 +57,16 @@
             {/if}
         </header>
     {/if}
-    <div data-settings-page-body class="settings-standard-page__body">
+    {#if subheader}
+        <div data-settings-page-subheader class="settings-standard-page__subheader">
+            {@render subheader()}
+        </div>
+    {/if}
+    <div
+        data-settings-page-body
+        data-settings-scroll-frame={isFramed ? '' : undefined}
+        class="settings-standard-page__body"
+    >
         {@render children?.()}
     </div>
     {#if resizable}<ManagerResizeHandles target={pageElement} centered {unboundedHeight} {resizeStorageKey} />{/if}
@@ -62,10 +75,40 @@
 <style>
     .settings-standard-page__title-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
     .settings-standard-page__title { display: flex; min-width: 0; align-items: center; gap: .75rem; }
+    .settings-standard-page__subheader { flex-shrink: 0; min-width: 0; display: flex; flex-direction: column; }
+    .settings-standard-page--framed { flex: 1; height: 100%; min-height: 0; }
+    .settings-standard-page--framed > .settings-standard-page__header { flex-shrink: 0; margin-bottom: 1.35rem; }
+    .settings-standard-page--framed > .settings-standard-page__subheader { margin-bottom: .9rem; }
+    .settings-standard-page--framed > .settings-standard-page__subheader > :global([data-settings-section-tabs]),
+    .settings-standard-page--full-width > .settings-standard-page__subheader > :global([data-settings-section-tabs]) { margin-bottom: 0; }
+    .settings-standard-page--framed > .settings-standard-page__body {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        padding: 1.15rem 1.2rem 2.25rem;
+        border: 1px solid var(--settings-border);
+        border-radius: var(--settings-radius);
+        background: color-mix(in srgb, var(--risu-theme-bgcolor) 94%, transparent);
+    }
+    .settings-standard-page--framed > .settings-standard-page__body > :global(.settings-standard-group:last-child) {
+        margin-bottom: 0;
+    }
     .settings-standard-page--full-width { width: 100%; max-width: 100%; height: 100%; min-height: 0; }
     .settings-standard-page--full-width > .settings-standard-page__header { max-width: none; margin-bottom: 1rem; }
+    .settings-standard-page--full-width > .settings-standard-page__subheader { margin-bottom: .75rem; }
     .settings-standard-page--full-width > .settings-standard-page__body { flex: 1; min-height: 0; overflow: hidden; }
     .settings-standard-page--full-width > .settings-standard-page__body > :global([data-settings-section-tabs]) { flex-shrink: 0; }
+    @media (max-width: 767px) {
+        .settings-standard-page--framed > .settings-standard-page__header { margin-bottom: .85rem; }
+        .settings-standard-page--framed > .settings-standard-page__subheader { margin-bottom: .65rem; }
+        .settings-standard-page--framed > .settings-standard-page__body { padding: .85rem .8rem 1.75rem; }
+    }
+    @media (max-height: 680px) and (min-width: 768px) {
+        .settings-standard-page--framed > .settings-standard-page__header { margin-bottom: .9rem; }
+        .settings-standard-page--framed > .settings-standard-page__subheader { margin-bottom: .65rem; }
+    }
     @media (max-width: 640px) {
         .settings-standard-page__title-row { align-items: stretch; flex-direction: column; }
     }

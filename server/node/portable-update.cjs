@@ -7,6 +7,101 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { spawn, execFileSync } = require('node:child_process');
 
+function nodeBinaryName(platform = process.platform) {
+    return platform === 'win32' ? 'node.exe' : 'node';
+}
+
+function resolveExtractedRoot(extractedDir) {
+    const entries = fs.readdirSync(extractedDir, { withFileTypes: true })
+        .filter(entry => !entry.name.startsWith('._') && entry.name !== '.DS_Store' && entry.name !== '__MACOSX');
+    if (entries.length === 1 && entries[0].isDirectory()) {
+        return path.join(extractedDir, entries[0].name);
+    }
+    return extractedDir;
+}
+
+function isFinalizedInstallation(root, verify = validatePackage) {
+    try {
+        const installed = fs.readFileSync(path.join(root, '.installed-version'), 'utf8').trim();
+        const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+        if (!pkg?.version || installed !== `v${pkg.version}`) return false;
+        verify(root);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function isBackupEmpty(backupDir) {
+    if (!fs.existsSync(backupDir)) return true;
+    try {
+        return fs.readdirSync(backupDir).length === 0;
+    } catch {
+        return false;
+    }
+}
+
+async function prepareStagingDirectory(root, options = {}) {
+    const verify = options.verify || validatePackage;
+    const tmp = path.join(root, '.update-tmp');
+    if (!fs.existsSync(tmp)) {
+        await fs.promises.mkdir(tmp);
+        return tmp;
+    }
+
+    const backup = path.join(tmp, 'backup');
+    const statePath = path.join(tmp, 'install-state.json');
+    const hasBackup = fs.existsSync(backup);
+    const hasState = fs.existsSync(statePath);
+    let state = null;
+    if (hasState) {
+        try {
+            state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+        } catch {
+            throw new Error('Previous update state in .update-tmp is unreadable; recovery is required');
+        }
+    }
+
+    let safeToDiscard = false;
+    if (!hasBackup && !hasState) {
+        safeToDiscard = true;
+    } else if (state?.phase === 'complete') {
+        try {
+            verify(root);
+            safeToDiscard = true;
+        } catch {
+            safeToDiscard = false;
+        }
+    } else if (state?.phase === 'rolled-back' && isBackupEmpty(backup)) {
+        try {
+            verify(root);
+            safeToDiscard = true;
+        } catch {
+            safeToDiscard = false;
+        }
+    } else if (!hasState && isFinalizedInstallation(root, verify)) {
+        // Older Unix self-updates did not await .update-tmp cleanup before exiting,
+        // leaving a partially deleted backup behind a completed installation.
+        safeToDiscard = true;
+    }
+
+    if (!safeToDiscard) {
+        throw new Error('Previous update backup exists in .update-tmp; recovery is required');
+    }
+
+    if (hasBackup) {
+        const stale = path.join(root, `.update-stale-${Date.now()}`);
+        await fs.promises.rename(tmp, stale);
+        try {
+            await fs.promises.rm(stale, { recursive: true, force: true });
+        } catch { /* stale directory is outside .update-tmp so staging can continue */ }
+    } else {
+        await fs.promises.rm(tmp, { recursive: true, force: true });
+    }
+    await fs.promises.mkdir(tmp);
+    return tmp;
+}
+
 function validatePackage(root, node = process.execPath) {
     const script = String.raw`
         const fs = require('node:fs'), path = require('node:path');
@@ -235,10 +330,11 @@ function startAndVerify(root, env = process.env, timeoutMs = 60000, log = () => 
         child.on('error', fail);
         child.on('exit', code => fail(new Error(`Updated server exited (${code}) before readiness`)));
         const consume = chunk => {
+            if (settled) return;
             const text = chunk.toString();
-            if (!settled) log(text.trim());
+            log(text.trim());
             output = (output + text).slice(-8192);
-            if (!settled && READY_PATTERN.test(output)) {
+            if (READY_PATTERN.test(output)) {
                 settled = true;
                 clearTimeout(timer);
                 // The server keeps its pipe readers while this helper stays alive.
@@ -264,7 +360,7 @@ async function installStaged(root, options = {}) {
     const keep = new Set(['save', 'backups', '.env', '.npmrc', '.portable', '.installed-version', '.update-tmp', 'update.log']);
     // The portable launcher waits for its child and remains locked at pause.
     // Its stable launch contract does not need replacing during an app update.
-    if (fs.existsSync(path.join(root, 'RisuBard.exe'))) keep.add('RisuBard.exe');
+    if (process.platform === 'win32' && fs.existsSync(path.join(root, 'RisuBard.exe'))) keep.add('RisuBard.exe');
     const names = fs.readdirSync(staged).filter(name => !keep.has(name));
     fs.mkdirSync(backup);
     const state = { version, phase: 'installing', names, backedUp: [], installed: [] };
@@ -282,7 +378,7 @@ async function installStaged(root, options = {}) {
             state.installed.push(name);
             writeState(stateFile, state);
         }
-        if (verify(root, path.join(root, 'bin', process.platform === 'win32' ? 'node.exe' : 'node')) !== version) {
+        if (verify(root, path.join(root, 'bin', nodeBinaryName())) !== version) {
             throw new Error('Installed version does not match staged version');
         }
         log('Package verified; starting updated server');
@@ -378,23 +474,28 @@ async function runHelper(root, pid, download) {
     if (exited) await removeDownload(download, log);
 }
 
-async function stageWindowsUpdate(root, source, parentPid, download) {
-    const tmp = path.join(root, '.update-tmp');
-    // Never discard an interrupted installation or its only recoverable backup.
-    await fs.promises.mkdir(tmp);
+async function stagePortableUpdate(root, source, parentPid, download) {
+    root = path.resolve(root);
+    // Never discard an interrupted installation or its only recoverable backup,
+    // while safely clearing stale leftovers from an already finalized update.
+    const tmp = await prepareStagingDirectory(root);
     try {
     const staged = path.join(tmp, 'staged');
-    await fs.promises.cp(source, staged, { recursive: true });
+    await fs.promises.cp(source, staged, { recursive: true, verbatimSymlinks: true });
     const certificate = path.join(root, 'server', 'node', 'ssl', 'certificate');
     if (fs.existsSync(certificate)) {
-        await fs.promises.cp(certificate, path.join(staged, 'server', 'node', 'ssl', 'certificate'), { recursive: true });
+        await fs.promises.cp(certificate, path.join(staged, 'server', 'node', 'ssl', 'certificate'), { recursive: true, verbatimSymlinks: true });
     }
-    validatePackage(staged, path.join(staged, 'bin', 'node.exe'));
+    const nodeName = nodeBinaryName();
+    validatePackage(staged, path.join(staged, 'bin', nodeName));
     const runner = await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(), 'risubard-updater-'));
     const helper = path.join(runner, 'portable-update.cjs');
-    const node = path.join(runner, 'node.exe');
+    const node = path.join(runner, nodeName);
     await fs.promises.copyFile(__filename, helper);
     await fs.promises.copyFile(process.execPath, node);
+    if (process.platform !== 'win32') {
+        await fs.promises.chmod(node, 0o755);
+    }
     return await new Promise((resolve, reject) => {
         const child = spawn(node, [helper, '--install', root, String(parentPid), ...(download ? [download] : [])], {
             cwd: runner, detached: true, windowsHide: true,
@@ -416,12 +517,17 @@ async function stageWindowsUpdate(root, source, parentPid, download) {
 }
 
 module.exports = {
+    nodeBinaryName,
+    resolveExtractedRoot,
+    isFinalizedInstallation,
+    prepareStagingDirectory,
     validatePackage,
     waitForExit,
     restoreEntries,
     installStaged,
     startAndVerify,
-    stageWindowsUpdate,
+    stagePortableUpdate,
+    stageWindowsUpdate: stagePortableUpdate,
     cleanupUpdateLeftovers,
     buildWindowsConsoleStartCommand,
 };

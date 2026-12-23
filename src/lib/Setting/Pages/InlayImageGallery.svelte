@@ -353,20 +353,16 @@
   loadAssets()
 </script>
 
-<div class="h-full min-h-0 flex flex-col overflow-hidden">
-  <div class="shrink-0">
-    <SettingPage title={language.playground.inlayImageGallery}>
-      <SettingTabs tabs={[
-        { label: language.playground.inlayImageList, value: 0 },
-        { label: language.settings, value: 1 },
-      ]} bind:selected={$InlayGallerySubmenuIndex} variant="prominent" />
-    </SettingPage>
-  </div>
+<SettingPage title={language.playground.inlayImageGallery}>
+  {#snippet subheader()}
+    <SettingTabs tabs={[
+      { label: language.playground.inlayImageList, value: 0 },
+      { label: language.settings, value: 1 },
+    ]} bind:selected={$InlayGallerySubmenuIndex} variant="prominent" />
+  {/snippet}
 
   {#if $InlayGallerySubmenuIndex === 1}
-    <div class="flex-1 min-h-0 overflow-y-auto">
-      <SettingRenderer items={inlayImageSettingsItems} />
-    </div>
+    <SettingRenderer items={inlayImageSettingsItems} />
   {:else}
     <header class="shrink-0 flex flex-col gap-3 bg-bgcolor pb-4">
       <div class="flex flex-wrap gap-3 items-center">
@@ -532,7 +528,7 @@
       {/if}
     </div>
   {/if}
-</div>
+</SettingPage>
 
 <!-- Fullscreen viewer -->
 {#if viewerOpen}

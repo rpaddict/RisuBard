@@ -6,6 +6,8 @@
         accessibilitySidebarItems,
         accessibilityOtherItems,
     } from "src/ts/setting/accessibilitySettingsData";
+    import { risuBardSystemSaveItems } from "src/ts/setting/risuBardCommonSettingsData";
+    import { AccessibilityTab } from "src/ts/routing";
     import SettingPage from "src/lib/UI/GUI/SettingPage.svelte";
     import SettingTabs from "src/lib/UI/GUI/SettingTabs.svelte";
     import { language } from "src/lang";
@@ -19,24 +21,31 @@
     description={language.settingsWorkspace.experienceWorkspace.sections.accessibility}
     showTitle={!embedded}
 >
-<SettingTabs
-    tabs={[
-        { label: language.accTabEditing, value: 0 },
-        { label: language.accTabScroll, value: 1 },
-        { label: language.accTabSidebar, value: 2 },
-        { label: language.settingsWorkspace.tabs.chatConvenience, value: 3 },
-    ]}
-    bind:selected={$AccessibilitySubmenuIndex}
-    variant="prominent"
-/>
+    {#snippet subheader()}
+        <SettingTabs
+            tabs={[
+                { label: language.accTabEditing, value: AccessibilityTab.Editing },
+                { label: language.accTabScroll, value: AccessibilityTab.Scroll },
+                { label: language.accTabSidebar, value: AccessibilityTab.Sidebar },
+                { label: language.settingsWorkspace.tabs.chatConvenience, value: AccessibilityTab.Others },
+                { label: language.settingsWorkspace.tabs.chatSave, value: AccessibilityTab.Save },
+            ]}
+            bind:selected={$AccessibilitySubmenuIndex}
+            variant="prominent"
+        />
+    {/snippet}
 
-{#if $AccessibilitySubmenuIndex === 0}
-    <SettingRenderer items={accessibilityEditingItems} layout="row" />
-{:else if $AccessibilitySubmenuIndex === 1}
-    <SettingRenderer items={accessibilityScrollItems} layout="row" />
-{:else if $AccessibilitySubmenuIndex === 2}
-    <SettingRenderer items={accessibilitySidebarItems} layout="row" />
-{:else if $AccessibilitySubmenuIndex === 3}
-    <SettingRenderer items={accessibilityOtherItems} layout="row" />
-{/if}
+    {#if $AccessibilitySubmenuIndex === AccessibilityTab.Editing}
+        <SettingRenderer items={accessibilityEditingItems} layout="row" />
+    {:else if $AccessibilitySubmenuIndex === AccessibilityTab.Scroll}
+        <SettingRenderer items={accessibilityScrollItems} layout="row" />
+    {:else if $AccessibilitySubmenuIndex === AccessibilityTab.Sidebar}
+        <SettingRenderer items={accessibilitySidebarItems} layout="row" />
+    {:else if $AccessibilitySubmenuIndex === AccessibilityTab.Others}
+        <SettingRenderer items={accessibilityOtherItems} layout="row" />
+    {:else if $AccessibilitySubmenuIndex === AccessibilityTab.Save}
+        <div data-chat-save-settings>
+            <SettingRenderer items={risuBardSystemSaveItems} layout="row" />
+        </div>
+    {/if}
 </SettingPage>

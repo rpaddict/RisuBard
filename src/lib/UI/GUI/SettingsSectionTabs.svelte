@@ -21,6 +21,15 @@
         class: className = '',
         variant = 'default',
     }: Props = $props()
+
+    function handleTabClick(event: MouseEvent, value: number) {
+        onSelect(value)
+        const button = event.currentTarget as HTMLElement | null
+        const body = button?.closest('[data-settings-page]')?.querySelector<HTMLElement>('[data-settings-page-body]')
+        if (body) {
+            body.scrollTop = 0
+        }
+    }
 </script>
 
 <div
@@ -38,7 +47,7 @@
             data-skin-state={selected === tab.value ? 'active' : undefined}
             aria-selected={selected === tab.value}
             class:active={selected === tab.value}
-            onclick={() => onSelect(tab.value)}
+            onclick={(event) => handleTabClick(event, tab.value)}
         >
             <span>{tab.label}</span>
         </button>

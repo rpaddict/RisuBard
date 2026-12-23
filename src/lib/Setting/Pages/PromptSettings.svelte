@@ -137,16 +137,18 @@
   })
 </script>
 <SettingPage title={language.promptTemplate} showTitle={mode === 'independent'}>
-{#if mode === 'independent'}
-    <SettingTabs
-        tabs={[
-            { label: language.template, value: 0 },
-            { label: language.settings, value: 1 },
-        ]}
-        bind:selected={subMenu}
-        variant="prominent"
-    />
-{/if}
+{#snippet subheader()}
+    {#if mode === 'independent'}
+        <SettingTabs
+            tabs={[
+                { label: language.template, value: 0 },
+                { label: language.settings, value: 1 },
+            ]}
+            bind:selected={subMenu}
+            variant="prominent"
+        />
+    {/if}
+{/snippet}
 {#if warns.length > 0 && subMenu === 0}
     <div class="text-danger flex flex-col items-start p-2 rounded-md border-danger-border border mt-4">
         <h2 class="text-xl font-bold">Warning</h2>

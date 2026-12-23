@@ -52,6 +52,38 @@ describe('settings visual standard', () => {
         for (const page of [modelPresets, display, wiki, grimoire, helpers, prompt]) {
             expect(page).toContain('<SettingPage')
             expect(page).toContain('<SettingTabs')
+            expect(page).toContain('{#snippet subheader()}')
+        }
+    })
+
+    test('pins setting page headers and tabs above a framed scroll body across tabbed pages', () => {
+        const page = source('src/lib/UI/GUI/SettingPage.svelte')
+        const settings = source('src/lib/Setting/Settings.svelte')
+        const tabs = source('src/lib/UI/GUI/SettingsSectionTabs.svelte')
+
+        expect(page).toContain('data-settings-page-subheader')
+        expect(page).toContain('data-settings-scroll-frame')
+        expect(page).toContain('settings-standard-page--framed')
+        expect(settings).toContain('.settings-page:has(> :global(.settings-standard-page--framed))')
+        expect(tabs).toContain('body.scrollTop = 0')
+
+        const tabbedPages = [
+            'src/lib/Setting/Pages/AccessibilitySettings.svelte',
+            'src/lib/Setting/Pages/AdvancedSettings.svelte',
+            'src/lib/Setting/Pages/BotSettings.svelte',
+            'src/lib/Setting/Pages/DisplaySettings.svelte',
+            'src/lib/Setting/Pages/InlayImageGallery.svelte',
+            'src/lib/Setting/Pages/Model/ModelPresetSettings.svelte',
+            'src/lib/Setting/Pages/OtherBotSettings.svelte',
+            'src/lib/Setting/Pages/PromptPresetSettings.svelte',
+            'src/lib/Setting/Pages/PromptSettings.svelte',
+            'src/lib/Setting/Pages/RisuBardCommonSettings.svelte',
+            'src/lib/Setting/Pages/RisuBardGrimoirePromptSettings.svelte',
+            'src/lib/Setting/Pages/RisuBardInputAssistantSettings.svelte',
+            'src/lib/Setting/Pages/SystemSettings.svelte',
+        ]
+        for (const file of tabbedPages) {
+            expect(source(file), file).toContain('{#snippet subheader()}')
         }
     })
 })

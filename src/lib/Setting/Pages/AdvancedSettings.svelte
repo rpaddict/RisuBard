@@ -33,21 +33,23 @@
 {/snippet}
 
 <SettingPage title={language.advancedSettings} description={copy.description}>
-    <ShAlert variant="warning" className="mb-5">
-        {#snippet icon()}<AlertTriangleIcon />{/snippet}
-        {language.advancedSettingsWarn}
-    </ShAlert>
+    {#snippet subheader()}
+        <ShAlert variant="warning" className="mb-4">
+            {#snippet icon()}<AlertTriangleIcon />{/snippet}
+            {language.advancedSettingsWarn}
+        </ShAlert>
 
-    <SettingTabs
-        tabs={[
-            { label: copy.tabs.context, value: 0 },
-            { label: copy.tabs.request, value: 1 },
-            { label: copy.tabs.features, value: 2 },
-            { label: copy.tabs.experimental, value: 3 },
-        ]}
-        bind:selected={$AdvancedSubmenuIndex}
-        variant="prominent"
-    />
+        <SettingTabs
+            tabs={[
+                { label: copy.tabs.context, value: 0 },
+                { label: copy.tabs.request, value: 1 },
+                { label: copy.tabs.features, value: 2 },
+                { label: copy.tabs.experimental, value: 3 },
+            ]}
+            bind:selected={$AdvancedSubmenuIndex}
+            variant="prominent"
+        />
+    {/snippet}
 
     <div class="advanced-sections">
         {#if $AdvancedSubmenuIndex === 0}
@@ -71,8 +73,8 @@
     .advanced-sections {
         display: flex;
         flex-direction: column;
-        gap: 2.4rem;
-        padding-top: 1.65rem;
+        gap: 2.2rem;
+        padding-top: .15rem;
     }
 
     .advanced-section > header {

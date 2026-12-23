@@ -267,6 +267,29 @@
         .settings-page:has(> :global(.settings-standard-page--resizable)) :global(.settings-standard-page__header) { margin-bottom: .75rem; }
     }
 
+    .settings-page:has(> :global(.settings-standard-page--framed)) {
+        flex: 1;
+        height: 100%;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        padding: 2.5rem var(--settings-page-gutter) 1.75rem;
+        overflow: hidden;
+    }
+
+    .settings-content:has(> .settings-page > :global(.settings-standard-page--framed)) {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    @media (min-width: 768px) and (max-height: 680px) {
+        .settings-page:has(> :global(.settings-standard-page--framed)) {
+            padding-top: 1.25rem;
+            padding-bottom: 1rem;
+        }
+    }
+
     .settings-page:has(> :global(.settings-standard-page--full-width)) {
         width: 100%;
         max-width: 100%;
@@ -415,6 +438,12 @@
 
         .settings-content:has(:global(.settings-standard-page--full-width)) { display: flex; flex-direction: column; }
         .settings-content:has(:global(.settings-standard-page--full-width)) .settings-page { height: auto; flex: 1; }
+        .settings-content:has(> .settings-page > :global(.settings-standard-page--framed)) .settings-page {
+            height: auto;
+            flex: 1;
+            min-height: 0;
+            padding: .85rem .75rem max(1rem, env(safe-area-inset-bottom));
+        }
 
         .settings-content--mobile-collection:has(:global(.settings-standard-page--resizable)) {
             display: flex;

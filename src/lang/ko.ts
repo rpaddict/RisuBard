@@ -1765,6 +1765,7 @@ export const languageKorean = {
     tabs: {
       displayLayout: "화면 구성",
       chatConvenience: "편의",
+      chatSave: "저장",
       wikiResponse: "응답 및 검색",
       wikiAnalysis: "분석 및 예산",
       wikiWriting: "아크플로터 및 집필",

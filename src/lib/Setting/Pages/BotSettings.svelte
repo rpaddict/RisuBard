@@ -108,21 +108,23 @@
     description={language.settingsWorkspace.aiWorkspace.sections['legacy-model'].description}
     showTitle={!embedded}
 >
-<ShAlert variant="info" className="mb-4">
-    {#snippet icon()}<InfoIcon />{/snippet}
-    {language.botSettingsPresetMovedDesc}
-    {#snippet action()}
-        <ShButton variant="outline" size="sm" onclick={() => openSettings(SettingsRoute.PromptPreset)}>
-            {language.promptPresetMenu}
-            <ArrowRightIcon size={14} />
-        </ShButton>
-    {/snippet}
-</ShAlert>
-<SettingTabs tabs={[
-    { label: language.model, value: 0 },
-    { label: language.parameters, value: 1 },
-    { label: language.customModels, value: 2 },
-]} bind:selected={$BotSubmenuIndex} variant="prominent" />
+{#snippet subheader()}
+    <ShAlert variant="info" className="mb-4">
+        {#snippet icon()}<InfoIcon />{/snippet}
+        {language.botSettingsPresetMovedDesc}
+        {#snippet action()}
+            <ShButton variant="outline" size="sm" onclick={() => openSettings(SettingsRoute.PromptPreset)}>
+                {language.promptPresetMenu}
+                <ArrowRightIcon size={14} />
+            </ShButton>
+        {/snippet}
+    </ShAlert>
+    <SettingTabs tabs={[
+        { label: language.model, value: 0 },
+        { label: language.parameters, value: 1 },
+        { label: language.customModels, value: 2 },
+    ]} bind:selected={$BotSubmenuIndex} variant="prominent" />
+{/snippet}
 
 {#if $BotSubmenuIndex === 0}
     <ShAlert variant="warning" className="mt-4">

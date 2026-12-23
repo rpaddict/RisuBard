@@ -38,18 +38,20 @@
             onManage={openPresetSelector}
         />
     {/snippet}
-    <SettingTabs
-        tabs={[
-            { label: language.basicInfo, value: 0 },
-            { label: language.prompt, value: 1 },
-            { label: language.promptV2.tab, value: 2 },
-            { label: language.promptOverlay.tab, value: 5 },
-            { label: language.parameters, value: 3 },
-            { label: language.advancedSettings, value: 4 },
-        ]}
-        bind:selected={$PromptPresetSubmenuIndex}
-        variant="prominent"
-    />
+    {#snippet subheader()}
+        <SettingTabs
+            tabs={[
+                { label: language.basicInfo, value: 0 },
+                { label: language.prompt, value: 1 },
+                { label: language.promptV2.tab, value: 2 },
+                { label: language.promptOverlay.tab, value: 5 },
+                { label: language.parameters, value: 3 },
+                { label: language.advancedSettings, value: 4 },
+            ]}
+            bind:selected={$PromptPresetSubmenuIndex}
+            variant="prominent"
+        />
+    {/snippet}
 
     {#if $PromptPresetSubmenuIndex === 0}
         <SettingRenderer items={promptPresetBasicInfoItems} />

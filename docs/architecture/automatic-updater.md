@@ -80,13 +80,19 @@ gh workflow run release.yml --ref main -f version=X.Y.Z -f prepare_only=true
 
 첫 전환은 기존 설치의 업데이터가 수행하므로 수정된 릴리즈를 배포하는 것만으로 구버전 업데이터의 삭제 동작을 막을 수 없다. 기존 `scripts/updater.cjs`를 수정본으로 먼저 교체하거나 새 버전을 별도 폴더에 설치해야 한다.
 
-### Windows 포터블 업데이트 (0.9.35)
+### 포터블 웹 셀프 업데이트 공통 경로 (Windows, macOS, Linux)
 
-앱 내부 업데이트는 패키지를 검사한 뒤 설치 폴더의 `.update-tmp/staged`에 준비한다. 설치 폴더 밖으로 복사한 Node와 `server/node/portable-update.cjs`가 기존 서버 PID의 종료를 확인한 후 파일을 교체한다. 실행 중인 `RisuBard.exe`는 유지하고, 사용자 인증서는 준비한 패키지에 복사한다. 새 서버의 listen 완료를 확인한 뒤 버전을 확정하고 백업을 정리한다. 기동 실패 시 앱 파일만 복구하며, 복구 실패의 백업과 journal은 남긴다. 후처리 기록은 설치 루트 `update.log`에 남는다.
+Windows(0.9.35)에 이어 macOS와 Linux 포터블 앱 내부 업데이트도 모두 `server/node/portable-update.cjs`의 단일 경로(`stagePortableUpdate`)를 사용한다.
+
+- 패키지를 검사한 뒤 설치 폴더와 같은 볼륨의 `.update-tmp/staged`에 심볼릭 링크를 유지한 채(`verbatimSymlinks: true`) 사전 복사한다.
+- 설치 폴더 밖으로 복사한 Node와 `server/node/portable-update.cjs`가 기존 서버 PID의 종료를 확인한 후, `install-state.json` 저널을 기록하며 새 릴리즈에 포함된 항목만 원자적으로 교체한다.
+- Windows에서는 실행 중인 `RisuBard.exe`를 유지하며, 모든 플랫폼에서 사용자 인증서는 준비한 패키지에 복사한다.
+- 새 서버의 listen 완료를 확인한 뒤 `.installed-version`을 확정하고 `.update-tmp`를 동기 삭제한다. 기동 실패 시 앱 파일만 복구하며, 복구 실패의 백업과 저널은 남긴다. 후처리 기록은 설치 루트 `update.log`에 남는다.
+- 이전 구버전 Unix 셀프 업데이트에서 `.update-tmp` 정리가 중단되어 남긴 잔여 백업은, 현재 설치가 `.installed-version`과 `validatePackage()`로 정상 확정된 상태일 때만 덮어쓰기 복원 없이 안전하게 비운 뒤 새 스테이징을 진행한다.
 
 설치 전후 검사는 부모 폴더의 의존성을 이용하지 않도록 패키지 내부 의존성 manifest와 주요 서버 모듈 로딩을 확인한다. 독립 업데이터도 같은 검사를 사용하며, 같은 버전이라도 설치가 불완전하면 다시 다운로드한다. Windows 독립 업데이트 중 실행 중인 `update.bat`은 교체하지 않는다.
 
-0.9.34 이하에서 0.9.35를 받는 작업은 구버전 업데이터가 수행한다. 첫 전환은 서버를 종료하고 ZIP을 새 폴더에 풀어 사용자 데이터를 복사하는 경로를 권장한다. 릴리즈 CI는 최종 압축 파일을 다시 풀어 동봉된 Node로 서버를 실행하며, 테스트 저장 데이터는 배포 폴더 밖에 둔다.
+0.9.34 이하(Windows) 또는 1.1.8 이하(macOS, Linux)에서 새 버전을 받는 첫 전환은 구버전 업데이터가 수행한다. 구버전 macOS/Linux에서 `.update-tmp` 잔여 백업이나 `node_modules` 누락이 우려될 때는 서버를 종료하고 `./update.sh`를 실행하거나 새 압축 파일을 풀어 `save/`를 옮기는 경로가 안전하다. 릴리즈 CI는 최종 압축 파일을 다시 풀어 동봉된 Node로 서버를 실행하며, 테스트 저장 데이터는 배포 폴더 밖에 둔다.
 
 | 배포 형태 | 업데이트 알림 | 웹 셀프 업데이트 |
 | --- | --- | --- |

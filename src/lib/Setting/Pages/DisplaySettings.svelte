@@ -25,20 +25,22 @@
     description={language.settingsWorkspace.experienceWorkspace.sections.display}
     showTitle={!embedded}
 >
-<PresetHeader
-    label={language.currentThemePreset}
-    activeName={DBState.db.themePresets?.[DBState.db.themePresetsId]?.name ?? 'Default'}
-    onManage={() => openThemePresetList.set(true)}
-/>
-<SettingTabs
-    tabs={[
-        { label: language.theme, value: 0 },
-        { label: language.sizeAndSpeed, value: 1 },
-        { label: language.settingsWorkspace.tabs.displayLayout, value: 2 },
-    ]}
-    bind:selected={$DisplaySubmenuIndex}
-    variant="prominent"
-/>
+{#snippet subheader()}
+    <PresetHeader
+        label={language.currentThemePreset}
+        activeName={DBState.db.themePresets?.[DBState.db.themePresetsId]?.name ?? 'Default'}
+        onManage={() => openThemePresetList.set(true)}
+    />
+    <SettingTabs
+        tabs={[
+            { label: language.theme, value: 0 },
+            { label: language.sizeAndSpeed, value: 1 },
+            { label: language.settingsWorkspace.tabs.displayLayout, value: 2 },
+        ]}
+        bind:selected={$DisplaySubmenuIndex}
+        variant="prominent"
+    />
+{/snippet}
 
 {#if $DisplaySubmenuIndex === 0}
     <SettingRenderer items={displayThemeSettingsItems} layout="row" />

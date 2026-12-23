@@ -1,5 +1,5 @@
 const express = require('express');
-const { validatePackage, stageWindowsUpdate, restoreEntries } = require('./portable-update.cjs');
+const { validatePackage, stagePortableUpdate, resolveExtractedRoot } = require('./portable-update.cjs');
 const app = express();
 const http = require('http');
 const https = require('https');
@@ -82,7 +82,7 @@ const { applyPatch } = require('fast-json-patch');
 const { decodeRisuSave, encodeRisuSaveLegacyBuffer, createCachedHash, copyPatchPaths, normalizeJSON, normalizeForwardHeaders, filterProxyResponseHeaders, hasRemoteBlocks } = require('./utils.cjs');
 // Patch-sync hashes reuse cached subtree hashes; patched containers are copies.
 const calculateHash = createCachedHash();
-const { spawn, execSync } = require('child_process');
+const { spawn, execSync, execFileSync } = require('child_process');
 const dns = require('dns');
 const os = require('os');
 const { Readable, Transform } = require('stream');
@@ -7666,7 +7666,7 @@ app.post('/api/self-update', async (req, res) => {
         if (process.platform === 'win32') {
             try {
                 // Windows 10 1803+ has tar.exe built-in, handles zip, much faster than PowerShell
-                execSync(`tar -xf "${archivePath}" -C "${extractDir}"`, { timeout: 300000 });
+                execFileSync('tar', ['-xf', archivePath, '-C', extractDir], { timeout: 300000 });
             } catch {
                 execSync(
                     `powershell -NoProfile -Command "Expand-Archive -Force -Path '${archivePath}' -DestinationPath '${extractDir}'"`,
@@ -7674,16 +7674,11 @@ app.post('/api/self-update', async (req, res) => {
                 );
             }
         } else {
-            execSync(`tar -xzf "${archivePath}" -C "${extractDir}"`, { timeout: 300000 });
+            execFileSync('tar', ['-xzf', archivePath, '-C', extractDir], { timeout: 300000 });
         }
 
-        // Resolve possibly nested root directory (same as updater.cjs resolveExtractedRoot)
-        const entries = await fs.readdir(extractDir);
-        let sourceDir = extractDir;
-        if (entries.length === 1) {
-            const candidate = path.join(extractDir, entries[0]);
-            if ((await fs.stat(candidate)).isDirectory()) sourceDir = candidate;
-        }
+        // Resolve possibly nested root directory (ignoring macOS metadata files)
+        const sourceDir = resolveExtractedRoot(extractDir);
 
         // 4. Validate extracted package (mirrors updater.cjs validateExtractedRoot)
         const REQUIRED_ENTRIES = ['dist', 'server', 'package.json', 'node_modules'];
@@ -7696,163 +7691,26 @@ app.post('/api/self-update', async (req, res) => {
             try { await fs.access(path.join(sourceDir, 'dist', file)); }
             catch { throw new Error(`Downloaded package is missing dist/${file}`); }
         }
-        if (process.platform === 'win32') {
-            try { await fs.access(path.join(sourceDir, 'bin')); }
-            catch { throw new Error('Downloaded Windows package is missing bin/'); }
-        }
+        const bundledNode = process.platform === 'win32' ? 'bin/node.exe' : 'bin/node';
+        try { await fs.access(path.join(sourceDir, bundledNode)); }
+        catch { throw new Error(`Downloaded package is missing ${bundledNode}`); }
 
         validatePackage(sourceDir);
-        if (process.platform === 'win32') {
-            send('replacing', null, 'Preparing update; files will be replaced after server shutdown...');
-            stopTunnel();
-            await flushPendingDb();
-            // The helper removes the download after this process exits; deleting
-            // tens of thousands of files here would be cut short by the exit.
-            const helper = await stageWindowsUpdate(process.cwd(), sourceDir, process.pid, tmpDir);
-            try { await flushPendingDb(); }
-            catch (error) { helper.kill(); throw error; }
-            send('restarting', null, 'Installing and checking the new server. See update.log if restart fails.');
-            res.end();
-            tmpDir = null;
-            setTimeout(() => process.exit(0), 100);
-            return;
-        }
-
-        // 5. Replace files (Unix — Windows already returned above via stageWindowsUpdate)
-        // Stop tunnel before replacing files to avoid file lock issues
+        send('replacing', null, 'Preparing update; files will be replaced after server shutdown...');
         stopTunnel();
-        send('replacing', null, 'Replacing files...');
-        const appDir = process.cwd();
-        const updateTmp = path.join(appDir, '.update-tmp');
-
-        // Restore from a previous interrupted update if leftover exists
-        const prevBackup = path.join(updateTmp, 'backup');
-        if (existsSync(prevBackup)) {
-            console.log('[Update] Restoring files from previous interrupted update...');
-            await restoreBackup(prevBackup, appDir);
-        }
-        await fs.rm(updateTmp, { recursive: true, force: true }).catch(() => {});
-        await fs.mkdir(updateTmp, { recursive: true });
-
-        // Carry over SSL certificates into new package before swap
-        const sslSrc = path.join(appDir, 'server', 'node', 'ssl', 'certificate');
-        try {
-            await fs.access(sslSrc);
-            const sslDst = path.join(sourceDir, 'server', 'node', 'ssl', 'certificate');
-            await fs.mkdir(path.dirname(sslDst), { recursive: true });
-            await fs.cp(sslSrc, sslDst, { recursive: true });
-        } catch { /* no user certs */ }
-
-        // Keep set — matches updater.cjs + user data/config that must survive updates
-        const keep = new Set(['save', 'backups', '.installed-version', '.update-tmp', 'scripts', '.env', '.npmrc', '.portable', 'update.log']);
-
-        // Phase 1: move old files to backup — rollback immediately on any failure
-        const backupDir = path.join(updateTmp, 'backup');
-        await fs.mkdir(backupDir, { recursive: true });
-
-        // Scope both backup and installation to release entries. Unknown root
-        // files belong to the user and must survive temporary-backup cleanup.
-        const releaseEntries = await fs.readdir(sourceDir);
-        for (const e of releaseEntries) {
-            if (keep.has(e)) continue;
-            if (!existsSync(path.join(appDir, e))) continue;
-            try {
-                await fs.rename(path.join(appDir, e), path.join(backupDir, e));
-            } catch (backupErr) {
-                logger.error(`[Update] Failed to back up ${e}: ${backupErr.message}`);
-                console.log('[Update] Restoring files already moved to backup...');
-                await restoreBackup(backupDir, appDir);
-                throw new Error('Update failed: some files are in use. Stop the server first, then try again.');
-            }
-        }
-
-        // Phase 2: move new files from extracted to app root
-        const moved = [];
-        try {
-            for (const e of releaseEntries) {
-                if (keep.has(e)) continue;
-                const dest = path.join(appDir, e);
-                await fs.rm(dest, { recursive: true, force: true }).catch(() => {});
-                await moveAcrossVolumes(path.join(sourceDir, e), dest);
-                moved.push(e);
-            }
-            // Post-move validation
-            for (const entry of REQUIRED_ENTRIES) {
-                if (!moved.includes(entry) && !existsSync(path.join(appDir, entry))) {
-                    throw new Error(`Required entry was not installed: ${entry}`);
-                }
-            }
-            for (const file of REQUIRED_DIST_FILES) {
-                if (!existsSync(path.join(appDir, 'dist', file))) {
-                    throw new Error(`Required file was not installed: dist/${file}`);
-                }
-            }
-            validatePackage(appDir);
-        } catch (moveErr) {
-            logger.error(`[Update] Move failed: ${moveErr.message}`);
-            console.log('[Update] Restoring from backup...');
-            await restoreBackup(backupDir, appDir);
-            throw new Error('Update failed, previous version restored. Please try again.');
-        }
-
-        // Phase 3: update scripts/ from new release
-        const newScripts = path.join(sourceDir, 'scripts');
-        try {
-            await fs.access(newScripts);
-            await fs.mkdir(path.join(appDir, 'scripts'), { recursive: true });
-            for (const f of await fs.readdir(newScripts)) {
-                await fs.copyFile(path.join(newScripts, f), path.join(appDir, 'scripts', f));
-            }
-        } catch { /* no scripts in release */ }
-
-        await fs.writeFile(path.join(appDir, '.installed-version'), `v${targetVersion}`);
-
-        // Cleanup temp download and update staging (awaited so exit cannot cut deletion short).
-        await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-        tmpDir = null;
-        fs.rm(updateTmp, { recursive: true, force: true }).catch(() => {});
-
-        send('restarting', 100, 'Update complete. Restarting...');
+        await flushPendingDb();
+        // Stage on the installation volume and hand replacement, startup verification,
+        // and cleanup to an out-of-process helper on all platforms (Windows, macOS, Linux).
+        // The helper removes the download after this process exits; deleting
+        // tens of thousands of files here would be cut short by the exit.
+        const helper = await stagePortableUpdate(process.cwd(), sourceDir, process.pid, tmpDir);
+        try { await flushPendingDb(); }
+        catch (error) { helper.kill(); throw error; }
+        send('restarting', null, 'Installing and checking the new server. See update.log if restart fails.');
         res.end();
-
-        // 6. Flush DB and restart
-        setTimeout(async () => {
-            try {
-            console.log(`[Update] Self-update to v${targetVersion} complete. Restarting...`);
-            try { await flushPendingDb(); } catch {}
-
-            const port = process.env.PORT || DEFAULT_PORT;
-
-            {
-                // Unix: Node restart helper with port-check to avoid clashing with process managers
-                const restartScript = path.join(os.tmpdir(), `risu-restart-${Date.now()}.cjs`);
-                writeFileSync(restartScript, [
-                    `const net = require('net');`,
-                    `const { spawn } = require('child_process');`,
-                    `setTimeout(() => {`,
-                    `  const s = net.createServer();`,
-                    `  s.once('error', () => process.exit(0));`,
-                    `  s.once('listening', () => {`,
-                    `    s.close();`,
-                    `    spawn(${JSON.stringify(process.execPath)}, ['server/node/server.cjs'], {`,
-                    `      cwd: ${JSON.stringify(appDir)},`,
-                    `      detached: true,`,
-                    `      stdio: 'inherit',`,
-                    `      env: Object.assign({}, process.env),`,
-                    `    }).unref();`,
-                    `    setTimeout(() => process.exit(0), 500);`,
-                    `  });`,
-                    `  s.listen(${Number(port)}, ${JSON.stringify(String(process.env.RISUBARD_HOST || '').trim() || '127.0.0.1')});`,
-                    `}, 3000);`,
-                ].join('\n'));
-                spawn(process.execPath, [restartScript], { detached: true, stdio: 'ignore' }).unref();
-            }
-            process.exit(0);
-            } catch (restartErr) {
-                logger.error('[Update] Restart failed:', restartErr);
-                selfUpdateInProgress = false;
-            }
-        }, 500);
+        tmpDir = null;
+        setTimeout(() => process.exit(0), 100);
+        return;
 
     } catch (e) {
         logger.error('[Update] Self-update failed:', e);
@@ -7862,27 +7720,6 @@ app.post('/api/self-update', async (req, res) => {
         if (tmpDir) fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
 });
-
-// Helper: rename, falling back to copy+remove when src and dest are on
-// different volumes (Windows EXDEV — e.g. app on D:, os.tmpdir() on C:)
-async function moveAcrossVolumes(src, dest) {
-    try {
-        await fs.rename(src, dest);
-    } catch (err) {
-        if (err && err.code === 'EXDEV') {
-            await fs.cp(src, dest, { recursive: true, force: true });
-            await fs.rm(src, { recursive: true, force: true });
-            return;
-        }
-        throw err;
-    }
-}
-
-// Helper: restore files from backup directory into app root (mirrors updater.cjs restoreBackupIntoRoot)
-async function restoreBackup(backupDir, rootDir) {
-    if (!existsSync(backupDir)) return;
-    restoreEntries(rootDir, backupDir, await fs.readdir(backupDir));
-}
 
 // ── Cloudflare Quick Tunnel API ──────────────────────────────────────────────
 

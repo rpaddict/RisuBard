@@ -82,6 +82,7 @@ export const AccessibilityTab = {
     Scroll: 1 as const,
     Sidebar: 2 as const,
     Others: 3 as const,
+    Save: 4 as const,
 } as const;
 
 export type AccessibilityTabValue = (typeof AccessibilityTab)[keyof typeof AccessibilityTab];
