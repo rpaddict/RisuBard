@@ -984,6 +984,7 @@
     <SelectInput className="mt-2 mb-4" bind:value={DBState.db.emotionProcesser}>
         <OptionInput value="submodel" >Ax. Model</OptionInput>
         <OptionInput value="embedding" >MiniLM-L6-v2</OptionInput>
+        <OptionInput value="decisions" >Decisions Model</OptionInput>
     </SelectInput>
 </Accordion>
 {/if}

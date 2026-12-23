@@ -486,6 +486,20 @@
                             <span>{language.lorebookWorkspace.bardCjkPartialMatching}</span>
                             <ShSwitch bind:checked={DBState.db.characters[$selectedCharID].bardLore.settings.cjkPartialMatching} />
                         </div>
+                        <div data-lorebook-setting-row class="lore-setting-row">
+                            <span>Decisions 로어 정밀 선별</span>
+                            <ShSwitch bind:checked={DBState.db.characters[$selectedCharID].bardLore.settings.decisionFilterEnabled} />
+                        </div>
+                        {#if DBState.db.characters[$selectedCharID].bardLore.settings.decisionFilterEnabled}
+                            <label data-lorebook-setting-field class="lore-setting-field">
+                                <span>Decisions 최소 관련도 (0~1)</span>
+                                <NumberInput fullwidth min={0} max={1} bind:value={DBState.db.characters[$selectedCharID].bardLore.settings.decisionFilterMinScore} />
+                            </label>
+                            <label data-lorebook-setting-field class="lore-setting-field">
+                                <span>Decisions 최대 후보 수</span>
+                                <NumberInput fullwidth min={4} max={40} bind:value={DBState.db.characters[$selectedCharID].bardLore.settings.decisionFilterMaxCandidates} />
+                            </label>
+                        {/if}
                         <strong class="lore-settings-subtitle">{language.lorebookWorkspace.bardFieldWeights}</strong>
                         {#each bardFieldWeightKeys as field}
                             <label data-lorebook-setting-field class="lore-setting-field">

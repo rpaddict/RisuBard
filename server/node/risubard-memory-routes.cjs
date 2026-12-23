@@ -131,6 +131,13 @@ function validRankedSourceIds(value, sourceMatches) {
         && new Set(value).size === value.length
 }
 
+function validRankedDocumentIds(value) {
+    return Array.isArray(value)
+        && value.length <= 16
+        && value.every((id) => hasBoundedId(id))
+        && new Set(value).size === value.length
+}
+
 function validSourceMatches(value) {
     return Array.isArray(value)
         && value.length <= 32
@@ -733,6 +740,8 @@ function registerRisuBardMemoryRoutes(app, options) {
                     ? []
                     : ['sourceLimit']),
                 ...(req.body.rankedSourceIds === undefined ? [] : ['rankedSourceIds']),
+                ...(req.body.rankedDocumentIds === undefined ? [] : ['rankedDocumentIds']),
+                ...(req.body.preferredOpenThread === undefined ? [] : ['preferredOpenThread']),
                 ...(req.body.retrievalLimits === undefined ? [] : ['retrievalLimits']),
                 ...(req.body.timeline === undefined ? [] : ['timeline']),
             ])
@@ -763,6 +772,12 @@ function registerRisuBardMemoryRoutes(app, options) {
                         || req.body.sourceLimit > 32))
                 || (req.body.rankedSourceIds !== undefined
                     && !validRankedSourceIds(req.body.rankedSourceIds, req.body.sourceMatches))
+                || (req.body.rankedDocumentIds !== undefined
+                    && !validRankedDocumentIds(req.body.rankedDocumentIds))
+                || (req.body.preferredOpenThread !== undefined
+                    && (typeof req.body.preferredOpenThread !== 'string'
+                        || req.body.preferredOpenThread.trim().length === 0
+                        || req.body.preferredOpenThread.length > 240))
                 || Buffer.byteLength(JSON.stringify(req.body), 'utf8')
                     > 256 * 1_024) {
                 res.status(400).send({

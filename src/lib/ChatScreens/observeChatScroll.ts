@@ -27,6 +27,8 @@ export function observeChatScroll(container: HTMLElement, capture: () => void, r
 
     function directInteraction(event: Event) {
         if (event instanceof KeyboardEvent && !['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) return
+        if (event.type === 'pointerdown' && event.target instanceof Element
+            && event.target.closest('button, label, summary, [risu-trigger], [risu-btn], input[type="radio"], input[type="checkbox"], input[type="button"], input[type="submit"]')) return
         cancelCorrection()
         ownScrollTop = null
         if (userFrame !== null) cancelAnimationFrame(userFrame)

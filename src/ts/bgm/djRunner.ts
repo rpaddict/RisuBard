@@ -5,9 +5,18 @@ import { v4 as uuidv4 } from 'uuid'
 import { requestChatData } from '../process/request/request'
 import { onGenerationOutputStart } from '../process/generationEvents'
 import { resolveAssistantPrompt } from '../risubard/assistantPrompts'
+import { executeDecisionsApi, getDecisionsModelLabel, isDecisionsApiConfigured } from '../risubard/decisionsClient'
 import { endStatus, startStatus } from '../status/requestStatus'
 import { getDatabase, type character, type Chat } from '../storage/database.svelte'
-import { buildDjMessages, collectRecentResponses, judgeDjDecision, parseDjResponse, type DjDecision } from './autoDj'
+import {
+    buildDjDecisionsRequest,
+    buildDjMessages,
+    collectRecentResponses,
+    judgeDjDecision,
+    parseDjDecisionsResponse,
+    parseDjResponse,
+    type DjDecision,
+} from './autoDj'
 import { bgmEngine } from './engine.svelte'
 
 interface DjTurn {
@@ -68,21 +77,20 @@ export function startBgmDjTurn(input: { character: character; chat: Chat; userIn
 async function runRequest(current: DjTurn, input: { character: character; chat: Chat; userInput: string }, slots: ReturnType<typeof bgmEngine.currentSet>['slots']) {
     const db = getDatabase()
     const dj = bgmEngine.settings.dj
-    const formated = buildDjMessages({
-        systemPrompt: resolveAssistantPrompt(db.risuBardAssistantPrompts, 'bgmDj'),
-        slots,
-        currentSlotId: bgmEngine.view.slotId,
-        recentResponses: collectRecentResponses(input.chat.message, dj.recentCount, dj.maxChars),
-        userInput: input.userInput,
-    })
+    const recentResponses = collectRecentResponses(input.chat.message, dj.recentCount, dj.maxChars)
     const signal = current.controller.signal
     const statusId = `bgm-dj-${uuidv4()}`
     if (dj.showRequestStatus) {
         const separate = db.seperateModelsForAxModels ? db.seperateModels?.otherAx : ''
+        const label = dj.model === 'decisions'
+            ? getDecisionsModelLabel(db.risuBardSourceReranker)
+            : dj.model === 'model'
+                ? db.aiModel
+                : (separate || db.subModel)
         startStatus(statusId, {
             kind: dj.model === 'model' ? 'main' : 'sub',
             purpose: 'bgm-dj',
-            label: dj.model === 'model' ? db.aiModel : (separate || db.subModel),
+            label,
             chatId: input.chat.id,
             phase: 'connecting',
             now: Date.now(),
@@ -92,25 +100,57 @@ async function runRequest(current: DjTurn, input: { character: character; chat: 
     let outcome: 'done' | 'failed' | 'aborted' = 'failed'
     let failure: string | undefined
     try {
-        const response = await requestChatData({
-            formated,
-            bias: {},
-            currentChar: input.character,
-            chatId: statusId,
-            realChatId: input.chat.id,
-            useStreaming: false,
-            noMultiGen: true,
-            tools: [],
-            disablePromptCache: true,
-            logSource: 'other',
-            logPurpose: 'bgm-dj',
-        }, dj.model, signal)
-        if (signal.aborted) { outcome = 'aborted'; return }
-        if (response.type !== 'success') {
-            failure = response.type === 'fail' ? response.result : 'Unsupported response'
-            return
+        let decision: DjDecision | null = null
+        if (dj.model === 'decisions') {
+            if (!isDecisionsApiConfigured(db.risuBardSourceReranker)) {
+                failure = 'Decisions API profile is not configured'
+                return
+            }
+            const req = buildDjDecisionsRequest({
+                slots,
+                currentSlotId: bgmEngine.view.slotId,
+                recentResponses,
+                userInput: input.userInput,
+            })
+            const { answers } = await executeDecisionsApi({
+                context: req.context,
+                questions: req.questions,
+                settings: db.risuBardSourceReranker,
+                logPurpose: 'bgm-dj',
+                logSource: 'other',
+                abortSignal: signal,
+            })
+            if (signal.aborted) { outcome = 'aborted'; return }
+            decision = parseDjDecisionsResponse(answers, slots, bgmEngine.view.slotId)
         }
-        const decision = parseDjResponse(response.result, slots)
+        else {
+            const formated = buildDjMessages({
+                systemPrompt: resolveAssistantPrompt(db.risuBardAssistantPrompts, 'bgmDj'),
+                slots,
+                currentSlotId: bgmEngine.view.slotId,
+                recentResponses,
+                userInput: input.userInput,
+            })
+            const response = await requestChatData({
+                formated,
+                bias: {},
+                currentChar: input.character,
+                chatId: statusId,
+                realChatId: input.chat.id,
+                useStreaming: false,
+                noMultiGen: true,
+                tools: [],
+                disablePromptCache: true,
+                logSource: 'other',
+                logPurpose: 'bgm-dj',
+            }, dj.model, signal)
+            if (signal.aborted) { outcome = 'aborted'; return }
+            if (response.type !== 'success') {
+                failure = response.type === 'fail' ? response.result : 'Unsupported response'
+                return
+            }
+            decision = parseDjResponse(response.result, slots)
+        }
         if (!decision) {
             failure = 'The DJ answer named no listed slot'
             return

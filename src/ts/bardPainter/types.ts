@@ -169,6 +169,8 @@ export interface PainterSettings {
     instruction: string
     /** Scene-local camera selection; missing legacy values use third-person. */
     perspective?: 'first-person' | 'third-person'
+    /** Opt-in: detect illustration-worthy turns in the background using the shared Decisions API. */
+    decisionSuggestEnabled?: boolean
     context: PainterContext
 }
 
@@ -188,15 +190,24 @@ export interface PainterIdentity {
 }
 
 /** Reusable generation options; scene-specific instructions and references stay in the chat. */
-export type PainterGenerationSettings = Pick<PainterSettings, 'model' | 'modelSlot' | 'sizeMode' | 'width' | 'height' | 'seed' | 'positionMode'> & {
+export type PainterGenerationSettings = Pick<PainterSettings, 'model' | 'modelSlot' | 'sizeMode' | 'width' | 'height' | 'seed' | 'positionMode' | 'decisionSuggestEnabled'> & {
     context: Omit<PainterContext, 'wikiIds' | 'referenceId' | 'referenceAssetId'>
 }
 
 export function painterGenerationSettings(settings: PainterSettings): PainterGenerationSettings {
     const { model, modelSlot, width, height, seed } = settings
     const { before, after, surrounding, systemPrompt, characterDescription, persona, characterLorebook, moduleLorebook } = settings.context
-    return { model, modelSlot, sizeMode: painterSizeMode(settings), width, height, seed, positionMode: settings.positionMode ?? 'plan',
-        context: { before, after, surrounding, systemPrompt, characterDescription, persona, characterLorebook, moduleLorebook } }
+    return {
+        model,
+        modelSlot,
+        sizeMode: painterSizeMode(settings),
+        width,
+        height,
+        seed,
+        positionMode: settings.positionMode ?? 'plan',
+        ...(settings.decisionSuggestEnabled ? { decisionSuggestEnabled: true } : {}),
+        context: { before, after, surrounding, systemPrompt, characterDescription, persona, characterLorebook, moduleLorebook },
+    }
 }
 
 export interface PainterOutfit {

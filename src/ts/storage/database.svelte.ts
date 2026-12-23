@@ -1022,6 +1022,9 @@ export function setDatabase(data:Database){
         data.risuBardAnalysisLoreIncludeAlwaysActive === true
     data.risuBardSourceRerank = data.risuBardSourceRerank === true
     data.risuBardSourceReranker = normalizeRisuBardSourceRerankerSettings(data.risuBardSourceReranker)
+    data.risuBardDecisionWriteGate = data.risuBardDecisionWriteGate === 'event-only' || data.risuBardDecisionWriteGate === 'skip-trivial'
+        ? data.risuBardDecisionWriteGate
+        : 'off'
     data.risuBardAnalysisLoreExcludeWords = normalizeRisuBardAnalysisLoreExcludeWords(
         data.risuBardAnalysisLoreExcludeWords
     )
@@ -1906,7 +1909,7 @@ export interface Database{
     risuBardEmbeddingSettings: RisuBardEmbeddingSettings
     saveTime?:number
     mancerHeader:string
-    emotionProcesser:'submodel'|'embedding',
+    emotionProcesser:'submodel'|'embedding'|'decisions',
     showMenuChatList?:boolean,
     translatorType:'google'|'deepl'|'none'|'llm'|'deeplX'|'bergamot',
     translatorInputLanguage?:string
@@ -2033,6 +2036,8 @@ export interface Database{
     risuBardSourceRerank?: boolean
     /** App-wide: how source rerank runs and the reranker API connection. */
     risuBardSourceReranker?: import('../risubard/sourceRerankerApi').RisuBardSourceRerankerSettings
+    /** App-wide: optional Decisions pre-gate for automatic single-turn BardWiki writes. */
+    risuBardDecisionWriteGate?: 'off' | 'event-only' | 'skip-trivial'
     risuBardAnalysisTokenLimit?: number
     risuBardAdditionalSearchLimit?: number
     risuBardCanonicalTargetLimit?: number

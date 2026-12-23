@@ -6,8 +6,9 @@ import { writable } from 'svelte/store'
 import { SvelteMap } from 'svelte/reactivity'
 import Chat from './Chat.svelte'
 import Chats from './Chats.svelte'
-import { DBState, selIdState } from 'src/ts/stores.svelte'
+import { DBState, ReloadChatPointer, ReloadGUIPointer, selIdState } from 'src/ts/stores.svelte'
 import { ParseMarkdown } from 'src/ts/parser/parser.svelte'
+import { risuChatParser } from 'src/ts/process/scripts'
 
 vi.mock('src/ts/stores.svelte', () => ({
     DBState: { db: {} },
@@ -380,5 +381,83 @@ describe('message edit button', () => {
 
         expect(document.querySelector('[data-chat-index="0"]')).toBe(initialMessage)
         expect(document.querySelector('[data-chat-index="0"] .chattext p')).toBe(initialParagraph)
+    })
+
+    test('reloads a message in place on ReloadChatPointer when preserveChatScrollPosition is enabled', async () => {
+        DBState.db.preserveChatScrollPosition = true
+        ReloadChatPointer.set({})
+        ReloadGUIPointer.set(0)
+        const character = DBState.db.characters[0]
+        const chat = {
+            id: 'room-reload',
+            message: [
+                { role: 'user', chatId: 'm0', data: '<p>Earlier turn</p>' },
+                { role: 'char', chatId: 'm1', data: 'TOKEN_BODY' },
+            ],
+        }
+        character.chats = [chat] as any
+        character.chatPage = 0
+
+        let panelState = 'open'
+        vi.mocked(risuChatParser).mockImplementation((value: string) =>
+            value === 'TOKEN_BODY'
+                ? `<p>Reading paragraph</p><div class="panel-state">${panelState}</div>`
+                : value,
+        )
+        try {
+            mounted = mount(Chats, {
+                target: document.body,
+                props: {
+                    messages: chat.message as any,
+                    currentCharacter: character,
+                    onReroll: vi.fn(),
+                    unReroll: vi.fn(),
+                    currentUsername: 'User',
+                    userIcon: '',
+                    pageStart: 0,
+                    pageEnd: 2,
+                },
+            })
+            await tick(); await tick(); await tick()
+            await new Promise(resolve => setTimeout(resolve, 0))
+
+            const msg0 = document.querySelector('[data-chat-index="0"]')!
+            const msg1 = document.querySelector('[data-chat-index="1"]')!
+            const readingParagraph = msg1.querySelector('.chattext p')!
+            expect(readingParagraph.textContent).toBe('Reading paragraph')
+            expect(msg1.querySelector('.panel-state')?.textContent).toBe('open')
+
+            vi.mocked(risuChatParser).mockClear()
+            panelState = 'closed'
+            ReloadChatPointer.update((value) => {
+                value[1] = (value[1] ?? 0) + 1
+                return value
+            })
+            await tick(); await tick(); await tick()
+            await new Promise(resolve => setTimeout(resolve, 0))
+
+            // Both messages stay mounted in place without collapsing height; only idx 1 re-parses and patches.
+            expect(document.querySelector('[data-chat-index="0"]')).toBe(msg0)
+            expect(document.querySelector('[data-chat-index="1"]')).toBe(msg1)
+            expect(document.querySelector('[data-chat-index="1"] .chattext p')).toBe(readingParagraph)
+            expect(msg1.querySelector('.panel-state')?.textContent).toBe('closed')
+            expect(vi.mocked(risuChatParser).mock.calls.some(([, arg]) => arg?.chatID === 1)).toBe(true)
+            expect(vi.mocked(risuChatParser).mock.calls.some(([, arg]) => arg?.chatID === 0)).toBe(false)
+
+            // Resetting ReloadChatPointer during a full GUI reload also keeps the message mounted.
+            panelState = 'reopened'
+            ReloadChatPointer.set({})
+            ReloadGUIPointer.set(1)
+            await tick(); await tick(); await tick()
+            await new Promise(resolve => setTimeout(resolve, 0))
+
+            expect(document.querySelector('[data-chat-index="1"]')).toBe(msg1)
+            expect(document.querySelector('[data-chat-index="1"] .chattext p')).toBe(readingParagraph)
+            expect(msg1.querySelector('.panel-state')?.textContent).toBe('reopened')
+        } finally {
+            vi.mocked(risuChatParser).mockImplementation((value: string) => value)
+            ReloadChatPointer.set({})
+            ReloadGUIPointer.set(0)
+        }
     })
 })

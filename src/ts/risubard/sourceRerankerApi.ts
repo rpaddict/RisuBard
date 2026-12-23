@@ -1,4 +1,8 @@
-import { SOURCE_RERANK_PICK_LIMIT } from './historicalSourceRerank'
+import {
+    SOURCE_DECISIONS_MULTI_HOP_PICK_LIMIT,
+    SOURCE_DECISIONS_SECOND_HOP_LIMIT,
+    SOURCE_RERANK_PICK_LIMIT,
+} from './historicalSourceRerank'
 import type { HistoricalSourceMatch } from './historicalSourceRecall'
 import { getDefaultServiceAccountTokenCache } from '../preset/adapter/googleServiceAccount/cache'
 import { parseServiceAccountJson, type ParsedServiceAccount } from '../preset/adapter/googleServiceAccount/serviceAccount'
@@ -96,6 +100,10 @@ export interface RisuBardSourceRerankerSettings {
     decisionsProfiles: RisuBardDecisionsProfiles
     presets: RisuBardSourceRerankerPresetMap
     selectedPresetIds: RisuBardSourceRerankerSelectedPresets
+    /** Piggyback optional wiki document candidate reranking onto the first Decisions call (0 extra calls). */
+    rerankWikiDocuments: boolean
+    /** Optionally select one open story thread from the Story Arc Plot to surface in the next reply. */
+    suggestOpenThreads: boolean
 }
 
 export const RISUBARD_SOURCE_RERANKER_MIN_SCORE_DEFAULT = 0.1
@@ -156,6 +164,8 @@ export const defaultRisuBardSourceRerankerSettings = (): RisuBardSourceRerankerS
     decisionsProfiles: defaultRisuBardDecisionsProfiles(),
     presets: defaultRisuBardSourceRerankerPresets(),
     selectedPresetIds: defaultRisuBardSourceRerankerSelectedPresets(),
+    rerankWikiDocuments: true,
+    suggestOpenThreads: false,
 })
 
 type LegacyRerankerSettings = Partial<RisuBardSourceRerankerSettings> & {
@@ -324,6 +334,8 @@ export function normalizeRisuBardSourceRerankerSettings(value: unknown): RisuBar
             google: validSelected('google'),
             vertex: validSelected('vertex'),
         },
+        rerankWikiDocuments: candidate.rerankWikiDocuments !== false,
+        suggestOpenThreads: candidate.suggestOpenThreads === true,
     }
 }
 
@@ -474,7 +486,7 @@ export function sourceRerankerEndpoint(url: string): string {
 
 export function sourceDecisionsEndpoint(url: string): string {
     const trimmed = url.trim().replace(/\/+$/u, '')
-    if (trimmed.endsWith('/decisions')) return trimmed
+    if (trimmed.endsWith('/decisions') || trimmed.endsWith('/systemone')) return trimmed
     try {
         const parsed = new URL(trimmed)
         if (parsed.hostname === 'generativelanguage.googleapis.com' && (parsed.pathname === '' || parsed.pathname === '/')) {
@@ -516,18 +528,170 @@ export function normalizeGoogleDecisionModel(model: string): string {
     return stripped || RISUBARD_GOOGLE_DECISIONS_DEFAULT_MODEL
 }
 
-export function buildSourceDecisionsContext(question: string, pool: readonly HistoricalSourceMatch[]): string {
-    const listing = pool.map((match, index) =>
-        `[${index}] (order ${match.occurredAt}, ${match.role})\n${match.content}`).join('\n\n')
-    return `Current input / question about a roleplay's past:\n${question}\n\nPast chat excerpts:\n\n${listing}`
+export type SourceDecisionQuestion =
+    | { type: 'noul'; instructions: string }
+    | { type: 'choice'; instructions: string; criteria: Record<string, string> }
+    | { type: 'score'; instructions: string; criteria: readonly string[] }
+
+export interface DecisionWikiDocumentCandidate {
+    id: string
+    type: string
+    title: string
+    snippet: string
 }
 
-export function buildSourceDecisionsQuestions(pool: readonly HistoricalSourceMatch[]): Record<string, { type: 'noul'; instructions: string }> {
-    const questions: Record<string, { type: 'noul'; instructions: string }> = {}
+export interface SourceDecisionsContextOptions {
+    recentContext?: string
+    alreadyFound?: readonly HistoricalSourceMatch[]
+    focusKeyword?: string
+    documentCandidates?: readonly DecisionWikiDocumentCandidate[]
+    openThreads?: readonly string[]
+}
+
+export interface SourceDecisionsQuestionsOptions {
+    includeKeep?: boolean
+    needKeywords?: readonly string[]
+    documentCandidates?: readonly DecisionWikiDocumentCandidate[]
+    openThreads?: readonly string[]
+}
+
+export interface SourceDecisionsParsedResult {
+    rankedIds: string[]
+    scores: Record<string, number>
+    keepIds: string[]
+    needKeyword: string | null
+    rankedDocumentIds: string[]
+    selectedOpenThread: string | null
+}
+
+export interface SourceDecisionsRichResult {
+    rankedIds: string[]
+    keepIds: string[]
+    needKeyword: string | null
+    rankedDocumentIds: string[]
+    selectedOpenThread: string | null
+    hopCount: number
+    allCandidates: HistoricalSourceMatch[]
+}
+
+const MAX_RECENT_DECISION_CONTEXT_CHARS = 1_200
+const MAX_ALREADY_FOUND_SNIPPET_CHARS = 260
+const DECISION_KEEP_MIN_PROBABILITY = 0.25
+const DECISION_KEEP_STRONG_PROBABILITY = 0.45
+const DECISION_KEEP_LIMIT = 2
+const DECISION_NEED_MIN_PROBABILITY = 0.4
+const DECISION_THREAD_MIN_PROBABILITY = 0.55
+const DECISION_SECOND_HOP_SEED_MIN_SCORE = 0.55
+
+const DECISION_KEEP_INSTRUCTIONS =
+    'Which one excerpt [i] states a critical fact, rule, promise, secret, or current state that the next reply must follow and must not contradict? Choose none if no excerpt requires strict adherence.'
+const DECISION_NEED_INSTRUCTIONS =
+    'Which keyword should be searched next to find an earlier record that is still missing for replying to the current input? Choose none if the excerpts above already cover what is needed.'
+const DECISION_THREAD_INSTRUCTIONS =
+    'Which open story thread, if any, would be natural and engaging to bring up or keep in mind in the next reply given the current scene? Choose none if no thread fits right now.'
+
+export function buildSourceDecisionsContext(
+    question: string,
+    pool: readonly HistoricalSourceMatch[],
+    options: SourceDecisionsContextOptions = {},
+): string {
+    const listing = pool.map((match, index) =>
+        `[${index}] (order ${match.occurredAt}, ${match.role})\n${match.content}`).join('\n\n')
+    const sections: string[] = []
+    const recent = options.recentContext?.trim()
+    if (recent) {
+        const clipped = recent.length <= MAX_RECENT_DECISION_CONTEXT_CHARS
+            ? recent
+            : `…${recent.slice(-(MAX_RECENT_DECISION_CONTEXT_CHARS - 1))}`
+        sections.push(`Recent conversation context:\n${clipped}`)
+    }
+    const focus = options.focusKeyword?.trim()
+    sections.push(
+        `Current input / question about a roleplay's past:\n${question}`
+        + (focus ? `\n(Also look for missing earlier evidence related to: ${focus})` : ''),
+    )
+    if (options.alreadyFound && options.alreadyFound.length > 0) {
+        const foundListing = options.alreadyFound.slice(0, 4).map((match, index) => {
+            const snippet = match.content.length <= MAX_ALREADY_FOUND_SNIPPET_CHARS
+                ? match.content
+                : `${match.content.slice(0, MAX_ALREADY_FOUND_SNIPPET_CHARS - 1)}…`
+            return `F${index} (order ${match.occurredAt}, ${match.role}): ${snippet}`
+        }).join('\n')
+        sections.push(
+            `Already found earlier records (the excerpts below may complete, explain, or continue them):\n${foundListing}`,
+        )
+    }
+    if (pool.length > 0) {
+        sections.push(`Past chat excerpts:\n\n${listing}`)
+    }
+    const docs = (options.documentCandidates ?? []).slice(0, 16)
+    if (docs.length > 0) {
+        const docListing = docs.map((doc, index) =>
+            `[W${index}] (${doc.type}) ${doc.title}: ${doc.snippet}`).join('\n')
+        sections.push(`Wiki document candidates:\n${docListing}`)
+    }
+    const threads = (options.openThreads ?? []).slice(0, 8)
+    if (threads.length > 0) {
+        const threadListing = threads.map((thread, index) => `[T${index}] ${thread}`).join('\n')
+        sections.push(`Open story threads:\n${threadListing}`)
+    }
+    return sections.join('\n\n')
+}
+
+export function buildSourceDecisionsQuestions(
+    pool: readonly HistoricalSourceMatch[],
+    options: SourceDecisionsQuestionsOptions = {},
+): Record<string, SourceDecisionQuestion> {
+    const questions: Record<string, SourceDecisionQuestion> = {}
     for (let index = 0; index < pool.length; index++) {
         questions[`s${index}`] = {
             type: 'noul',
             instructions: `Does excerpt [${index}] explicitly state a concrete fact (such as a number, name, object, quote, reason, or event order) needed to answer or stay consistent with the current input? Answer false if it is only on a similar topic without stating a needed fact.`,
+        }
+    }
+    if (options.includeKeep && pool.length > 0) {
+        const criteria: Record<string, string> = {}
+        for (let index = 0; index < pool.length; index++) {
+            criteria[`s${index}`] = `Excerpt [${index}]`
+        }
+        criteria.none = 'none of them'
+        questions.keep = {
+            type: 'choice',
+            instructions: DECISION_KEEP_INSTRUCTIONS,
+            criteria,
+        }
+    }
+    const needKeywords = (options.needKeywords ?? []).filter((word) => word.trim().length > 0).slice(0, 20)
+    if (needKeywords.length > 0) {
+        const criteria: Record<string, string> = {}
+        needKeywords.forEach((word, index) => {
+            criteria[`k${index}`] = word
+        })
+        criteria.none = 'nothing important is missing'
+        questions.need = {
+            type: 'choice',
+            instructions: DECISION_NEED_INSTRUCTIONS,
+            criteria,
+        }
+    }
+    const docs = (options.documentCandidates ?? []).slice(0, 16)
+    for (let index = 0; index < docs.length; index += 1) {
+        questions[`w${index}`] = {
+            type: 'noul',
+            instructions: `Does wiki document [W${index}] provide important character state, lore fact, or past event context directly relevant to the current scene or input?`,
+        }
+    }
+    const threads = (options.openThreads ?? []).slice(0, 8)
+    if (threads.length > 0) {
+        const criteria: Record<string, string> = {}
+        threads.forEach((thread, index) => {
+            criteria[`t${index}`] = thread.slice(0, 180)
+        })
+        criteria.none = 'none of them fits naturally right now'
+        questions.thread = {
+            type: 'choice',
+            instructions: DECISION_THREAD_INSTRUCTIONS,
+            criteria,
         }
     }
     return questions
@@ -572,7 +736,7 @@ export function parseSourceRerankerResponse(
     return scored.sort((a, b) => b.score - a.score).slice(0, SOURCE_RERANK_PICK_LIMIT).map(entry => entry.messageId)
 }
 
-function readDecisionScore(entry: unknown): number | undefined {
+export function readDecisionScore(entry: unknown): number | undefined {
     if (typeof entry === 'number') return entry
     if (!entry || typeof entry !== 'object') return undefined
     const record = entry as Record<string, unknown>
@@ -586,12 +750,33 @@ function readDecisionScore(entry: unknown): number | undefined {
     return undefined
 }
 
-/** Message ids the Decisions API scored at or above the threshold, best first. */
-export function parseSourceDecisionsResponse(
+export function readChoiceProbabilities(entry: unknown): Array<[string, number]> {
+    if (!entry || typeof entry !== 'object') return []
+    const record = entry as Record<string, unknown>
+    if (record.probabilities && typeof record.probabilities === 'object' && !Array.isArray(record.probabilities)) {
+        const pairs = Object.entries(record.probabilities as Record<string, unknown>)
+            .filter((pair): pair is [string, number] => typeof pair[1] === 'number' && Number.isFinite(pair[1]))
+            .sort((left, right) => right[1] - left[1])
+        if (pairs.length > 0) return pairs
+    }
+    if (typeof record.choice === 'string' && record.choice.trim()) {
+        const confidence = typeof record.confidence === 'number' && Number.isFinite(record.confidence)
+            ? record.confidence
+            : 1
+        return [[record.choice, confidence]]
+    }
+    return []
+}
+
+export function parseSourceDecisionsDetails(
     data: unknown,
     pool: readonly HistoricalSourceMatch[],
     minScore: number,
-): string[] {
+    needKeywords: readonly string[] = [],
+    pickLimit = SOURCE_RERANK_PICK_LIMIT,
+    documentCandidates: readonly DecisionWikiDocumentCandidate[] = [],
+    openThreads: readonly string[] = [],
+): SourceDecisionsParsedResult {
     const root = data && typeof data === 'object' && !Array.isArray(data)
         ? data as Record<string, unknown>
         : null
@@ -599,16 +784,84 @@ export function parseSourceDecisionsResponse(
         ? root.answers as Record<string, unknown>
         : null
     if (!answers) throw new Error('Decisions API response has no answers')
+    const scores: Record<string, number> = {}
     const scored: { messageId: string; score: number }[] = []
     for (let index = 0; index < pool.length; index++) {
         const match = pool[index]
         const value = readDecisionScore(answers[`s${index}`])
-        if (typeof value !== 'number' || !Number.isFinite(value) || value < minScore) continue
+        if (typeof value !== 'number' || !Number.isFinite(value)) continue
+        scores[match.messageId] = Math.max(scores[match.messageId] ?? -Infinity, value)
+        if (value < minScore) continue
         if (!scored.some(entry => entry.messageId === match.messageId)) {
             scored.push({ messageId: match.messageId, score: value })
         }
     }
-    return scored.sort((a, b) => b.score - a.score).slice(0, SOURCE_RERANK_PICK_LIMIT).map(entry => entry.messageId)
+
+    const keepIds: string[] = []
+    for (const [choiceKey, probability] of readChoiceProbabilities(answers.keep)) {
+        if (choiceKey === 'none' || probability < DECISION_KEEP_MIN_PROBABILITY) continue
+        const matchIndex = /^s(\d+)$/u.exec(choiceKey)
+        if (!matchIndex) continue
+        const candidate = pool[Number(matchIndex[1])]
+        if (!candidate || keepIds.includes(candidate.messageId)) continue
+        const itemScore = scores[candidate.messageId] ?? 0
+        if (itemScore >= minScore || probability >= DECISION_KEEP_STRONG_PROBABILITY) {
+            keepIds.push(candidate.messageId)
+            if (keepIds.length >= DECISION_KEEP_LIMIT) break
+        }
+    }
+
+    let needKeyword: string | null = null
+    const topNeed = readChoiceProbabilities(answers.need)[0]
+    if (topNeed && topNeed[0] !== 'none' && topNeed[1] >= DECISION_NEED_MIN_PROBABILITY) {
+        const keywordIndex = /^k(\d+)$/u.exec(topNeed[0])
+        if (keywordIndex) {
+            const keyword = needKeywords[Number(keywordIndex[1])]
+            if (keyword && keyword.trim()) needKeyword = keyword.trim()
+        }
+    }
+
+    const sortedIds = scored.sort((a, b) => b.score - a.score).map(entry => entry.messageId)
+    const rankedIds: string[] = []
+    for (const id of [...keepIds, ...sortedIds]) {
+        if (!rankedIds.includes(id)) rankedIds.push(id)
+        if (rankedIds.length >= pickLimit) break
+    }
+
+    const docScored: { id: string; score: number }[] = []
+    for (let index = 0; index < documentCandidates.length; index += 1) {
+        const doc = documentCandidates[index]
+        const value = readDecisionScore(answers[`w${index}`])
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < minScore) continue
+        if (!docScored.some((entry) => entry.id === doc.id)) {
+            docScored.push({ id: doc.id, score: value })
+        }
+    }
+    const rankedDocumentIds = docScored
+        .sort((left, right) => right.score - left.score)
+        .slice(0, 16)
+        .map((entry) => entry.id)
+
+    let selectedOpenThread: string | null = null
+    const topThread = readChoiceProbabilities(answers.thread)[0]
+    if (topThread && topThread[0] !== 'none' && topThread[1] >= DECISION_THREAD_MIN_PROBABILITY) {
+        const threadIndex = /^t(\d+)$/u.exec(topThread[0])
+        if (threadIndex) {
+            const chosen = openThreads[Number(threadIndex[1])]
+            if (chosen && chosen.trim()) selectedOpenThread = chosen.trim()
+        }
+    }
+
+    return { rankedIds, scores, keepIds, needKeyword, rankedDocumentIds, selectedOpenThread }
+}
+
+/** Message ids the Decisions API scored at or above the threshold, best first. */
+export function parseSourceDecisionsResponse(
+    data: unknown,
+    pool: readonly HistoricalSourceMatch[],
+    minScore: number,
+): string[] {
+    return parseSourceDecisionsDetails(data, pool, minScore).rankedIds
 }
 
 export async function rerankSourcesWithApi(
@@ -660,7 +913,7 @@ interface ResolvedDecisionsRequest {
 
 async function resolveDecisionsRequest(
     context: string,
-    questions: Record<string, { type: 'noul'; instructions: string }>,
+    questions: Record<string, SourceDecisionQuestion>,
     rawSettings: RisuBardSourceRerankerSettings,
     abortSignal?: AbortSignal,
     options: SourceDecisionsOptions = {},
@@ -747,6 +1000,195 @@ async function resolveDecisionsRequest(
     }
 }
 
+export interface SourceDecisionsRichOptions extends SourceDecisionsOptions {
+    recentContext?: string
+    needKeywords?: readonly string[]
+    documentCandidates?: readonly DecisionWikiDocumentCandidate[]
+    openThreads?: readonly string[]
+    findSecondHopCandidates?: (input: {
+        needKeyword: string | null
+        seedMatches: readonly HistoricalSourceMatch[]
+        seenIds: ReadonlySet<string>
+        limit: number
+    }) => readonly HistoricalSourceMatch[]
+}
+
+export async function callDecisionsApiOnce(
+    context: string,
+    questions: Record<string, SourceDecisionQuestion>,
+    settings: RisuBardSourceRerankerSettings,
+    fetcher: SourceRerankerFetch,
+    abortSignal?: AbortSignal,
+    options: SourceDecisionsOptions = {},
+): Promise<{ data: unknown; minScore: number; model: string }> {
+    const resolved = await resolveDecisionsRequest(context, questions, settings, abortSignal, options)
+    const response = await fetcher(resolved.endpoint, {
+        headers: resolved.headers,
+        body: resolved.body,
+        abortSignal,
+    })
+    if (!response.ok) {
+        const detail = typeof response.data === 'string' ? response.data : JSON.stringify(response.data)
+        const error = new Error(`Decisions API request failed (${response.status}): ${String(detail).slice(0, 300)}`) as Error & { status?: number }
+        error.status = response.status
+        throw error
+    }
+    return { data: response.data, minScore: resolved.minScore, model: resolved.model }
+}
+
+export async function rerankSourcesWithDecisionsRich(
+    question: string,
+    pool: readonly HistoricalSourceMatch[],
+    settings: RisuBardSourceRerankerSettings,
+    fetcher: SourceRerankerFetch,
+    abortSignal?: AbortSignal,
+    options: SourceDecisionsRichOptions = {},
+): Promise<SourceDecisionsRichResult> {
+    const documentCandidates = (options.documentCandidates ?? []).slice(0, 16)
+    const openThreads = (options.openThreads ?? []).slice(0, 8)
+    if (pool.length === 0 && documentCandidates.length === 0 && openThreads.length === 0) {
+        return {
+            rankedIds: [],
+            keepIds: [],
+            needKeyword: null,
+            rankedDocumentIds: [],
+            selectedOpenThread: null,
+            hopCount: 0,
+            allCandidates: [],
+        }
+    }
+    const needKeywords = pool.length > 0
+        ? (options.needKeywords ?? []).filter((word) => word.trim().length > 0).slice(0, 20)
+        : []
+    const firstContext = buildSourceDecisionsContext(question, pool, {
+        recentContext: options.recentContext,
+        documentCandidates,
+        openThreads,
+    })
+    const richQuestions = buildSourceDecisionsQuestions(pool, {
+        includeKeep: pool.length > 0,
+        needKeywords,
+        documentCandidates,
+        openThreads,
+    })
+
+    let firstResponse: { data: unknown; minScore: number; model: string }
+    let usedRichQuestions = true
+    try {
+        firstResponse = await callDecisionsApiOnce(firstContext, richQuestions, settings, fetcher, abortSignal, options)
+    }
+    catch (error) {
+        const status = (error as { status?: number })?.status
+        // Fall back to noul-only questions if a custom gateway rejects `choice` questions.
+        if (status === 400 || status === 422) {
+            usedRichQuestions = false
+            const noulQuestions = buildSourceDecisionsQuestions(pool, { documentCandidates })
+            if (Object.keys(noulQuestions).length === 0) throw error
+            firstResponse = await callDecisionsApiOnce(firstContext, noulQuestions, settings, fetcher, abortSignal, options)
+        }
+        else {
+            throw error
+        }
+    }
+
+    const first = parseSourceDecisionsDetails(
+        firstResponse.data,
+        pool,
+        firstResponse.minScore,
+        usedRichQuestions ? needKeywords : [],
+        SOURCE_RERANK_PICK_LIMIT,
+        documentCandidates,
+        usedRichQuestions ? openThreads : [],
+    )
+    const allCandidates = [...pool]
+    const mergedScores: Record<string, number> = { ...first.scores }
+    const seedThreshold = Math.max(firstResponse.minScore, DECISION_SECOND_HOP_SEED_MIN_SCORE)
+    const strongSeeds = first.rankedIds
+        .filter((id) => (first.scores[id] ?? 0) >= seedThreshold)
+        .map((id) => pool.find((match) => match.messageId === id))
+        .filter((match): match is HistoricalSourceMatch => match !== undefined)
+
+    // Conditional second hop: at most one extra Decisions call, triggered only when
+    // the Decisions model explicitly selects a missing keyword via `need`.
+    const shouldTrySecondHop = Boolean(options.findSecondHopCandidates)
+        && first.needKeyword !== null
+
+    let hopCount = 0
+    if (shouldTrySecondHop && options.findSecondHopCandidates) {
+        const seenIds = new Set(pool.map((match) => match.messageId))
+        const secondPool = options.findSecondHopCandidates({
+            needKeyword: first.needKeyword,
+            seedMatches: strongSeeds,
+            seenIds,
+            limit: SOURCE_DECISIONS_SECOND_HOP_LIMIT,
+        }).filter((match) => !seenIds.has(match.messageId)).slice(0, SOURCE_DECISIONS_SECOND_HOP_LIMIT)
+
+        if (secondPool.length > 0) {
+            try {
+                const alreadyFound = first.rankedIds
+                    .map((id) => pool.find((match) => match.messageId === id))
+                    .filter((match): match is HistoricalSourceMatch => match !== undefined)
+                const secondContext = buildSourceDecisionsContext(question, secondPool, {
+                    recentContext: options.recentContext,
+                    alreadyFound,
+                    focusKeyword: first.needKeyword ?? undefined,
+                })
+                const secondQuestions = buildSourceDecisionsQuestions(secondPool)
+                const secondResponse = await callDecisionsApiOnce(
+                    secondContext,
+                    secondQuestions,
+                    settings,
+                    fetcher,
+                    abortSignal,
+                    options,
+                )
+                hopCount = 1
+                const second = parseSourceDecisionsDetails(
+                    secondResponse.data,
+                    secondPool,
+                    secondResponse.minScore,
+                    [],
+                    SOURCE_DECISIONS_MULTI_HOP_PICK_LIMIT,
+                )
+                for (const match of secondPool) allCandidates.push(match)
+                for (const [id, score] of Object.entries(second.scores)) {
+                    mergedScores[id] = Math.max(mergedScores[id] ?? -Infinity, score)
+                }
+                const combinedScored = [...new Set([...first.rankedIds, ...second.rankedIds])]
+                    .sort((left, right) => (mergedScores[right] ?? 0) - (mergedScores[left] ?? 0))
+                const finalRanked: string[] = []
+                for (const id of [...first.keepIds, ...combinedScored]) {
+                    if (!finalRanked.includes(id)) finalRanked.push(id)
+                    if (finalRanked.length >= SOURCE_DECISIONS_MULTI_HOP_PICK_LIMIT) break
+                }
+                return {
+                    rankedIds: finalRanked,
+                    keepIds: first.keepIds,
+                    needKeyword: first.needKeyword,
+                    rankedDocumentIds: first.rankedDocumentIds,
+                    selectedOpenThread: first.selectedOpenThread,
+                    hopCount,
+                    allCandidates,
+                }
+            }
+            catch (error) {
+                if (abortSignal?.aborted) throw error
+                // Second hop is best-effort; keep first-pass results intact.
+            }
+        }
+    }
+
+    return {
+        rankedIds: first.rankedIds,
+        keepIds: first.keepIds,
+        needKeyword: first.needKeyword,
+        rankedDocumentIds: first.rankedDocumentIds,
+        selectedOpenThread: first.selectedOpenThread,
+        hopCount,
+        allCandidates,
+    }
+}
+
 export async function rerankSourcesWithDecisionsApi(
     question: string,
     pool: readonly HistoricalSourceMatch[],
@@ -758,17 +1200,8 @@ export async function rerankSourcesWithDecisionsApi(
     if (pool.length === 0) return []
     const context = buildSourceDecisionsContext(question, pool)
     const questions = buildSourceDecisionsQuestions(pool)
-    const resolved = await resolveDecisionsRequest(context, questions, settings, abortSignal, options)
-    const response = await fetcher(resolved.endpoint, {
-        headers: resolved.headers,
-        body: resolved.body,
-        abortSignal,
-    })
-    if (!response.ok) {
-        const detail = typeof response.data === 'string' ? response.data : JSON.stringify(response.data)
-        throw new Error(`Decisions API request failed (${response.status}): ${String(detail).slice(0, 300)}`)
-    }
-    return parseSourceDecisionsResponse(response.data, pool, resolved.minScore)
+    const { data, minScore } = await callDecisionsApiOnce(context, questions, settings, fetcher, abortSignal, options)
+    return parseSourceDecisionsResponse(data, pool, minScore)
 }
 
 /** Sends a minimal-token ping request to verify endpoint, credentials, model, and response schema. */

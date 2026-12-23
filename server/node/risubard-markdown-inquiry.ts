@@ -138,6 +138,10 @@ export interface MarkdownInquiryInput {
     sourceLimit?: number
     /** Supplied sources a reranking model judged to state the asked facts, best first. */
     rankedSourceIds?: readonly string[]
+    /** Optional wiki document IDs judged relevant by a Decisions model, best first. */
+    rankedDocumentIds?: readonly string[]
+    /** Optional open story thread line selected by a Decisions model for the next reply. */
+    preferredOpenThread?: string
     timeline?: InquiryTimelineInput
     tokenBudget?: {
         target: number
@@ -168,6 +172,13 @@ export interface MarkdownInquiryResult {
         documentId?: string
     }>
     entityCandidates: []
+    documentCandidates?: Array<{
+        id: string
+        type: string
+        title: string
+        snippet: string
+    }>
+    openThreads?: string[]
     metrics: {
         candidateCount: number
         inspectedNodeCount: number
@@ -513,6 +524,138 @@ function staleSceneNote(scene: MarkdownWikiDocument, documents: readonly Markdow
     const omitted = later.length - listed.length
     return `[Outdated scene snapshot: this page was not updated after ${omitted ? `${omitted} earlier events and ` : ''}${listed.join(', ')}. `
         + 'Where it conflicts with those events or the recent chat, they are current; continue from the latest point, not from this page.]'
+}
+
+const RELATIVE_KO_DOW: Record<string, number> = { 일: 0, 월: 1, 화: 2, 수: 3, 목: 4, 금: 5, 토: 6 }
+
+function formatUtcIsoDate(date: Date): string {
+    return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`
+}
+
+function addUtcDays(date: Date, days: number): Date {
+    return new Date(date.getTime() + days * 86_400_000)
+}
+
+function parseCalendarUtcDate(calendar?: string): Date | null {
+    if (!calendar) return null
+    const match = /\b(\d{4})[-./](\d{1,2})[-./](\d{1,2})\b/u.exec(calendar)
+    if (!match) return null
+    const year = Number(match[1])
+    const month = Number(match[2])
+    const day = Number(match[3])
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null
+    const date = new Date(Date.UTC(year, month - 1, day))
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null
+    return date
+}
+
+export function anchorRelativeStoryDates(text: string, storyTime: MemoryStoryTime | undefined): string {
+    if (!storyTime || !text) return text
+    const calendarDate = parseCalendarUtcDate(storyTime.calendar)
+    if (calendarDate) {
+        const weekOf = (date: Date) => `week of ${formatUtcIsoDate(addUtcDays(date, -((date.getUTCDay() + 6) % 7)))}`
+        const rules: Array<[RegExp, (match: RegExpExecArray | string[]) => string | null]> = [
+            [/(그저께|그제)(?![(（]=)/gu, () => formatUtcIsoDate(addUtcDays(calendarDate, -2))],
+            [/(어제|어젯밤)(?![(（]=)/gu, () => formatUtcIsoDate(addUtcDays(calendarDate, -1))],
+            [/(내일)(?![(（]=)/gu, () => formatUtcIsoDate(addUtcDays(calendarDate, 1))],
+            [/(모레)(?![(（]=)/gu, () => formatUtcIsoDate(addUtcDays(calendarDate, 2))],
+            [/(지난\s?주|저번\s?주)(?![(（]=)/gu, () => weekOf(addUtcDays(calendarDate, -7))],
+            [/(다음\s?주)(?![(（]=)/gu, () => weekOf(addUtcDays(calendarDate, 7))],
+            [/(?:지난|저번)\s?([월화수목금토일])요일(?![(（]=)/gu, (groups) => {
+                const targetDow = RELATIVE_KO_DOW[groups[1] ?? '']
+                if (targetDow === undefined) return null
+                const delta = ((calendarDate.getUTCDay() - targetDow + 7) % 7) || 7
+                return formatUtcIsoDate(addUtcDays(calendarDate, -delta))
+            }],
+            [/(\d+)\s?일\s?전(?![(（]=)/gu, (groups) => {
+                const delta = Number(groups[1])
+                return Number.isSafeInteger(delta) && delta > 0 && delta <= 3_650
+                    ? formatUtcIsoDate(addUtcDays(calendarDate, -delta))
+                    : null
+            }],
+            [/(\d+)\s?일\s?(?:후|뒤)(?![(（]=)/gu, (groups) => {
+                const delta = Number(groups[1])
+                return Number.isSafeInteger(delta) && delta > 0 && delta <= 3_650
+                    ? formatUtcIsoDate(addUtcDays(calendarDate, delta))
+                    : null
+            }],
+        ]
+        let anchored = text
+        for (const [pattern, resolver] of rules) {
+            anchored = anchored.replace(pattern, (...args) => {
+                const full = String(args[0])
+                const label = resolver(args.map(String))
+                return label ? `${full}(=${label})` : full
+            })
+        }
+        return anchored
+    }
+    if (storyTime.day === null || (storyTime.precision !== 'origin' && storyTime.precision !== 'explicit' && storyTime.precision !== 'after')) {
+        return text
+    }
+    const baseDay = storyTime.day
+    const dayLabel = (offset: number): string | null => {
+        const target = baseDay + offset
+        return target >= 0 ? `day ${target}` : null
+    }
+    const dayRules: Array<[RegExp, (groups: string[]) => string | null]> = [
+        [/(그저께|그제)(?![(（]=)/gu, () => dayLabel(-2)],
+        [/(어제|어젯밤)(?![(（]=)/gu, () => dayLabel(-1)],
+        [/(내일)(?![(（]=)/gu, () => dayLabel(1)],
+        [/(모레)(?![(（]=)/gu, () => dayLabel(2)],
+        [/(\d+)\s?일\s?전(?![(（]=)/gu, (groups) => {
+            const delta = Number(groups[1])
+            return Number.isSafeInteger(delta) && delta > 0 && delta <= 3_650 ? dayLabel(-delta) : null
+        }],
+        [/(\d+)\s?일\s?(?:후|뒤)(?![(（]=)/gu, (groups) => {
+            const delta = Number(groups[1])
+            return Number.isSafeInteger(delta) && delta > 0 && delta <= 3_650 ? dayLabel(delta) : null
+        }],
+    ]
+    let anchored = text
+    for (const [pattern, resolver] of dayRules) {
+        anchored = anchored.replace(pattern, (...args) => {
+            const full = String(args[0])
+            const label = resolver(args.map(String))
+            return label ? `${full}(=${label})` : full
+        })
+    }
+    return anchored
+}
+
+const OPEN_THREAD_HEADINGS = new Set([
+    '미해결 줄기',
+    'open threads',
+    '未解決の糸口',
+    '未解决线索',
+    '未解決線索',
+])
+
+function extractArcOpenThreads(documents: readonly MarkdownWikiDocument[]): string[] {
+    const plot = documents.find((doc) =>
+        doc.status === 'active' && doc.contextMode !== 'never' && isStoryArcTitle(doc.title))
+    if (!plot) return []
+    const lines = plot.content.split(/\r?\n/u)
+    let inSection = false
+    const threads: string[] = []
+    for (const rawLine of lines) {
+        const heading = /^#{2,6}\s+(.+?)\s*$/u.exec(rawLine.trim())
+        if (heading) {
+            const label = heading[1].normalize('NFKC').toLocaleLowerCase().trim()
+            if (inSection) break
+            if (OPEN_THREAD_HEADINGS.has(label)) inSection = true
+            continue
+        }
+        if (!inSection) continue
+        const bullet = /^\s*[-*•]\s+(.+?)\s*$/u.exec(rawLine)
+        if (!bullet) continue
+        const text = bullet[1].replace(/\s+/gu, ' ').trim()
+        if (text.length >= 4 && !threads.includes(text)) {
+            threads.push(text.slice(0, 180))
+            if (threads.length >= 8) break
+        }
+    }
+    return threads
 }
 
 export function inquireMarkdownDocuments(
@@ -862,11 +1005,16 @@ export function inquireMarkdownDocuments(
     )
     const linkedCharacterIntent = hasLinkedCharacterIntent(input.currentInput)
     const requiredIds = new Set(requiredDocuments.map((document) => document.id))
+    const rankedDocRank = new Map(
+        (input.rankedDocumentIds ?? []).map((id, index) => [id, index] as const),
+    )
+    const hasRankedDocs = rankedDocRank.size > 0
     const automatic = [...candidates.values()]
         .filter((candidate) => !requiredIds.has(candidate.document.id))
         .filter((candidate) => candidate.document.type !== 'character'
             || candidate.hop === 0
             || candidate.directScore > 0
+            || rankedDocRank.has(candidate.document.id)
             || historicalEvidenceIntent
             || chronologyIntent
             || linkedCharacterIntent)
@@ -874,10 +1022,18 @@ export function inquireMarkdownDocuments(
             ...candidate,
             score: candidateScore(candidate, pastIntent, currentIntent),
         }))
-        .sort((left, right) =>
-            right.score - left.score
-            || right.document.updated.localeCompare(left.document.updated)
-            || left.document.id.localeCompare(right.document.id))
+        .sort((left, right) => {
+            if (hasRankedDocs) {
+                const leftRank = rankedDocRank.get(left.document.id)
+                const rightRank = rankedDocRank.get(right.document.id)
+                if (leftRank !== undefined && rightRank !== undefined) return leftRank - rightRank
+                if (leftRank !== undefined) return -1
+                if (rightRank !== undefined) return 1
+            }
+            return right.score - left.score
+                || right.document.updated.localeCompare(left.document.updated)
+                || left.document.id.localeCompare(right.document.id)
+        })
     const tokenBudget = normalizeRisuBardInquiryTokenBudget(
         input.tokenBudget?.target,
         input.tokenBudget?.maximum,
@@ -1076,7 +1232,8 @@ export function inquireMarkdownDocuments(
         eventTitle = selectedEventSources.get(match.messageId),
     ) => {
         const routed = eventTitle !== undefined
-        const sourceTimeStamp = storyTimeStamp(sourceMessageTimes.get(match.messageId), presentTime)
+        const sourceTime = sourceMessageTimes.get(match.messageId)
+        const sourceTimeStamp = storyTimeStamp(sourceTime, presentTime)
         const heading = `Original historical chat evidence (${match.role}, order ${match.occurredAt}${sourceTimeStamp ? `, ${sourceTimeStamp}` : ''}):`
         const bodyTokenBudget = Math.max(
             1,
@@ -1089,7 +1246,7 @@ export function inquireMarkdownDocuments(
             ? semanticPassage.map(passage => semanticDocument.content.slice(passage.start, passage.end)).join('\n')
             : retrievalInput
         const excerpt = selectTokenBoundedExcerpt({
-            content: match.content,
+            content: anchorRelativeStoryDates(match.content, sourceTime),
             documentType: 'other',
             query: evidenceQuery,
             chronologyIntent: false,
@@ -1212,6 +1369,30 @@ export function inquireMarkdownDocuments(
         }
     }
 
+    const openThreadHintText = input.preferredOpenThread?.trim()
+        ? `Open story thread relevant to this scene (optional; follow the user's direction first): ${input.preferredOpenThread.trim().slice(0, 240)}`
+        : ''
+    const openThreadHintTokens = openThreadHintText ? countInquiryTokens(openThreadHintText) : 0
+    const includeOpenThreadHint = openThreadHintText.length > 0
+        && selectedTokens + openThreadHintTokens <= tokenBudget.maximum
+    if (includeOpenThreadHint) {
+        selectedTokens += openThreadHintTokens
+    }
+
+    const exposeFirstPassCandidates = input.rankedDocumentIds === undefined && input.preferredOpenThread === undefined
+    const documentCandidates = exposeFirstPassCandidates
+        ? prepared
+            .filter((candidate) => !requiredIds.has(candidate.document.id))
+            .slice(0, 16)
+            .map((candidate) => ({
+                id: candidate.document.id,
+                type: candidate.document.type,
+                title: candidate.document.title.slice(0, 120),
+                snippet: candidate.content.replace(/\s+/gu, ' ').trim().slice(0, 240),
+            }))
+        : []
+    const openThreads = exposeFirstPassCandidates ? extractArcOpenThreads(eligibleDocuments) : []
+
     return {
         mode: 'v2-current',
         graphRevision: input.documents.length,
@@ -1226,6 +1407,15 @@ export function inquireMarkdownDocuments(
                 tokens: recentFlow.tokens,
                 priority: 190,
                 displayName: '직전 흐름',
+            }] : []),
+            ...(includeOpenThreadHint ? [{
+                id: 'narrative-memory:open-thread-hint',
+                kind: 'memory' as const,
+                role: 'system' as const,
+                content: openThreadHintText,
+                tokens: openThreadHintTokens,
+                priority: 155,
+                displayName: '미해결 줄기 힌트',
             }] : []),
             ...chronologicalEvents(selected, sequences).map((candidate) => ({
                 id: `narrative-memory:wiki:${candidate.document.relativePath}`,
@@ -1255,6 +1445,8 @@ export function inquireMarkdownDocuments(
         ],
         evidenceRequests,
         entityCandidates: [],
+        ...(documentCandidates.length > 0 ? { documentCandidates } : {}),
+        ...(openThreads.length > 0 ? { openThreads } : {}),
         metrics: {
             candidateCount: candidates.size,
             inspectedNodeCount: eligibleDocuments.length,

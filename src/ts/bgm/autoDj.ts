@@ -2,6 +2,7 @@
 // decision may actually switch the music. The request itself lives in djRunner.ts.
 
 import type { BgmDjSettings, BgmSlot } from './library'
+import { readChoiceProbabilities, type SourceDecisionQuestion } from '../risubard/sourceRerankerApi'
 
 export interface DjChatMessage {
     role: string
@@ -87,6 +88,63 @@ export function parseDjResponse(text: string, slots: Array<Pick<BgmSlot, 'id' | 
         ? Math.min(1, Math.max(0, raw.confidence))
         : 1
     return { slotId: slot.id, confidence }
+}
+
+export function buildDjDecisionsRequest(input: {
+    slots: BgmSlot[]
+    currentSlotId: string
+    recentResponses: string[]
+    userInput: string
+}): { context: string; questions: Record<string, SourceDecisionQuestion> } {
+    const usableSlots = input.slots.slice(0, 254)
+    const current = usableSlots.find((slot) => slot.id === input.currentSlotId)
+    const sections = [
+        `Current BGM slot: ${current ? `${current.name} (${current.kind})` : 'none'}`,
+        input.recentResponses.length
+            ? `Recent story replies:\n${input.recentResponses.map((text, index) => `[Reply ${index + 1}]\n${text}`).join('\n\n')}`
+            : '',
+        `Latest user message:\n${input.userInput.trim()}`,
+    ].filter(Boolean)
+
+    const criteria: Record<string, string> = {}
+    usableSlots.forEach((slot, index) => {
+        const desc = slot.description.trim().replace(/\s+/g, ' ')
+        criteria[`s${index}`] = desc
+            ? `${slot.name} (${slot.kind}): ${desc}`
+            : `${slot.name} (${slot.kind})`
+    })
+    criteria.keep = 'Keep the current BGM slot without switching (no clear mood or scene shift).'
+
+    return {
+        context: sections.join('\n\n'),
+        questions: {
+            slot: {
+                type: 'choice',
+                instructions: 'Which BGM slot fits the mood, setting, or event of the next scene best? Choose keep if the current slot still fits naturally.',
+                criteria,
+            },
+        },
+    }
+}
+
+export function parseDjDecisionsResponse(
+    answers: Record<string, unknown>,
+    slots: Array<Pick<BgmSlot, 'id' | 'name'>>,
+    currentSlotId: string,
+): DjDecision | null {
+    const usableSlots = slots.slice(0, 254)
+    const top = readChoiceProbabilities(answers.slot)[0]
+    if (!top) return null
+    const [key, probability] = top
+    const confidence = Math.min(1, Math.max(0, probability))
+    if (key === 'keep') {
+        const current = usableSlots.find((item) => item.id === currentSlotId)
+        return current ? { slotId: current.id, confidence } : null
+    }
+    const match = /^s(\d+)$/u.exec(key)
+    if (!match) return null
+    const picked = usableSlots[Number(match[1])]
+    return picked ? { slotId: picked.id, confidence } : null
 }
 
 export type DjVerdict = 'switch' | 'same' | 'unsure' | 'held' | 'too-soon'

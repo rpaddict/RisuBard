@@ -64,6 +64,7 @@
                     <section aria-label="프롬프트 작성">
                         <h3>프롬프트 작성</h3>
                         <label>프롬프트 작성 모델<select value={settings.modelSlot} onchange={event => { settings.modelSlot = event.currentTarget.value as typeof settings.modelSlot; save() }}><option value="model">메인 모델</option><option value="submodel">보조 모델</option></select></label>
+                        <label class="check"><input type="checkbox" checked={settings.decisionSuggestEnabled === true} onchange={event => { settings.decisionSuggestEnabled = event.currentTarget.checked; save() }} />Decisions 모델로 삽화 추천 장면 자동 감지 (배지 알림만 표시, 자동 생성 안 함)</label>
                         <p class="hint">AI에 보낼 참고 자료는 바드페인터 메인 화면의 참고 자료에서 고릅니다.</p>
                     </section>
                     <section aria-label="이미지 생성 설정">

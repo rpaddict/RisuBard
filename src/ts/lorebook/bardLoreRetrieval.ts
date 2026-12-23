@@ -1,7 +1,7 @@
 import { createBardLoreSettings, isAutoRequiredBardLoreEntry, type BardLoreEntry, type BardLoreSettings } from './bardLore'
 import { bardLoreEntrySatisfiesPlan, compileBardLoreIndex, planBardLoreQuery, type BardLoreQueryPlan } from './bardLoreQueryPlanner'
 
-export type BardLoreSelectionReason = 'required' | 'key' | 'alias' | 'entity' | 'facet' | 'sparse' | 'link' | 'graph'
+export type BardLoreSelectionReason = 'required' | 'key' | 'alias' | 'entity' | 'facet' | 'sparse' | 'link' | 'graph' | 'decision'
 
 export interface BardLoreSelection {
     entry: BardLoreEntry
@@ -20,7 +20,7 @@ export interface BardLoreSelectionResult {
     plan: BardLoreQueryPlan
 }
 
-export type BardLoreExclusionReason = 'ineligible' | 'routing-only' | 'no-match' | 'kind-mismatch' | 'constraint-mismatch' | 'entry-limit' | 'requested-count' | 'target-reached' | 'token-limit'
+export type BardLoreExclusionReason = 'ineligible' | 'routing-only' | 'no-match' | 'kind-mismatch' | 'constraint-mismatch' | 'entry-limit' | 'requested-count' | 'target-reached' | 'token-limit' | 'decision-filtered'
 
 export interface BardLoreExclusion {
     entry: BardLoreEntry
@@ -35,6 +35,17 @@ export interface BardLoreSelectionInput {
     tokenCounts: Record<string, number>
     settings: BardLoreSettings
     scopeAliases?: string[]
+    /** Optional 0..1 relevance scores from a Decisions API pre-filter keyed by entry id. */
+    decisionScores?: ReadonlyMap<string, number>
+}
+
+export interface BardLoreDecisionCandidate {
+    id: string
+    name: string
+    kind: string
+    summary: string
+    tags: string[]
+    sparseScore: number
 }
 
 export class BardLoreBudgetError extends Error {
@@ -98,6 +109,70 @@ function tokenCount(entry: BardLoreEntry, tokenCounts: Record<string, number>): 
         throw new Error(`Missing Grimoire token count: ${entry.id}`)
     }
     return Math.max(0, Math.floor(count))
+}
+
+export function collectBardLoreDecisionCandidates(input: {
+    query: string
+    priorityQuery?: string
+    entries: BardLoreEntry[]
+    settings: BardLoreSettings
+}): BardLoreDecisionCandidate[] {
+    const settings = createBardLoreSettings(input.settings)
+    const maxCandidates = Math.min(40, Math.max(4, settings.decisionFilterMaxCandidates ?? 24))
+    const query = input.query.trim()
+    if (!query) return []
+
+    const eligible = input.entries
+        .map((entry) => isAutoRequiredBardLoreEntry(entry)
+            ? { ...entry, bard: { ...entry.bard, activation: 'required' as const } }
+            : entry)
+        .filter((entry) => entry.enabled !== false && entry.mode !== 'folder' && entry.mode !== 'child' && entry.bard.activation !== 'never')
+
+    const queryTerms = terms(query, settings.minimumTermLength)
+    const searchable = new Map(eligible.map((entry) => [
+        entry.id,
+        searchableFields(entry, settings.minimumTermLength),
+    ]))
+    const documentFrequency = new Map<string, number>()
+    for (const queryTerm of queryTerms) {
+        documentFrequency.set(queryTerm, eligible.filter((entry) =>
+            Object.values(searchable.get(entry.id)!).some((fieldTerms) =>
+                hasTerm(fieldTerms, queryTerm, settings.cjkPartialMatching),
+            ),
+        ).length)
+    }
+
+    const candidates: BardLoreDecisionCandidate[] = []
+    for (const entry of eligible) {
+        if (entry.bard.activation !== 'retrieve' || entry.bard.injection === 'index-only') continue
+        if (directMatch(query, entry)) continue
+        const fields = searchable.get(entry.id)!
+        const sparseScore = queryTerms.reduce((sum, queryTerm) => {
+            const frequency = documentFrequency.get(queryTerm) ?? 0
+            const idf = Math.log((eligible.length + 1) / (frequency + 1)) + 1
+            return sum + (Object.keys(settings.fieldWeights) as Array<keyof BardLoreSettings['fieldWeights']>)
+                .reduce((fieldScore, field) =>
+                    hasTerm(fields[field], queryTerm, settings.cjkPartialMatching)
+                        ? fieldScore + idf * settings.fieldWeights[field]
+                        : fieldScore,
+                0)
+        }, 0)
+        const summary = entry.bard.summary.trim()
+            || entry.content.replace(/\s+/gu, ' ').trim().slice(0, 160)
+        if (sparseScore <= 0 && !entry.bard.summary.trim() && entry.bard.tags.length === 0) continue
+        candidates.push({
+            id: entry.id,
+            name: (entry.comment || entry.key || entry.id).slice(0, 80),
+            kind: entry.bard.kind,
+            summary: summary.replace(/\s+/gu, ' ').slice(0, 180),
+            tags: entry.bard.tags.slice(0, 8),
+            sparseScore,
+        })
+    }
+
+    return candidates
+        .sort((left, right) => right.sparseScore - left.sparseScore || left.id.localeCompare(right.id))
+        .slice(0, maxCandidates)
 }
 
 export function selectBardLoreEntries(input: BardLoreSelectionInput): BardLoreSelectionResult {
@@ -176,7 +251,11 @@ export function selectBardLoreEntries(input: BardLoreSelectionInput): BardLoreSe
             ),
         ).length)
     }
+    const decisionScores = input.decisionScores
+    const decisionMinScore = settings.decisionFilterMinScore ?? 0.35
+    const decisionExcludedIds = new Set<string>()
     const sparse = [] as BardLoreSelection[]
+    const decisionPromoted = [] as BardLoreSelection[]
     for (const entry of eligible) {
         if (selectedIds.has(entry.id) || directSeedIds.has(entry.id) || entry.bard.activation !== 'retrieve') continue
         if (!bardLoreEntrySatisfiesPlan(entry, plan, settings)) continue
@@ -191,6 +270,21 @@ export function selectBardLoreEntries(input: BardLoreSelectionInput): BardLoreSe
                         : fieldScore,
                 0)
         }, 0)
+        const decisionScore = decisionScores?.get(entry.id)
+        if (decisionScore !== undefined) {
+            if (decisionScore >= decisionMinScore) {
+                decisionPromoted.push({
+                    entry,
+                    reason: 'decision',
+                    score: 2_000 + decisionScore * 1_000 + score,
+                    lane: 'context',
+                })
+            }
+            else if (score >= settings.minimumSparseScore && score > 0) {
+                decisionExcludedIds.add(entry.id)
+            }
+            continue
+        }
         if (score >= settings.minimumSparseScore && score > 0) sparse.push({ entry, reason: 'sparse', score, lane: 'context' })
     }
 
@@ -236,13 +330,14 @@ export function selectBardLoreEntries(input: BardLoreSelectionInput): BardLoreSe
     const priority = (candidate: BardLoreSelection) => latestDirectIds.has(candidate.entry.id)
         ? 2
         : directCandidateIds.has(candidate.entry.id) || candidate.reason === 'entity' ? 1 : 0
-    const candidates = [...direct, ...links, ...planned, ...sparse].sort((left, right) =>
+    const candidates = [...direct, ...links, ...planned, ...decisionPromoted, ...sparse].sort((left, right) =>
         priority(right) - priority(left)
         || right.score - left.score
         || (order.get(left.entry.id) ?? 0) - (order.get(right.entry.id) ?? 0),
     )
     const candidateIds = new Set(candidates.map((candidate) => candidate.entry.id))
     const exclusionReasons = new Map<string, BardLoreExclusionReason>()
+    for (const filteredId of decisionExcludedIds) exclusionReasons.set(filteredId, 'decision-filtered')
     for (let index = 0; index < candidates.length; index += 1) {
         const candidate = candidates[index]
         if (selectedIds.has(candidate.entry.id)) continue

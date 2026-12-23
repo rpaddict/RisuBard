@@ -125,14 +125,20 @@ import { resolveRisuBardChatSettings } from '../risubard/risuBardSettings';
 import { resolveDynamicMemorySettings } from '../risubard/dynamicMemoryBudget';
 import { requestWithProviderOutputLimit } from '../risubard/providerOutputTokenLimit';
 import {
-    buildSourceRerankInput, buildSourceRerankPool, parseSourceRerank,
-    SOURCE_RERANK_POOL_LIMIT, SOURCE_RERANK_SCHEMA, SOURCE_RERANK_SYSTEM_PROMPT,
+    buildSourceRerankInput, buildSourceRerankPoolWithLimit, parseSourceRerank,
+    SOURCE_DECISIONS_POOL_LIMIT, SOURCE_RERANK_POOL_LIMIT, SOURCE_RERANK_SCHEMA, SOURCE_RERANK_SYSTEM_PROMPT,
 } from '../risubard/historicalSourceRerank';
-import { normalizeRisuBardSourceRerankerSettings, rerankSourcesWithApi, rerankSourcesWithDecisionsApi } from '../risubard/sourceRerankerApi';
+import { normalizeRisuBardSourceRerankerSettings, rerankSourcesWithApi, rerankSourcesWithDecisionsRich } from '../risubard/sourceRerankerApi';
+import { evaluateWikiWriteGate, normalizeWikiWriteGatePolicy } from '../risubard/analysis/wikiWriteGate';
+import { isDecisionsApiConfigured } from '../risubard/decisionsClient';
+import { selectEmotionWithDecisions } from './emotionDecision';
+import { triggerPainterSceneSuggestion } from '../bardPainter/decisionSuggest';
 import { globalFetch } from '../globalApi.svelte';
 import { isLocalNetworkUrl } from '../network/localNetwork';
 import {
+    attachPrecedingTurnContext,
     buildInquiryTimeline,
+    extractDistinctiveTerms,
     findHistoricalSourceMatches,
     resolveHistoricalSourceMatchesById,
     type HistoricalSourceMatch,
@@ -448,6 +454,20 @@ async function runNarrativeConfirmation(
             ...(batchTurns ? { batchTurns } : {}),
             ...(input.historicalReanalysis ? { historicalReanalysis: true } : {}),
             ...(input.eventOnly ? { eventOnly: true } : {}),
+            ...(!input.additionalAnalysis && !input.historicalReanalysis && !batchTurns && !input.eventOnly
+                && normalizeWikiWriteGatePolicy(DBState.db.risuBardDecisionWriteGate) !== 'off'
+                && isDecisionsApiConfigured(DBState.db.risuBardSourceReranker)
+                ? {
+                    evaluateWriteGate: (gateInput, gateSignal) => evaluateWikiWriteGate({
+                        policy: normalizeWikiWriteGatePolicy(DBState.db.risuBardDecisionWriteGate),
+                        confirmedTurnText: gateInput.confirmedTurnText,
+                        recentContext: gateInput.recentContext,
+                        canonicalDocuments: gateInput.canonicalDocuments,
+                        settings: DBState.db.risuBardSourceReranker,
+                        abortSignal: gateSignal,
+                    }),
+                }
+                : {}),
             ...(input.excludeCanonicalDocumentIds ? {
                 excludeCanonicalDocumentIds:
                     input.excludeCanonicalDocumentIds,
@@ -2600,7 +2620,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                         timeoutMs: inquirySettings.risuBardInquiryTimeoutMs,
                     }
                     const historicalMatches = mergeHistoricalSourceMatches(
-                        findHistoricalSourceMatches({ ...historicalOptions, currentInput, messages: currentChat.message }),
+                        findHistoricalSourceMatches({ ...historicalOptions, currentInput, recentContext: retrievalRecentContext, messages: currentChat.message }),
                         await searchHistoricalSourceEmbeddings(currentInput, retrievalRecentContext, currentChat.message, historicalOptions),
                         inquirySettings.risuBardHistoricalSourceMatchLimit,
                     )
@@ -2623,8 +2643,10 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                                 ),
                         })
                     const loadInquiry = (semanticMatches?: readonly WikiSemanticMatch[], ranked?: {
-                        sourceMatches: readonly HistoricalSourceMatch[]
-                        rankedSourceIds: readonly string[]
+                        sourceMatches?: readonly HistoricalSourceMatch[]
+                        rankedSourceIds?: readonly string[]
+                        rankedDocumentIds?: readonly string[]
+                        preferredOpenThread?: string
                     }) => loadNarrativeInquiry({
                         contextSelection: 'auto',
                         timeline: inquiryTimeline,
@@ -2645,7 +2667,11 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                         sourceLimit:
                             inquirySettings.risuBardHistoricalSourceMatchLimit,
                         ...(ranked
-                            ? { rankedSourceIds: ranked.rankedSourceIds }
+                            ? {
+                                ...(ranked.rankedSourceIds?.length ? { rankedSourceIds: ranked.rankedSourceIds } : {}),
+                                ...(ranked.rankedDocumentIds?.length ? { rankedDocumentIds: ranked.rankedDocumentIds } : {}),
+                                ...(ranked.preferredOpenThread ? { preferredOpenThread: ranked.preferredOpenThread } : {}),
+                            }
                             : { resolveSourceMatches: resolveSources }),
                         fetchImpl: fetch,
                         createAuth: () => forageStorage.createAuth(),
@@ -2656,16 +2682,20 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                     if (inquirySettings.risuBardSourceRerank) {
                         // A model reads the candidate originals against the question; any failure keeps the scored choice.
                         try {
+                            const reranker = normalizeRisuBardSourceRerankerSettings(DBState.db.risuBardSourceReranker)
+                            const poolLimit = reranker.method === 'decisions'
+                                ? SOURCE_DECISIONS_POOL_LIMIT
+                                : SOURCE_RERANK_POOL_LIMIT
                             const known = new Set(historicalMatches.map(match => match.messageId))
-                            const pool = buildSourceRerankPool(
+                            const pool = buildSourceRerankPoolWithLimit(
+                                poolLimit,
                                 historicalMatches,
                                 await resolveSources(inquiry.evidenceRequests
                                     .filter(request => !known.has(request.messageId))
                                     .map(request => request.messageId), inquiry.evidenceRequests),
-                                findHistoricalSourceMatches({ ...historicalOptions, maximumMatches: SOURCE_RERANK_POOL_LIMIT,
-                                    currentInput, messages: currentChat.message }),
+                                findHistoricalSourceMatches({ ...historicalOptions, maximumMatches: poolLimit,
+                                    currentInput, recentContext: retrievalRecentContext, messages: currentChat.message }),
                             )
-                            const reranker = normalizeRisuBardSourceRerankerSettings(DBState.db.risuBardSourceReranker)
                             const rerankFetch = (url: string, init: { headers: Record<string, string>; body: Record<string, unknown>; abortSignal?: AbortSignal }) => globalFetch(url, {
                                 ...init,
                                 ...(isLocalNetworkUrl(url) ? { networkRoute: 'local_network' as const } : {}),
@@ -2673,36 +2703,128 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                                 logSource: 'memory',
                                 logPurpose: 'bardwiki-source-rerank',
                             })
-                            const rankedSourceIds = pool.length === 0 ? [] : reranker.method === 'reranker'
-                                ? await rerankSourcesWithApi(currentInput, pool, reranker, rerankFetch, arg.signal)
-                                : reranker.method === 'decisions'
-                                    ? await rerankSourcesWithDecisionsApi(currentInput, pool, reranker, rerankFetch, arg.signal)
-                                    : parseSourceRerank(readModelResponseText(
-                                await requestWithProviderOutputLimit({
-                                    formated: [
-                                        { role: 'system' as const, content: SOURCE_RERANK_SYSTEM_PROMPT },
-                                        { role: 'user' as const, content: buildSourceRerankInput(currentInput, pool) },
-                                    ],
-                                    useStreaming: false,
-                                    noMultiGen: true,
-                                    tools: [],
-                                    // Thinking models spend reasoning tokens from this limit; a fixed 512 cut them off before the JSON.
-                                    maxTokens: inquirySettings.risuBardAnalysisTokenLimit,
-                                    temperature: 0,
-                                    bias: {},
-                                    extractJson: '',
-                                    schema: SOURCE_RERANK_SCHEMA,
-                                    logSource: 'memory' as const,
-                                    logPurpose: 'bardwiki-source-rerank' as const,
-                                    realChatId,
-                                }, (attempt) => requestChatData(attempt, inquirySettings.risuBardModelMode, arg.signal))), pool)
-                            if (rankedSourceIds.length > 0) {
-                                inquiry = await loadInquiry(embedded.matches, {
-                                    sourceMatches: buildSourceRerankPool(
-                                        rankedSourceIds.map(id => pool.find(match => match.messageId === id)!),
+                            let rankedSourceIds: string[] = []
+                            let rankedDocumentIds: string[] = []
+                            let selectedOpenThread: string | null = null
+                            let keepIds = new Set<string>()
+                            let candidatePool = pool
+                            const wikiDocCandidates = reranker.method === 'decisions' && reranker.rerankWikiDocuments
+                                ? (inquiry.documentCandidates ?? [])
+                                : []
+                            const openThreadCandidates = reranker.method === 'decisions' && reranker.suggestOpenThreads
+                                ? (inquiry.openThreads ?? [])
+                                : []
+                            if (pool.length > 0 || wikiDocCandidates.length > 0 || openThreadCandidates.length > 0) {
+                                if (reranker.method === 'reranker') {
+                                    if (pool.length > 0) {
+                                        rankedSourceIds = await rerankSourcesWithApi(currentInput, pool, reranker, rerankFetch, arg.signal)
+                                    }
+                                }
+                                else if (reranker.method === 'decisions') {
+                                    const needKeywords = pool.length > 0
+                                        ? extractDistinctiveTerms({
+                                            candidateTexts: pool.slice(0, 16).map(match => match.content),
+                                            excludeText: currentInput,
+                                            messages: currentChat.message,
+                                            ignoreOocTurns: historicalOptions.ignoreOocTurns,
+                                            excludeRecentMessages: historicalOptions.excludeRecentMessages,
+                                            limit: 16,
+                                        })
+                                        : []
+                                    const decisionResult = await rerankSourcesWithDecisionsRich(
+                                        currentInput,
                                         pool,
-                                    ),
-                                    rankedSourceIds,
+                                        reranker,
+                                        rerankFetch,
+                                        arg.signal,
+                                        {
+                                            recentContext: retrievalRecentContext,
+                                            needKeywords,
+                                            documentCandidates: wikiDocCandidates,
+                                            openThreads: openThreadCandidates,
+                                            findSecondHopCandidates: ({ needKeyword, seedMatches, seenIds, limit }) => {
+                                                const seedTerms = extractDistinctiveTerms({
+                                                    candidateTexts: seedMatches.map(match => match.content),
+                                                    excludeText: currentInput,
+                                                    messages: currentChat.message,
+                                                    ignoreOocTurns: historicalOptions.ignoreOocTurns,
+                                                    excludeRecentMessages: historicalOptions.excludeRecentMessages,
+                                                    limit: 6,
+                                                })
+                                                const combinedTerms = [...new Set([
+                                                    ...(needKeyword ? [needKeyword] : []),
+                                                    ...seedTerms,
+                                                ])]
+                                                if (combinedTerms.length === 0) return []
+                                                return findHistoricalSourceMatches({
+                                                    ...historicalOptions,
+                                                    currentInput: `${currentInput} ${combinedTerms.join(' ')}`,
+                                                    recentContext: retrievalRecentContext,
+                                                    messages: currentChat.message,
+                                                    maximumMatches: limit,
+                                                    excludeMessageIds: seenIds,
+                                                })
+                                            },
+                                        },
+                                    )
+                                    rankedSourceIds = decisionResult.rankedIds
+                                    rankedDocumentIds = decisionResult.rankedDocumentIds
+                                    selectedOpenThread = decisionResult.selectedOpenThread
+                                    keepIds = new Set(decisionResult.keepIds)
+                                    candidatePool = decisionResult.allCandidates
+                                }
+                                else if (pool.length > 0) {
+                                    rankedSourceIds = parseSourceRerank(readModelResponseText(
+                                        await requestWithProviderOutputLimit({
+                                            formated: [
+                                                { role: 'system' as const, content: SOURCE_RERANK_SYSTEM_PROMPT },
+                                                { role: 'user' as const, content: buildSourceRerankInput(currentInput, pool) },
+                                            ],
+                                            useStreaming: false,
+                                            noMultiGen: true,
+                                            tools: [],
+                                            // Thinking models spend reasoning tokens from this limit; a fixed 512 cut them off before the JSON.
+                                            maxTokens: inquirySettings.risuBardAnalysisTokenLimit,
+                                            temperature: 0,
+                                            bias: {},
+                                            extractJson: '',
+                                            schema: SOURCE_RERANK_SCHEMA,
+                                            logSource: 'memory' as const,
+                                            logPurpose: 'bardwiki-source-rerank' as const,
+                                            realChatId,
+                                        }, (attempt) => requestChatData(attempt, inquirySettings.risuBardModelMode, arg.signal))), pool)
+                                }
+                            }
+                            if (rankedSourceIds.length > 0 || rankedDocumentIds.length > 0 || selectedOpenThread) {
+                                const rankedMatches = attachPrecedingTurnContext({
+                                    matches: rankedSourceIds
+                                        .map(id => candidatePool.find(match => match.messageId === id))
+                                        .filter((match): match is HistoricalSourceMatch => match !== undefined),
+                                    messages: currentChat.message,
+                                    ignoreOocTurns: historicalOptions.ignoreOocTurns,
+                                }).map((match) => {
+                                    if (!keepIds.has(match.messageId)) return match
+                                    const prefix = '[Must keep - do not contradict]\n'
+                                    if (match.content.startsWith(prefix)) return match
+                                    const maxBody = Math.max(1, 1_200 - prefix.length)
+                                    const body = match.content.length <= maxBody
+                                        ? match.content
+                                        : `${match.content.slice(0, maxBody - 1)}…`
+                                    return { ...match, content: `${prefix}${body}` }
+                                })
+                                inquiry = await loadInquiry(embedded.matches, {
+                                    ...(rankedMatches.length > 0 || candidatePool.length > 0
+                                        ? {
+                                            sourceMatches: buildSourceRerankPoolWithLimit(
+                                                Math.min(32, Math.max(poolLimit, rankedMatches.length + candidatePool.length)),
+                                                rankedMatches,
+                                                candidatePool,
+                                            ),
+                                        }
+                                        : {}),
+                                    ...(rankedSourceIds.length > 0 ? { rankedSourceIds } : {}),
+                                    ...(rankedDocumentIds.length > 0 ? { rankedDocumentIds } : {}),
+                                    ...(selectedOpenThread ? { preferredOpenThread: selectedOpenThread } : {}),
                                 })
                             }
                         }
@@ -4475,7 +4597,29 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                 tempEmotion.splice(0, 1)
             }
 
-            if(requestSettings.emotionProcesser === 'embedding'){
+            if(requestSettings.emotionProcesser === 'decisions' && isDecisionsApiConfigured(DBState.db.risuBardSourceReranker)){
+                try {
+                    const picked = await selectEmotionWithDecisions({
+                        replyText: result,
+                        emotionList,
+                        recentEmotions: tempEmotion.map((emo) => emo[0]),
+                        settings: DBState.db.risuBardSourceReranker,
+                        abortSignal,
+                    })
+                    const matched = picked
+                        ? currentEmotion.find((emo) => emo[0] === picked)
+                        : currentEmotion.find((emo) => emo[0] === 'neutral')
+                    if (matched) {
+                        const emos: [string, string, number] = [matched[0], matched[1], Date.now()]
+                        tempEmotion.push(emos)
+                        charemotions[currentChar.chaId] = tempEmotion
+                        CharEmotion.set(charemotions)
+                    }
+                } catch (error) {
+                    console.warn('[Emotion Decisions]', error)
+                }
+            }
+            else if(requestSettings.emotionProcesser === 'embedding'){
                 const hypaProcesser = new HypaProcesser()
                 await hypaProcesser.addText(emotionList.map((v) => 'emotion:' + v))
                 let searched = (await hypaProcesser.similaritySearchScored(result)).map((v) => {
@@ -4680,6 +4824,33 @@ export async function sendChat(chatProcessIndex = -1,arg:{
             characterId: currentChar.chaId,
             chatId: narrativeSessionChatId,
             targetMessageId: narrativeTurnToConfirm.targetMessageId,
+        })
+    }
+
+    const latestCharMessage = lastMessageIndex >= 0 ? generationScope.chat.message[lastMessageIndex] : undefined
+    const painterSuggestEnabled = Boolean(
+        generationScope.chat.bardPainter?.settings?.decisionSuggestEnabled
+        ?? currentChar.bardPainter?.settings?.decisionSuggestEnabled
+        ?? (DBState.db.bardPainterSettings as { decisionSuggestEnabled?: boolean } | undefined)?.decisionSuggestEnabled
+    )
+    if (painterSuggestEnabled
+        && latestCharMessage?.role === 'char'
+        && typeof latestCharMessage.chatId === 'string'
+        && typeof latestCharMessage.data === 'string'
+        && !abortSignal.aborted
+        && isDecisionsApiConfigured(DBState.db.risuBardSourceReranker)) {
+        const previousTurnText = generationScope.chat.message
+            .slice(Math.max(0, lastMessageIndex - 2), lastMessageIndex)
+            .map((msg) => typeof msg.data === 'string' ? msg.data : '')
+            .filter(Boolean)
+            .join('\n')
+        void triggerPainterSceneSuggestion({
+            characterId: currentChar.chaId,
+            chatId: generationScope.chat.id,
+            messageId: latestCharMessage.chatId,
+            replyText: latestCharMessage.data,
+            previousText: previousTurnText,
+            settings: DBState.db.risuBardSourceReranker,
         })
     }
 

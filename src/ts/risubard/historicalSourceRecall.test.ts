@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'vitest'
 import {
+    attachPrecedingTurnContext,
     buildInquiryTimeline,
+    extractDistinctiveTerms,
     findHistoricalSourceMatches,
+    isQuestionOnlyMessage,
     resolveHistoricalSourceMatchesById,
     type HistoricalSourceMessage,
 } from './historicalSourceRecall'
@@ -161,4 +164,92 @@ test('builds the inquiry timeline from active messages before the recent transcr
     ] })
     expect(buildInquiryTimeline(messages, 1, 3).messages.map((message) => message.chatId))
         .toEqual(['a1', 'u2', 'a2'])
+})
+
+describe('JevArchive-inspired local recall helpers', () => {
+    test('detects question-only messages and ranks answer messages ahead of past questions', () => {
+        expect(isQuestionOnlyMessage('어제 비밀 금고 비밀번호가 뭐였지? 기억나?')).toBe(true)
+        expect(isQuestionOnlyMessage('비밀 금고 비밀번호는 4829라고 적혀 있었다.')).toBe(false)
+
+        const matches = findHistoricalSourceMatches({
+            currentInput: '비밀 금고 비밀번호가 뭐였는지 떠올린다.',
+            excludeRecentMessages: 1,
+            messages: [
+                { role: 'user', chatId: 'old-ask', data: '비밀 금고 비밀번호가 뭐였지? 혹시 기억나?' },
+                { role: 'char', chatId: 'old-ans', data: '비밀 금고 비밀번호는 4829였다.' },
+                { role: 'char', chatId: 'recent', data: '현재 장면이다.' },
+                { role: 'user', chatId: 'now', data: '비밀 금고 비밀번호가 뭐였는지 떠올린다.' },
+            ],
+        })
+
+        expect(matches[0]?.messageId).toBe('old-ans')
+        expect(matches[1]?.messageId).toBe('old-ask')
+        expect(matches[0].score).toBeGreaterThan(matches[1].score * 2)
+    })
+
+    test('supports excludeMessageIds and extracts distinctive non-query keywords for second-hop lookup', () => {
+        const messages: HistoricalSourceMessage[] = [
+            { role: 'char', chatId: 'm0', data: '검은 열쇠는 시계탑 지하의 은제 상자에 보관했다.' },
+            { role: 'char', chatId: 'm1', data: '은제 상자는 루시아가 비 오는 날 건네준 유품이었다.' },
+            ...Array.from({ length: 12 }, (_, index) => ({
+                role: 'char' as const,
+                chatId: `filler-${index}`,
+                data: `평범한 마을의 일상적인 풍경 ${index}`,
+            })),
+            { role: 'char', chatId: 'recent', data: '지금은 밤이다.' },
+        ]
+        const first = findHistoricalSourceMatches({
+            currentInput: '검은 열쇠가 어디 있는지 찾는다.',
+            messages,
+            excludeRecentMessages: 1,
+        })
+        expect(first.map((match) => match.messageId)).toEqual(['m0'])
+
+        const keywords = extractDistinctiveTerms({
+            candidateTexts: first.map((match) => match.content),
+            excludeText: '검은 열쇠가 어디 있는지 찾는다.',
+            messages,
+            excludeRecentMessages: 1,
+        })
+        expect(keywords).toContain('상자')
+        expect(keywords).not.toContain('열쇠')
+
+        const second = findHistoricalSourceMatches({
+            currentInput: `검은 열쇠 ${keywords.join(' ')}`,
+            messages,
+            excludeRecentMessages: 1,
+            excludeMessageIds: new Set(['m0']),
+        })
+        expect(second.map((match) => match.messageId)).toEqual(['m1'])
+    })
+
+    test('attaches preceding turn context only to short excerpts whose neighbor is not already selected', () => {
+        const messages: HistoricalSourceMessage[] = [
+            { role: 'user', chatId: 'u0', data: '내일 자정에 북쪽 다리 아래에서 반드시 만나자고 약속해 줄래?' },
+            { role: 'char', chatId: 'a0', data: '응, 약속할게.' },
+            { role: 'user', chatId: 'u1', data: '이미 충분히 긴 설명을 시작한다.' },
+            { role: 'char', chatId: 'a1', data: '긴 원문 본문. '.repeat(40) },
+        ]
+        const enriched = attachPrecedingTurnContext({
+            matches: [
+                { messageId: 'a0', role: 'assistant', content: '응, 약속할게.', score: 5, occurredAt: 1 },
+                { messageId: 'a1', role: 'assistant', content: '긴 원문 본문. '.repeat(40), score: 4, occurredAt: 3 },
+            ],
+            messages,
+        })
+
+        expect(enriched[0]?.content).toContain('[Preceding user turn]: 내일 자정에 북쪽 다리 아래에서 반드시 만나자고 약속해 줄래?')
+        expect(enriched[0]?.content).toContain('응, 약속할게.')
+        expect(enriched[1]?.content).not.toContain('[Preceding ')
+
+        // Do not duplicate when the preceding turn is already part of the selected list.
+        const bothSelected = attachPrecedingTurnContext({
+            matches: [
+                { messageId: 'u0', role: 'user', content: '내일 자정에 북쪽 다리 아래에서 반드시 만나자고 약속해 줄래?', score: 6, occurredAt: 0 },
+                { messageId: 'a0', role: 'assistant', content: '응, 약속할게.', score: 5, occurredAt: 1 },
+            ],
+            messages,
+        })
+        expect(bothSelected[1]?.content).toBe('응, 약속할게.')
+    })
 })

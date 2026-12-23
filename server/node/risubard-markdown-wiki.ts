@@ -2566,6 +2566,8 @@ export function createMarkdownNarrativeWiki(
             }[]
             sourceLimit?: number
             rankedSourceIds?: readonly string[]
+            rankedDocumentIds?: readonly string[]
+            preferredOpenThread?: string
             timeline?: { messages: readonly { chatId: string; role: 'user' | 'char' }[] }
             tokenBudget?: {
                 target: number
@@ -2598,6 +2600,8 @@ export function createMarkdownNarrativeWiki(
                     ? {}
                     : { sourceLimit: input.sourceLimit }),
                 ...(input.rankedSourceIds ? { rankedSourceIds: input.rankedSourceIds } : {}),
+                ...(input.rankedDocumentIds ? { rankedDocumentIds: input.rankedDocumentIds } : {}),
+                ...(input.preferredOpenThread ? { preferredOpenThread: input.preferredOpenThread } : {}),
                 ...(input.tokenBudget
                     ? { tokenBudget: input.tokenBudget }
                     : {}),

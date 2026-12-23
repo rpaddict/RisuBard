@@ -12,6 +12,7 @@
     import { installBgmDj } from 'src/ts/bgm/djRunner'
     import { BGM_DJ_LIMITS } from 'src/ts/bgm/library'
     import { assistantPromptJump } from 'src/ts/risubard/assistantPrompts'
+    import { isDecisionsApiConfigured } from 'src/ts/risubard/decisionsClient'
     import { openSettings, SettingsRoute } from 'src/ts/routing'
     import { BGM_DEFAULT_PLACEMENT, clampPlayerSize, formatBgmTime, placementFromPosition, positionFromPlacement } from 'src/ts/bgm/placement'
     import SolarBoldIcon from 'src/lib/UI/Icons/SolarBoldIcon.svelte'
@@ -419,10 +420,14 @@
                     {#if set.slots.length < 2}<p class="bgm-help is-warning">{text.djNeedsSlots}</p>{/if}
                     <div class="bgm-field">
                         <span class="bgm-label">{text.djModel}</span>
-                        <SegmentedControl bind:value={() => dj.model, (value) => dj.model = value === 'model' ? 'model' : 'otherAx'} size="sm" options={[
+                        <SegmentedControl bind:value={() => dj.model, (value) => dj.model = value === 'model' ? 'model' : value === 'decisions' ? 'decisions' : 'otherAx'} size="sm" options={[
                             { value: 'otherAx', label: text.djModelSub },
                             { value: 'model', label: text.djModelMain },
+                            { value: 'decisions', label: 'Decisions' },
                         ]} />
+                        {#if dj.model === 'decisions' && !isDecisionsApiConfigured(DBState.db.risuBardSourceReranker)}
+                            <p class="bgm-help is-warning">Decisions 모델 연결이 비어 있습니다. 설정 &gt; 바드위키 &gt; 과거 원문 재순위에서 Decisions API를 먼저 설정해 주세요.</p>
+                        {/if}
                     </div>
                     <label class="bgm-field">
                         <span class="bgm-label-row"><span class="bgm-label">{text.djRecentCount}</span><span class="bgm-value">{text.countUnit.replace('{value}', String(dj.recentCount))}</span></span>

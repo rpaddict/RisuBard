@@ -1,7 +1,7 @@
 import { get_encoding } from '@dqbd/tiktoken'
 import { describe, expect, test } from 'vitest'
 import type { MarkdownWikiDocument } from './risubard-markdown-wiki'
-import { inquireMarkdownDocuments } from './risubard-markdown-inquiry'
+import { anchorRelativeStoryDates, inquireMarkdownDocuments } from './risubard-markdown-inquiry'
 import { RESOLVED_SOURCE_SCORE } from '../../src/ts/risubard/historicalSourceRecall'
 
 function document(
@@ -1645,5 +1645,101 @@ describe('inquiry timeline', () => {
         expect(earlyEvent?.content).toContain('[Story time: day 0, the start of the recorded story (16 days ago); in-story date as written: 5월 12일]')
         const original = result.sources.find((source) => source.id.startsWith('narrative-memory:source:msg-early:'))
         expect(original?.content).toContain('Original historical chat evidence (assistant, order 5, day 0, 16 days ago, 5월 12일):')
+    })
+
+    test('anchors relative Korean date words in retrieved historical excerpts using calendar or story day', () => {
+        expect(anchorRelativeStoryDates(
+            '어제 항구에서 만났고 내일 다시 오기로 했다. 3일 전의 일이다.',
+            { day: 5, precision: 'explicit', evidence: '2024-05-10', calendar: '2024-05-10' },
+        )).toBe('어제(=2024-05-09) 항구에서 만났고 내일(=2024-05-11) 다시 오기로 했다. 3일 전(=2024-05-07)의 일이다.')
+
+        // Does not double-anchor text that already carries an annotation.
+        expect(anchorRelativeStoryDates(
+            '어제(=2024-05-09) 이미 적었다.',
+            { day: 5, precision: 'explicit', evidence: '2024-05-10', calendar: '2024-05-10' },
+        )).toBe('어제(=2024-05-09) 이미 적었다.')
+
+        // Falls back to story day when calendar has no ISO date.
+        expect(anchorRelativeStoryDates(
+            '어제 잃어버린 반지를 내일 찾기로 했다.',
+            { day: 5, precision: 'explicit', evidence: '5일 차' },
+        )).toBe('어제(=day 4) 잃어버린 반지를 내일(=day 6) 찾기로 했다.')
+
+        const result = inquireMarkdownDocuments({
+            contextSelection: 'auto',
+            currentInput: '반지를 언제 잃어버렸는지 떠올린다.',
+            documents: [
+                document({
+                    id: 'ev-ring',
+                    type: 'event',
+                    title: '반지 분실 대화',
+                    relativePath: 'events/ring.md',
+                    sourceMessageIds: ['msg-ring'],
+                    retrievalMetadata: {
+                        keywords: ['반지'],
+                        storyTime: { day: 5, precision: 'explicit', evidence: '2024-05-10', calendar: '2024-05-10' },
+                    },
+                    content: '## 반지 분실 대화\n\n- 반지 분실 이야기를 나눴다.',
+                }),
+            ],
+            sourceMatches: [{
+                messageId: 'msg-ring',
+                role: 'assistant',
+                occurredAt: 10,
+                content: '어제 다리 위에서 반지를 떨어뜨렸어.',
+                score: 90,
+            }],
+        })
+        const original = result.sources.find((source) => source.id.startsWith('narrative-memory:source:msg-ring:'))
+        expect(original?.content).toContain('어제(=2024-05-09) 다리 위에서 반지를 떨어뜨렸어.')
+    })
+
+    test('exposes documentCandidates and openThreads on pass 1 and honors rankedDocumentIds and preferredOpenThread on pass 2', () => {
+        const docs = [
+            document({
+                id: 'doc-market',
+                type: 'location',
+                title: '항구 시장',
+                relativePath: 'locations/market.md',
+                content: '## 항구 시장\n\n비밀 열쇠 이야기가 잠깐 스쳐 지나간 번잡한 항구 시장이다.',
+            }),
+            document({
+                id: 'doc-lucia',
+                type: 'character',
+                title: '루시아',
+                relativePath: 'characters/lucia.md',
+                content: '## 루시아\n\n### 지식과 비밀\n\n- 루시아는 비밀 열쇠를 시계탑 지하에 숨겼다.',
+            }),
+            document({
+                id: 'arc-plot',
+                type: 'other',
+                title: '스토리 아크 플롯',
+                relativePath: 'notes/story-arc-plot.md',
+                content: '## 스토리 아크 플롯\n\n### 아크 개요\n\n- 항구 수사 시작\n\n### 미해결 줄기\n\n- 루시아가 숨긴 백작가 파산 통지서\n- 북문 야간 경비 교대 시각 확인',
+            }),
+        ]
+        const firstPass = inquireMarkdownDocuments({
+            contextSelection: 'auto',
+            currentInput: '항구 시장의 비밀 열쇠와 루시아를 떠올린다.',
+            documents: docs,
+        })
+        expect(firstPass.documentCandidates?.map((candidate) => candidate.id)).toContain('doc-lucia')
+        expect(firstPass.openThreads).toEqual([
+            '루시아가 숨긴 백작가 파산 통지서',
+            '북문 야간 경비 교대 시각 확인',
+        ])
+
+        const secondPass = inquireMarkdownDocuments({
+            contextSelection: 'auto',
+            currentInput: '항구 시장의 비밀 열쇠와 루시아를 떠올린다.',
+            documents: docs,
+            rankedDocumentIds: ['doc-lucia', 'doc-market'],
+            preferredOpenThread: '루시아가 숨긴 백작가 파산 통지서',
+        })
+        const wikiSources = secondPass.sources.filter((source) => source.id.startsWith('narrative-memory:wiki:'))
+        expect(wikiSources[0]?.id).toBe('narrative-memory:wiki:characters/lucia.md')
+        const threadSource = secondPass.sources.find((source) => source.id === 'narrative-memory:open-thread-hint')
+        expect(threadSource?.content).toContain('루시아가 숨긴 백작가 파산 통지서')
+        expect(secondPass.documentCandidates).toBeUndefined()
     })
 })

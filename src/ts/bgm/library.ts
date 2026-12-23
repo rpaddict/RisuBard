@@ -65,8 +65,8 @@ export interface BgmPlayerSettings {
 
 export interface BgmDjSettings {
     enabled: boolean
-    /** 'otherAx' is the auxiliary model slot; 'model' is the main chat model. */
-    model: 'otherAx' | 'model'
+    /** 'otherAx' is the auxiliary model slot; 'model' is the main chat model; 'decisions' uses the Decisions API. */
+    model: 'otherAx' | 'model' | 'decisions'
     /** How many recent AI replies the DJ reads. */
     recentCount: number
     /** Each reply is cut to its last this-many characters. */
@@ -95,7 +95,7 @@ export function normalizeBgmDjSettings(value: unknown): BgmDjSettings {
     const raw = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
     return {
         enabled: raw.enabled === true,
-        model: raw.model === 'model' ? 'model' : 'otherAx',
+        model: raw.model === 'model' ? 'model' : raw.model === 'decisions' ? 'decisions' : 'otherAx',
         recentCount: bounded(raw.recentCount, BGM_DJ_LIMITS.recentCount, 2),
         maxChars: bounded(raw.maxChars, BGM_DJ_LIMITS.maxChars, 1200),
         minConfidence: unit(raw.minConfidence, 0.5),

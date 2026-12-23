@@ -293,7 +293,7 @@
             </div>
         {:else}
             {@const openrouter = settings.decisionsProfiles.openrouter}
-            <p class="text-xs text-textcolor2">OpenRouter 호환 <code>/decisions</code> 요청을 보냅니다. 주소가 <code>/decisions</code>로 끝나지 않으면 자동으로 붙으며, 각 방식의 설정과 프리셋은 독립 저장됩니다.</p>
+            <p class="text-xs text-textcolor2">OpenRouter 호환 <code>/decisions</code> 및 Jev(<code>/systemone</code>) 요청을 보냅니다. 주소가 <code>/decisions</code>나 <code>/systemone</code>으로 끝나지 않으면 <code>/decisions</code>를 자동으로 붙이며, 각 방식의 설정과 프리셋은 독립 저장됩니다.</p>
             <div class="grid items-center gap-2 sm:grid-cols-[10rem_minmax(0,1fr)]">
                 <label for={`${id}-or-url`} class="text-sm text-textcolor">URL</label>
                 <TextInput id={`${id}-or-url`} bind:value={openrouter.url} placeholder="예: https://openrouter.ai/api/v1" fullwidth />
@@ -306,7 +306,33 @@
                     class="w-full rounded-md border border-darkborderc bg-transparent px-2 py-1 text-sm text-textcolor shadow-xs focus:border-borderc focus:outline-hidden focus:ring-2 focus:ring-borderc sm:w-32" />
             </div>
         {/if}
-        <p class="text-xs text-textcolor2">각 원문에 질문의 핵심 사실이 담겼는지 0~1 확률(<code>noul</code>)로 평가합니다. 최소 관련도보다 낮은 원문은 버리고, 남은 원문 중 상위 4개를 위키 문서보다 먼저 넣습니다. 엄격하게 걸러내려면 0.3~0.5를 권장합니다.</p>
+        <p class="text-xs text-textcolor2">최근 대화 맥락과 함께 후보 최대 24개 원문에 핵심 사실이 담겼는지 0~1 확률(<code>noul</code>)로 평가하고, 절대 어기면 안 되는 핵심 원문과 빠진 키워드도 같은 호출에서 함께 판정합니다. 빠진 키워드나 연쇄 근거가 필요할 때만 2차 호출을 최대 1회 추가하며, 최소 관련도 이상 원문을 위키 문서보다 먼저 넣습니다. 엄격하게 걸러내려면 0.3~0.5를 권장합니다.</p>
+        <div class="flex flex-col gap-1.5 pt-1 text-xs text-textcolor">
+            <label class="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" bind:checked={settings.rerankWikiDocuments} class="rounded border-darkborderc" />
+                <span>위키 정본/사건 문서 후보도 같은 호출에서 함께 재순위 (추가 호출 0회)</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" bind:checked={settings.suggestOpenThreads} class="rounded border-darkborderc" />
+                <span>아크 플롯 미해결 줄기(Open Threads) 중 지금 장면에 어울리는 떡밥 1개 힌트 주입</span>
+            </label>
+            <div class="grid items-center gap-2 pt-1 sm:grid-cols-[10rem_minmax(0,1fr)]">
+                <span class="text-xs text-textcolor">위키 쓰기 사전 판정</span>
+                <SelectInput
+                    value={DBState.db.risuBardDecisionWriteGate ?? 'off'}
+                    onchange={(event) => {
+                        const v = event.currentTarget.value
+                        DBState.db.risuBardDecisionWriteGate = v === 'event-only' || v === 'skip-trivial' ? v : 'off'
+                    }}
+                    ariaLabel="위키 쓰기 사전 판정"
+                    className="w-full"
+                >
+                    <OptionInput value="off">꺼짐 (항상 전체 분석)</OptionInput>
+                    <OptionInput value="event-only">정본 변화 없으면 사건만 기록 (권장)</OptionInput>
+                    <OptionInput value="skip-trivial">순수 잡담 턴 완전 생략 + 대상 정본 우선 선별</OptionInput>
+                </SelectInput>
+            </div>
+        </div>
     {/if}
 
     {#if settings.method === 'reranker' || settings.method === 'decisions'}

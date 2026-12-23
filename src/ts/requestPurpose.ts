@@ -11,6 +11,10 @@ export type RequestPurpose =
     | 'lore-builder'
     | 'bard-painter'
     | 'bard-lore-analysis'
+    | 'bard-lore-decision'
+    | 'bardwiki-write-gate'
+    | 'emotion-decision'
+    | 'bard-painter-suggest'
     | 'prompt-assistant'
     | 'character-assistant'
     | 'input-assistant'
@@ -28,6 +32,10 @@ export const requestPurposeLabels: Record<RequestPurpose, string> = {
     'lore-builder': '로어 빌더',
     'bard-painter': '바드페인터',
     'bard-lore-analysis': '그리모어 메타데이터 분석',
+    'bard-lore-decision': 'Grimoire 로어 선별 (Decisions)',
+    'bardwiki-write-gate': 'BardWiki 쓰기 사전 판정',
+    'emotion-decision': '감정 에셋 선택 (Decisions)',
+    'bard-painter-suggest': '바드페인터 장면 추천',
     'prompt-assistant': '프롬프트 비서',
     'character-assistant': '캐릭터 비서',
     'input-assistant': '인풋 도우미',

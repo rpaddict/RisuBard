@@ -352,6 +352,7 @@
     let blankMessage = $derived((message === '{{none}}' || message === '{{blank}}' || message === '') && idx === -1 && !altGreeting || isComment)
     let displayMessage = $derived(isOptimizedStreamingMessage ? rawStreamingText : message)
     let renderRawStreaming = $derived(isOptimizedStreamingMessage && streamingOptimizationMode === 'strong')
+    let messageReloadPointer = $derived($ReloadChatPointer[idx] ?? 0)
 
     function updateDisplayedMessage(){
         if(renderRawStreaming){
@@ -361,6 +362,7 @@
     }
 
     $effect.pre(() => {
+        void messageReloadPointer
         updateDisplayedMessage()
     });
 
@@ -685,7 +687,7 @@
             {language.noMessage}
         </div>
     {:else}
-        {@const chatReloadPointer = `${$ReloadGUIPointer}:${$ReloadChatPointer[idx] ?? 0}`}
+        {@const chatReloadPointer = `${$ReloadGUIPointer}:${messageReloadPointer}`}
         {@const totalLengthPointer = (idx > totalLength - 6) ? totalLength : 0}
         <!-- chatReloadPointer is not a sum: a GUI reload resets every message pointer, so GUI+1 with pointer 1→0 kept the same key and skipped the redraw. -->
 

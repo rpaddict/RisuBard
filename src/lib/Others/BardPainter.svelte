@@ -7,6 +7,7 @@
     import { formatPainterPromptText } from 'src/ts/bardPainter/prompt'
     import { painterImageSize, painterImageSizeById, painterSizeMode, painterSubjectLimit } from 'src/ts/bardPainter/types'
     import { painterSelection, painterInsertionRequest } from 'src/ts/bardPainter/selectionState'
+    import { clearPainterSceneSuggestion, painterSceneSuggestion } from 'src/ts/bardPainter/decisionSuggest'
     import { painterGalleryRequested } from 'src/ts/bardPainter/gallery'
     import { botMakerMode, CharConfigSubMenu, risuBardGalleryOpen, MobileSideBar } from 'src/ts/stores.svelte'
     import BardPainterPromptInput from './BardPainterPromptInput.svelte'
@@ -24,6 +25,7 @@
     $effect(() => { const current = session; untrack(() => void current.refreshLorePresets().catch(() => {})) })
     let data = $derived(session.data)
     let selection = $derived($painterSelection?.characterId === characterId && $painterSelection.chatId === chatId ? $painterSelection : null)
+    let sceneSuggestion = $derived($painterSceneSuggestion?.characterId === characterId && $painterSceneSuggestion.chatId === chatId ? $painterSceneSuggestion : null)
     let scene = $derived(data.anchor ?? selection?.anchor)
     // The fixed scene's text may be edited, so a new selection is judged by where it is, not by its text.
     const spot = (anchor?: { messageId: string; start: number; end: number }) => anchor ? `${anchor.messageId}:${anchor.start}:${anchor.end}` : ''
@@ -90,6 +92,21 @@
     async function useSelection() {
         if (!selection?.anchor || blocked || streaming) return
         await session.changeScene(selection.anchor)
+    }
+    async function useSuggestedScene() {
+        const suggested = sceneSuggestion
+        if (!suggested || blocked || streaming) return
+        const anchor = {
+            characterId: suggested.characterId,
+            chatId: suggested.chatId,
+            messageId: suggested.messageId,
+            start: 0,
+            end: suggested.fullText.length,
+            text: suggested.fullText,
+        }
+        clearPainterSceneSuggestion()
+        await session.changeScene(anchor)
+        await session.prepare(anchor, { instruction: data.settings.instruction, fresh: false })
     }
     function editSceneText(value: string) {
         // Plain text only: the planner reads this as the passage to illustrate.
@@ -158,6 +175,15 @@
         </header>
         {#if confirm === 'reset'}
             <div class="confirm" role="alert"><p>장면, 초안, 프롬프트 대화와 참고 삽화를 비웁니다. 생성 설정, 프리셋과 갤러리 이미지, 본문에 넣은 그림은 그대로입니다.</p><div class="row"><button type="button" class="danger" disabled={blocked || streaming} onclick={() => void resetWorkspace()}>리셋</button><button type="button" onclick={() => confirm = null}>취소</button></div></div>
+        {/if}
+        {#if sceneSuggestion}
+            <div class="confirm" role="status" data-bard-painter-suggestion>
+                <p><strong>추천 삽화 장면 ({sceneSuggestion.shotLabel}, {Math.round(sceneSuggestion.score * 100)}%)</strong><br />{sceneSuggestion.excerpt}</p>
+                <div class="row">
+                    <button type="button" disabled={blocked || streaming} onclick={() => void useSuggestedScene()}>이 장면으로 프롬프트 준비</button>
+                    <button type="button" onclick={clearPainterSceneSuggestion}>닫기</button>
+                </div>
+            </div>
         {/if}
 
         <section class="frame" aria-label="그림 틀">

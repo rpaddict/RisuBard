@@ -35,6 +35,13 @@ export function findNarrativeSessionChat<T extends { id?: string }>(
     return chats.find((chat) => chat.id === capturedId)
 }
 
+export interface NarrativeInquiryDocumentCandidate {
+    id: string
+    type: string
+    title: string
+    snippet: string
+}
+
 export interface NarrativeInquiryResponse {
     mode: 'v2-current' | 'bounded-v1-fallback'
     graphRevision: number
@@ -43,6 +50,8 @@ export interface NarrativeInquiryResponse {
     sources: ContextSource[]
     evidenceRequests: Array<{ messageId: string, eventTitle: string, documentId?: string }>
     entityCandidates: Array<{ id: string, title: string }>
+    documentCandidates?: NarrativeInquiryDocumentCandidate[]
+    openThreads?: string[]
     metrics: {
         candidateCount: number
         inspectedNodeCount: number
@@ -129,6 +138,10 @@ export async function loadNarrativeInquiry(input: {
     sourceLimit?: number
     /** Supplied sources a reranking model kept, best first; the server reads them before pages. */
     rankedSourceIds?: readonly string[]
+    /** Optional wiki document IDs judged relevant by a Decisions model, best first. */
+    rankedDocumentIds?: readonly string[]
+    /** Optional open story thread line selected by a Decisions model. */
+    preferredOpenThread?: string
     timeline?: { messages: readonly { chatId: string; role: 'user' | 'char' }[] }
     resolveSourceMatches?: (
         messageIds: readonly string[],
@@ -211,6 +224,12 @@ export async function loadNarrativeInquiry(input: {
                             ...(input.rankedSourceIds?.length
                                 ? { rankedSourceIds: input.rankedSourceIds.slice(0, 8) }
                                 : {}),
+                            ...(input.rankedDocumentIds?.length
+                                ? { rankedDocumentIds: input.rankedDocumentIds.slice(0, 16) }
+                                : {}),
+                            ...(input.preferredOpenThread?.trim()
+                                ? { preferredOpenThread: input.preferredOpenThread.trim().slice(0, 240) }
+                                : {}),
                             ...(input.timeline === undefined || input.timeline.messages.length === 0
                                 ? {}
                                 : { timeline: { messages: input.timeline.messages.slice(-96)
@@ -250,6 +269,8 @@ export async function loadNarrativeInquiry(input: {
         ], [
             'evidenceRequests',
             'entityCandidates',
+            'documentCandidates',
+            'openThreads',
         ])
         || !['v2-current', 'bounded-v1-fallback'].includes(
             String(value.mode)
@@ -411,6 +432,37 @@ export async function loadNarrativeInquiry(input: {
                     'Invalid RisuBard narrative entity candidates'
                 )
             })()
+    const documentCandidates = value.documentCandidates === undefined
+        ? undefined
+        : Array.isArray(value.documentCandidates)
+            ? value.documentCandidates.slice(0, 16).map((candidate) => {
+                if (!isRecord(candidate)
+                    || !hasExactKeys(candidate, ['id', 'type', 'title', 'snippet'])
+                    || typeof candidate.id !== 'string'
+                    || typeof candidate.type !== 'string'
+                    || typeof candidate.title !== 'string'
+                    || typeof candidate.snippet !== 'string'
+                    || candidate.id.trim().length === 0) {
+                    throw new Error('Invalid RisuBard narrative document candidate')
+                }
+                return {
+                    id: candidate.id,
+                    type: candidate.type,
+                    title: candidate.title,
+                    snippet: candidate.snippet,
+                }
+            })
+            : (() => {
+                throw new Error('Invalid RisuBard narrative document candidates')
+            })()
+    const openThreads = value.openThreads === undefined
+        ? undefined
+        : Array.isArray(value.openThreads)
+            && value.openThreads.every((entry) => typeof entry === 'string')
+            ? (value.openThreads as string[]).slice(0, 8)
+            : (() => {
+                throw new Error('Invalid RisuBard narrative open threads')
+            })()
     const suppliedSourceIds = new Set(
         (input.sourceMatches ?? []).map((match) => match.messageId)
     )
@@ -446,6 +498,8 @@ export async function loadNarrativeInquiry(input: {
         sources,
         evidenceRequests,
         entityCandidates,
+        ...(documentCandidates ? { documentCandidates } : {}),
+        ...(openThreads ? { openThreads } : {}),
         metrics: {
             candidateCount: boundedMetric(value.metrics.candidateCount, input.retrievalLimits?.candidates ?? 64),
             inspectedNodeCount: boundedMetric(

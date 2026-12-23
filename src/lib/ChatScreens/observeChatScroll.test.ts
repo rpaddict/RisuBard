@@ -85,3 +85,18 @@ test('keeps the reading anchor when a collapsing reload clamps the scroll positi
     s.container.dispatchEvent(new Event('scroll'))
     expect(s.capture).toHaveBeenCalledOnce()
 })
+
+test('does not cancel scroll anchoring on pointerdown over interactive bot controls', () => {
+    const s = setup(); s.frame(); s.capture.mockClear()
+    const closeLabel = document.createElement('label')
+    closeLabel.setAttribute('risu-btn', 'PB~PanelClose')
+    s.container.firstElementChild!.append(closeLabel)
+
+    closeLabel.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    s.grow()
+    s.resize()
+    s.frame()
+
+    expect(s.container.scrollTop).toBe(50)
+    expect(s.capture).not.toHaveBeenCalled()
+})

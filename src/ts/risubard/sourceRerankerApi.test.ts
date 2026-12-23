@@ -11,10 +11,12 @@ import {
     normalizeGoogleDecisionModel,
     normalizeRisuBardSourceRerankerSettings,
     overwriteSourceRerankerPreset,
+    parseSourceDecisionsDetails,
     parseSourceDecisionsResponse,
     parseSourceRerankerResponse,
     rerankSourcesWithApi,
     rerankSourcesWithDecisionsApi,
+    rerankSourcesWithDecisionsRich,
     saveSourceRerankerPreset,
     sourceDecisionsEndpoint,
     sourceRerankerEndpoint,
@@ -50,6 +52,8 @@ describe('source reranker API', () => {
                 decisionsProfiles: defaultRisuBardDecisionsProfiles(),
                 presets: defaultRisuBardSourceRerankerPresets(),
                 selectedPresetIds: defaultRisuBardSourceRerankerSelectedPresets(),
+                rerankWikiDocuments: true,
+                suggestOpenThreads: false,
             })
         expect(normalizeRisuBardSourceRerankerSettings({ method: 'reranker', minScore: 0 }).minScore).toBe(0)
         expect(normalizeRisuBardSourceRerankerSettings({
@@ -85,6 +89,8 @@ describe('source reranker API', () => {
     it('builds Decisions API endpoints for OpenRouter, Google, and Vertex AI', () => {
         expect(sourceDecisionsEndpoint('https://openrouter.ai/api/v1')).toBe('https://openrouter.ai/api/v1/decisions')
         expect(sourceDecisionsEndpoint('https://openrouter.ai/api/v1/decisions/')).toBe('https://openrouter.ai/api/v1/decisions')
+        expect(sourceDecisionsEndpoint('https://openrouter.ai/api/v1/systemone')).toBe('https://openrouter.ai/api/v1/systemone')
+        expect(sourceDecisionsEndpoint('https://api.typesafe.ai/v1/systemone/')).toBe('https://api.typesafe.ai/v1/systemone')
         expect(sourceDecisionsEndpoint('https://generativelanguage.googleapis.com')).toBe('https://generativelanguage.googleapis.com/v1beta/decisions')
         expect(sourceDecisionsEndpoint('https://generativelanguage.googleapis.com/v1beta')).toBe('https://generativelanguage.googleapis.com/v1beta/decisions')
 
@@ -439,5 +445,201 @@ describe('source reranker API', () => {
         })
         expect(normalized.selectedPresetIds.reranker).toBe('')
         expect(normalized.selectedPresetIds.vertex).toBe(savedVertex.id)
+    })
+
+    it('includes recent context, keep, and need questions and stays at 1 call when no second hop is needed', async () => {
+        const fetcher = vi.fn<SourceRerankerFetch>(async () => ({
+            ok: true,
+            status: 200,
+            data: {
+                answers: {
+                    s0: { type: 'noul', noul: 0.71 },
+                    s1: { type: 'noul', noul: 0.82 },
+                    s2: { type: 'noul', noul: 0.91 },
+                    s3: { type: 'noul', noul: 0.65 },
+                    keep: { type: 'choice', probabilities: { s0: 0.68, none: 0.2 } },
+                    need: { type: 'choice', probabilities: { none: 0.9, k0: 0.1 } },
+                },
+            },
+        }))
+        const base = normalizeRisuBardSourceRerankerSettings(undefined)
+        const jevSettings = {
+            ...base,
+            method: 'decisions' as const,
+            decisionsProvider: 'openrouter' as const,
+            decisionsProfiles: {
+                ...base.decisionsProfiles,
+                openrouter: {
+                    url: 'https://openrouter.ai/api/v1/systemone',
+                    key: 'jev-key',
+                    model: 'typesafe/jev-1.14',
+                    minScore: 0.3,
+                },
+            },
+        }
+        const findSecondHopCandidates = vi.fn(() => [])
+        const result = await rerankSourcesWithDecisionsRich(
+            '그거 아까 말한 대로 해줘',
+            pool,
+            jevSettings,
+            fetcher,
+            undefined,
+            {
+                recentContext: '직전 대화: 루시아는 절대 지하실 문을 열지 말라고 경고했다.',
+                needKeywords: ['지하실', '열쇠'],
+                findSecondHopCandidates,
+            },
+        )
+
+        expect(fetcher).toHaveBeenCalledTimes(1)
+        expect(findSecondHopCandidates).not.toHaveBeenCalled()
+        expect(fetcher.mock.calls[0]?.[0]).toBe('https://openrouter.ai/api/v1/systemone')
+        const sentBody = fetcher.mock.calls[0]?.[1].body as { state: string; questions: Record<string, { type: string }> }
+        expect(sentBody.state).toContain('Recent conversation context:')
+        expect(sentBody.state).toContain('루시아는 절대 지하실 문을 열지 말라고 경고했다.')
+        expect(sentBody.questions.keep?.type).toBe('choice')
+        expect(sentBody.questions.need?.type).toBe('choice')
+        // Must-keep excerpt s0 is promoted to the very front.
+        expect(result.keepIds).toEqual(['m0'])
+        expect(result.rankedIds[0]).toBe('m0')
+        expect(result.hopCount).toBe(0)
+    })
+
+    it('runs at most one conditional second hop when need keyword is chosen and merges linked evidence', async () => {
+        const extraCandidate: HistoricalSourceMatch = {
+            messageId: 'm-hop-1',
+            role: 'assistant',
+            content: '은제 상자는 루시아의 유품이었다.',
+            score: 4,
+            occurredAt: 20,
+        }
+        const fetcher = vi.fn<SourceRerankerFetch>()
+            .mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                data: {
+                    answers: {
+                        s2: { type: 'noul', noul: 0.85 },
+                        keep: { type: 'choice', probabilities: { s2: 0.52, none: 0.3 } },
+                        need: { type: 'choice', probabilities: { k0: 0.78, none: 0.15 } },
+                    },
+                },
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                data: {
+                    answers: {
+                        s0: { type: 'noul', noul: 0.93 },
+                    },
+                },
+            })
+        const base = normalizeRisuBardSourceRerankerSettings(undefined)
+        const googleSettings = {
+            ...base,
+            method: 'decisions' as const,
+            decisionsProvider: 'google' as const,
+            decisionsProfiles: {
+                ...base.decisionsProfiles,
+                google: {
+                    url: '',
+                    key: 'goog-key',
+                    model: 'gemini-decision-2',
+                    minScore: 0.3,
+                },
+            },
+        }
+
+        const result = await rerankSourcesWithDecisionsRich(
+            '검은 열쇠가 든 상자의 주인은?',
+            pool,
+            googleSettings,
+            fetcher,
+            undefined,
+            {
+                recentContext: '현재 두 사람은 시계탑 지하에 있다.',
+                needKeywords: ['상자', '시계탑'],
+                findSecondHopCandidates: ({ needKeyword }) => needKeyword === '상자' ? [extraCandidate] : [],
+            },
+        )
+
+        expect(fetcher).toHaveBeenCalledTimes(2)
+        expect(result.hopCount).toBe(1)
+        expect(result.needKeyword).toBe('상자')
+        expect(result.rankedIds).toEqual(['m2', 'm-hop-1'])
+        const secondBody = fetcher.mock.calls[1]?.[1].body as { input: string }
+        expect(secondBody.input).toContain('Already found earlier records')
+        expect(secondBody.input).toContain('상자')
+    })
+
+    it('falls back to noul-only questions if a custom endpoint rejects choice questions with 422', async () => {
+        const fetcher = vi.fn<SourceRerankerFetch>()
+            .mockResolvedValueOnce({ ok: false, status: 422, data: { error: 'choice unsupported' } })
+            .mockResolvedValueOnce({ ok: true, status: 200, data: { answers: { s3: { type: 'noul', noul: 0.88 } } } })
+        const base = normalizeRisuBardSourceRerankerSettings(undefined)
+        const openRouterSettings = {
+            ...base,
+            method: 'decisions' as const,
+            decisionsProvider: 'openrouter' as const,
+            decisionsProfiles: {
+                ...base.decisionsProfiles,
+                openrouter: { url: 'https://openrouter.ai/api/v1', key: 'k', model: 'google/gemini-decision-2', minScore: 0.3 },
+            },
+        }
+
+        const parsed = parseSourceDecisionsDetails({ answers: { s1: { noul: 0.6 }, keep: { choice: 's1', confidence: 0.6 } } }, pool, 0.3)
+        expect(parsed.keepIds).toEqual(['m1'])
+
+        const result = await rerankSourcesWithDecisionsRich('question', pool, openRouterSettings, fetcher)
+        expect(fetcher).toHaveBeenCalledTimes(2)
+        const retryQuestions = (fetcher.mock.calls[1]?.[1].body as { questions: Record<string, unknown> }).questions
+        expect(retryQuestions.keep).toBeUndefined()
+        expect(result.rankedIds).toEqual(['m3'])
+    })
+
+    it('piggybacks wiki document candidate reranking and open thread selection onto the first Decisions call', async () => {
+        const fetcher = vi.fn<SourceRerankerFetch>(async () => ({
+            ok: true,
+            status: 200,
+            data: {
+                answers: {
+                    s1: { type: 'noul', noul: 0.75 },
+                    w0: { type: 'noul', noul: 0.2 },
+                    w1: { type: 'noul', noul: 0.92 },
+                    w2: { type: 'noul', noul: 0.64 },
+                    keep: { type: 'choice', probabilities: { none: 0.8 } },
+                    thread: { type: 'choice', probabilities: { t1: 0.72, none: 0.2 } },
+                },
+            },
+        }))
+        const base = normalizeRisuBardSourceRerankerSettings(undefined)
+        const googleSettings = {
+            ...base,
+            method: 'decisions' as const,
+            decisionsProvider: 'google' as const,
+            decisionsProfiles: {
+                ...base.decisionsProfiles,
+                google: { url: '', key: 'k', model: 'gemini-decision-2', minScore: 0.3 },
+            },
+        }
+        const docs = [
+            { id: 'doc-noise', type: 'location', title: '시장', snippet: '평범한 시장이다.' },
+            { id: 'doc-hero', type: 'character', title: '루시아', snippet: '열쇠를 숨긴 인물.' },
+            { id: 'doc-ev', type: 'event', title: '지하실 사건', snippet: '지하실 봉인을 발견했다.' },
+        ]
+        const threads = ['북문 야간 경비 교대 시간 확인', '루시아가 숨긴 백작가 파산 통지서']
+
+        const result = await rerankSourcesWithDecisionsRich(
+            '루시아가 무슨 비밀을 숨기고 있지?',
+            pool,
+            googleSettings,
+            fetcher,
+            undefined,
+            { documentCandidates: docs, openThreads: threads },
+        )
+
+        expect(fetcher).toHaveBeenCalledTimes(1)
+        expect(result.rankedDocumentIds).toEqual(['doc-hero', 'doc-ev'])
+        expect(result.selectedOpenThread).toBe('루시아가 숨긴 백작가 파산 통지서')
     })
 })

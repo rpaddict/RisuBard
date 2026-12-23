@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { buildDjMessages, collectRecentResponses, judgeDjDecision, parseDjResponse } from './autoDj'
+import {
+    buildDjDecisionsRequest,
+    buildDjMessages,
+    collectRecentResponses,
+    judgeDjDecision,
+    parseDjDecisionsResponse,
+    parseDjResponse,
+} from './autoDj'
 import { normalizeBgmDjSettings, type BgmSlot } from './library'
 // The default text lives in its own module; importing the assistant prompt registry here would pull in the app database.
 import { BGM_DJ_SYSTEM_PROMPT } from './djPrompt'
@@ -83,5 +90,30 @@ describe('normalizeBgmDjSettings', () => {
             enabled: false, model: 'otherAx', recentCount: 2, maxChars: 1200, minConfidence: 0.5, minDwellSec: 20, manualHoldTurns: 2, showRequestStatus: false,
         })
         expect(normalizeBgmDjSettings({ model: 'model', recentCount: 99, maxChars: 5, minConfidence: -1 })).toMatchObject({ model: 'model', recentCount: 10, maxChars: 200, minConfidence: 0 })
+        expect(normalizeBgmDjSettings({ model: 'decisions' }).model).toBe('decisions')
+    })
+})
+
+describe('BGM DJ Decisions mode', () => {
+    it('builds a single choice question over slots + keep and parses picked slot with confidence', () => {
+        const req = buildDjDecisionsRequest({
+            slots,
+            currentSlotId: 'slot_day',
+            recentResponses: ['칼날이 부딪히며 불꽃이 튀었다.'],
+            userInput: '방패를 들어 막아낸다!',
+        })
+        expect(req.context).toContain('Current BGM slot: 일상 (mood)')
+        expect(req.questions.slot.type).toBe('choice')
+        if (req.questions.slot.type === 'choice') {
+            expect(Object.keys(req.questions.slot.criteria)).toEqual(['s0', 's1', 's2', 'keep'])
+        }
+
+        expect(parseDjDecisionsResponse({
+            slot: { type: 'choice', probabilities: { s1: 0.84, keep: 0.12 } },
+        }, slots, 'slot_day')).toEqual({ slotId: 'slot_fight', confidence: 0.84 })
+
+        expect(parseDjDecisionsResponse({
+            slot: { type: 'choice', probabilities: { keep: 0.78, s1: 0.15 } },
+        }, slots, 'slot_day')).toEqual({ slotId: 'slot_day', confidence: 0.78 })
     })
 })

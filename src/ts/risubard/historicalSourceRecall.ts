@@ -3,6 +3,9 @@ import { oocTurnIndices } from './oocTurns'
 const MAX_SOURCE_MATCHES = 32
 const DEFAULT_SOURCE_MATCHES = 8
 const MAX_SOURCE_EXCERPT_CHARACTERS = 1_200
+const QUESTION_ONLY_SCORE_MULTIPLIER = 0.25
+const SHORT_EXCERPT_CONTEXT_THRESHOLD = 320
+const MAX_PRECEDING_CONTEXT_CHARACTERS = 280
 
 const QUERY_STOPWORDS = new Set([
     '그는', '그녀는', '그들은', '나는', '우리는', '이것', '그것', '저것',
@@ -16,12 +19,17 @@ const QUERY_STOPWORDS = new Set([
 
 const KOREAN_QUERY_SUFFIXES = [
     '하려다가', '하려고', '하려다', '했다가', '되었던', '이었다',
-    '들에게', '들에서', '들로', '들을', '들은', '들이',
-    '했던', '하던', '했다', '한다', '하는', '하며', '하고',
-    '에서', '에게', '까지', '부터', '처럼', '보다', '으로',
+    '에게서', '한테서', '들에게', '들에서', '들로', '들을', '들은', '들이',
+    '했던', '하던', '했다', '한다', '하는', '하며', '하고', '이랑', '한테', '께서',
+    '에서', '에게', '까지', '부터', '처럼', '보다', '으로', '만큼', '밖에', '조차', '마저',
     '거나', '면서', '지만', '는데', '던', '고',
-    '은', '는', '이', '가', '을', '를', '와', '과', '의', '에', '로', '들',
+    '은', '는', '이', '가', '을', '를', '와', '과', '의', '에', '로', '도', '만', '랑', '들',
 ] as const
+
+const CONVERSATIONAL_PREDICATE_PATTERN =
+    /(?:했어|였어|었어|았어|왔어|갔어|됐어|줬어|봤어|났어|겠어|있어|없어|같아|잖아|거든|는데|지만|해서|라서|니까|을까|일까|인가|는지|나요|어요|아요|해요|세요|네요|군요|거든|다던|라고|냐고|자고)$/u
+
+const RECENT_CONTEXT_TERM_WEIGHT_MULTIPLIER = 0.55
 
 export interface HistoricalSourceMessage {
     role?: unknown
@@ -205,18 +213,132 @@ function centeredExcerpt(
     return `${leading}${content.slice(start, start + bodyLength)}${trailing}`
 }
 
+export function isQuestionOnlyMessage(text: string): boolean {
+    const sentences = text
+        .split(/(?<=[.!?。…~]["”'’)\]]*)\s+|\n+/u)
+        .map((sentence) => sentence.trim())
+        .filter((sentence) => sentence.replace(/[^\p{L}\p{N}]/gu, '').length >= 2)
+    if (sentences.length === 0) return false
+    const questionCount = sentences.filter((sentence) => /[?？]["”'’)\]]*$/u.test(sentence)).length
+    return questionCount > 0 && questionCount >= sentences.length * 0.6
+}
+
+export function extractDistinctiveTerms(input: {
+    candidateTexts: readonly string[]
+    excludeText: string
+    messages: readonly HistoricalSourceMessage[]
+    ignoreOocTurns?: boolean
+    excludeRecentMessages?: number
+    limit?: number
+}): string[] {
+    const limit = Math.max(0, Math.min(25, input.limit ?? 16))
+    if (limit === 0 || input.candidateTexts.length === 0) return []
+    const excluded = new Set(queryTerms(input.excludeText.slice(0, 4_096)))
+    const candidateTerms = new Set<string>()
+    for (const text of input.candidateTexts) {
+        for (const term of queryTerms(text.slice(0, 2_000))) {
+            if (!excluded.has(term)
+                && term.length >= 2
+                && !CONVERSATIONAL_PREDICATE_PATTERN.test(term)) {
+                candidateTerms.add(term)
+            }
+        }
+    }
+    if (candidateTerms.size === 0) return []
+    const historical = eligibleHistoricalSources(
+        input.messages,
+        input.ignoreOocTurns !== false,
+        input.excludeRecentMessages,
+    ).map(({ message }) => normalized(message.data as string))
+    if (historical.length === 0) return []
+    const maxDocumentFrequency = Math.max(3, Math.floor(historical.length * 0.12))
+    const linked: Array<{ term: string; df: number }> = []
+    const single: Array<{ term: string; df: number }> = []
+    for (const term of candidateTerms) {
+        let df = 0
+        for (const content of historical) {
+            if (content.includes(term)) {
+                df += 1
+                if (df > maxDocumentFrequency) break
+            }
+        }
+        if (df >= 2 && df <= maxDocumentFrequency) {
+            linked.push({ term, df })
+        }
+        else if (df === 1) {
+            single.push({ term, df })
+        }
+    }
+    const ranked = linked.length > 0 ? linked : single
+    return ranked
+        .sort((left, right) => left.df - right.df || right.term.length - left.term.length || left.term.localeCompare(right.term))
+        .slice(0, limit)
+        .map((entry) => entry.term)
+}
+
+export function attachPrecedingTurnContext(input: {
+    matches: readonly HistoricalSourceMatch[]
+    messages: readonly HistoricalSourceMessage[]
+    ignoreOocTurns?: boolean
+}): HistoricalSourceMatch[] {
+    if (input.matches.length === 0 || input.messages.length === 0) return [...input.matches]
+    const excluded = oocTurnIndices(input.messages, input.ignoreOocTurns !== false)
+    const selectedIds = new Set(input.matches.map((match) => match.messageId))
+    return input.matches.map((match) => {
+        if (match.content.length >= SHORT_EXCERPT_CONTEXT_THRESHOLD
+            || match.occurredAt <= 0
+            || match.content.startsWith('[Preceding ')) {
+            return match
+        }
+        for (let index = match.occurredAt - 1; index >= 0; index -= 1) {
+            if (excluded.has(index)) continue
+            const candidate = input.messages[index]
+            if (!candidate
+                || (candidate.role !== 'user' && candidate.role !== 'char')
+                || typeof candidate.data !== 'string'
+                || candidate.isComment
+                || candidate.disabled) {
+                continue
+            }
+            if (typeof candidate.chatId === 'string' && selectedIds.has(candidate.chatId)) {
+                return match
+            }
+            const trimmed = candidate.data.trim()
+            if (!trimmed) continue
+            const snippet = trimmed.length <= MAX_PRECEDING_CONTEXT_CHARACTERS
+                ? trimmed
+                : `…${trimmed.slice(-(MAX_PRECEDING_CONTEXT_CHARACTERS - 1))}`
+            const prevRole = candidate.role === 'user' ? 'user' : 'assistant'
+            return {
+                ...match,
+                content: `[Preceding ${prevRole} turn]: ${snippet}\n${match.content}`,
+            }
+        }
+        return match
+    })
+}
+
 export function findHistoricalSourceMatches(input: {
     ignoreOocTurns?: boolean
     currentInput: string
+    recentContext?: string
     messages: readonly HistoricalSourceMessage[]
     excludeRecentMessages?: number
     maximumMatches?: number
+    excludeMessageIds?: ReadonlySet<string>
 }): HistoricalSourceMatch[] {
     const maximumMatches = Number.isSafeInteger(input.maximumMatches)
         ? Math.max(0, Math.min(MAX_SOURCE_MATCHES, input.maximumMatches as number))
         : DEFAULT_SOURCE_MATCHES
     if (maximumMatches === 0) return []
-    const terms = queryTerms(input.currentInput.slice(0, 4_096))
+    const primaryTerms = queryTerms(input.currentInput.slice(0, 4_096))
+    const primarySet = new Set(primaryTerms)
+    const contextTerms = input.recentContext
+        ? queryTerms(input.recentContext.slice(-1_200))
+            .filter((term) => !primarySet.has(term) && !CONVERSATIONAL_PREDICATE_PATTERN.test(term))
+            .slice(0, 10)
+        : []
+    const terms = [...primaryTerms, ...contextTerms]
     if (terms.length === 0) return []
     const allBeforeBoundary = input.messages.findLastIndex((message) =>
         message.disabled === 'allBefore')
@@ -227,6 +349,7 @@ export function findHistoricalSourceMatches(input: {
             || typeof message.data !== 'string'
             || typeof message.chatId !== 'string'
             || message.chatId.trim().length === 0
+            || input.excludeMessageIds?.has(message.chatId)
             || message.isComment
             || message.disabled) return []
         return [{
@@ -250,9 +373,10 @@ export function findHistoricalSourceMatches(input: {
     const termWeights = new Map(terms.map((term) => {
         const documentFrequency = historical.reduce((count, message) =>
             count + Number(message.normalizedContent.includes(term)), 0)
-        return [term, Math.log(1 + (
+        const idf = Math.log(1 + (
             historical.length - documentFrequency + 0.5
-        ) / (documentFrequency + 0.5))] as const
+        ) / (documentFrequency + 0.5))
+        return [term, primarySet.has(term) ? idf : idf * RECENT_CONTEXT_TERM_WEIGHT_MULTIPLIER] as const
     }))
 
     return historical.flatMap((message) => {
@@ -262,8 +386,11 @@ export function findHistoricalSourceMatches(input: {
         const orderedTerms = matchedTerms.sort((left, right) =>
             (termWeights.get(right) ?? 0) - (termWeights.get(left) ?? 0)
             || right.length - left.length)
-        const score = orderedTerms.reduce((total, term) =>
+        const baseScore = orderedTerms.reduce((total, term) =>
             total + (termWeights.get(term) ?? 0), 0)
+        const score = isQuestionOnlyMessage(message.content)
+            ? baseScore * QUESTION_ONLY_SCORE_MULTIPLIER
+            : baseScore
         return [{
             messageId: message.messageId,
             role: message.role,

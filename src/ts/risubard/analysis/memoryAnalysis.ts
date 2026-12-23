@@ -276,6 +276,15 @@ export interface MemoryAnalysisInput {
     historicalReanalysis?: boolean
     /** Backfill only the turn's event from prior events and earlier messages without touching canonical documents. */
     eventOnly?: boolean
+    /** Optional Decisions pre-gate for automatic single-turn writes (not serialized into recovery hashes). */
+    evaluateWriteGate?: (
+        input: {
+            confirmedTurnText: string
+            recentContext: string
+            canonicalDocuments: readonly { id: string; type: string; title: string }[]
+        },
+        signal?: AbortSignal,
+    ) => Promise<{ action: 'full' | 'event-only' | 'skip-all'; priorityDocumentIds: string[] }>
     excludeCanonicalDocumentIds?: readonly string[]
     previousCanonicalReceipt?: CanonicalTurnReceipt
     rebootTurns?: readonly {
@@ -579,6 +588,9 @@ function snapshotInput(value: MemoryAnalysisInput): MemoryAnalysisInput {
         ...(value.eventOnly === undefined
             ? []
             : ['eventOnly']),
+        ...(value.evaluateWriteGate === undefined
+            ? []
+            : ['evaluateWriteGate']),
         ...(value.excludeCanonicalDocumentIds === undefined
             ? []
             : ['excludeCanonicalDocumentIds']),
@@ -1301,6 +1313,54 @@ export function createMemoryAnalysisRunner(
                 }
             }
             // Same-input dispositions apply only while document hashes still match.
+            let writeGatePriorityIds: string[] = []
+            if (!turnGroups
+                && !snapshot.historicalReanalysis
+                && !snapshot.additionalAnalysis
+                && !snapshot.eventOnly
+                && typeof input.evaluateWriteGate === 'function') {
+                try {
+                    const activeCanonRefs = documents
+                        .filter((document) =>
+                            document.type !== 'event'
+                            && !excludedDocumentIds.has(document.id)
+                            && !isStoryArcCandidate(document)
+                            && !isStoryArcChapterTitle(document.title))
+                        .slice(0, 24)
+                        .map((document) => ({ id: document.id, type: document.type, title: document.title }))
+                    const confirmedTurnText = snapshot.messages
+                        .map((message) => `[${message.role}] ${message.content}`)
+                        .join('\n\n')
+                    const recentContextText = contextMessages
+                        .slice(-6)
+                        .map((message) => `[${message.role}] ${message.content}`)
+                        .join('\n\n')
+                    const gateResult = await input.evaluateWriteGate({
+                        confirmedTurnText,
+                        recentContext: recentContextText,
+                        canonicalDocuments: activeCanonRefs,
+                    }, signal)
+                    if (gateResult.action === 'skip-all') {
+                        return emptyNativeState({
+                            sourceMessageIds,
+                            eventIds: [],
+                            changes: [],
+                            warnings: ['Decisions 사전 판정: 기록할 서사 변화가 없어 분석을 생략했습니다.'],
+                            recordedAt: new Date().toISOString(),
+                        })
+                    }
+                    if (gateResult.action === 'event-only') {
+                        snapshot.eventOnly = true
+                    }
+                    else if (gateResult.priorityDocumentIds.length > 0) {
+                        writeGatePriorityIds = gateResult.priorityDocumentIds
+                    }
+                }
+                catch (error) {
+                    if (signal?.aborted) throw error
+                    // Best-effort gate: fall back to normal full analysis.
+                }
+            }
             const deferred = documentsLoaded ? (previous?.recovery?.deferred ?? []).filter((entry) => {
                 const document = documents.find((document) => entry.documentId
                     ? document.id === entry.documentId
@@ -1396,6 +1456,21 @@ export function createMemoryAnalysisRunner(
             if (!snapshot.eventOnly && inquiry.sources.length === 0) {
                 // Lookup unavailable or empty: keep documents named in the turn.
                 candidateDocuments = documentsNamedIn(analysisQuery, documents, excludedDocumentIds)
+            }
+            if (!snapshot.eventOnly && writeGatePriorityIds.length > 0) {
+                const priorityDocs = writeGatePriorityIds
+                    .map((id) => documents.find((document) =>
+                        document.id === id
+                        && document.type !== 'event'
+                        && !excludedDocumentIds.has(document.id)))
+                    .filter((document): document is LoadedCanonicalDocument => document !== undefined)
+                if (priorityDocs.length > 0) {
+                    const seenIds = new Set(priorityDocs.map((document) => document.id))
+                    candidateDocuments = [
+                        ...priorityDocs,
+                        ...candidateDocuments.filter((document) => !seenIds.has(document.id)),
+                    ]
+                }
             }
             const completeCanonicalDocuments = () => {
                 let remaining = COMPLETE_CANONICAL_TOKEN_BUDGET

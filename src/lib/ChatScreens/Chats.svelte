@@ -142,16 +142,17 @@
             const isRerollTarget = i === lastRealCharIdx;
             const activeStreamingMessage = i === activeStreamingIndex && message.role === 'char';
             const turnNumber = turnNavigation.turnByMessageIndex.get(i)
-            // Keep the reading DOM alive through final text and receipt updates.
-            // Reloads, swipes and structural changes still replace the message.
+            // Keep the reading DOM alive through final text, receipt, and reload updates.
+            // Swipes and structural changes still replace the message.
             const preserveReadingPosition = DBState.db.preserveChatScrollPosition === true;
             const hashMessageData = activeStreamingMessage || preserveReadingPosition ? '' : message.data;
             const hashMemoryState = preserveReadingPosition ? '' : (message.risubardMemoryConfirmed ?? false).toString() + JSON.stringify(message.risubardCanonicalReceipt ?? null);
+            const hashReloadPointer = preserveReadingPosition ? '' : reloadPointer.toString();
             const hashRenderContext = preserveReadingPosition
                 ? JSON.stringify([currentCharacter.chaId, currentChat?.id || currentCharacter.chatPage, message.role, message.isComment])
                 : '';
             // Becoming an older reply only changes controls, not the reading DOM.
-            let hashd = hashRenderContext + hashMessageData + (message.chatId ?? '') + i.toString() + messageLargePortrait.toString() + message.disabled?.toString() + reloadPointer.toString() + (message.swipeId ?? 0).toString() + (message.swipes?.length ?? 0).toString() + (turnNumber ?? 0).toString() + hashMemoryState;
+            let hashd = hashRenderContext + hashMessageData + (message.chatId ?? '') + i.toString() + messageLargePortrait.toString() + message.disabled?.toString() + hashReloadPointer + (message.swipeId ?? 0).toString() + (message.swipes?.length ?? 0).toString() + (turnNumber ?? 0).toString() + hashMemoryState;
             const currentHash = hashCode(hashd);
             currentHashes.add(currentHash);
             const swipes = message.swipes;

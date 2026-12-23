@@ -65,6 +65,8 @@
         stopBardLoreAnalysisJob,
         type BardLoreAnalysisJobTarget,
     } from 'src/ts/lorebook/bardLoreAnalysisRunner.svelte'
+    import { classifyBardLoreEntriesWithDecisions } from 'src/ts/lorebook/bardLoreDecisionFilter'
+    import { isDecisionsApiConfigured } from 'src/ts/risubard/decisionsClient'
 
     interface Props {
         /** Owner of the saved run. Analysis keeps running for it after this panel closes. */
@@ -93,6 +95,51 @@
         onAnalysisRunChange = () => {},
     }: Props = $props()
     let open = $state(false)
+    let fastClassifying = $state(false)
+    let fastClassifyProgress = $state('')
+
+    async function runDecisionsFastClassify() {
+        if (fastClassifying || analyzing) return
+        if (!isDecisionsApiConfigured(DBState.db.risuBardSourceReranker)) {
+            error = 'Decisions API가 설정되지 않았습니다. 설정 > 바드위키 > 과거 원문 재순위에서 먼저 설정해 주세요.'
+            return
+        }
+        const targets = entries.filter((entry) => selectedTargetIds.has(entry.id))
+        if (targets.length === 0) return
+        fastClassifying = true
+        fastClassifyProgress = `0/${targets.length}`
+        error = ''
+        try {
+            const classified = await classifyBardLoreEntriesWithDecisions({
+                entries: targets,
+                settings: DBState.db.risuBardSourceReranker,
+                onProgress: (done, total) => { fastClassifyProgress = `${done}/${total}` },
+            })
+            const byId = new Map(classified.map((item) => [item.id, item]))
+            const nextEntries = entries.map((entry) => {
+                const hit = byId.get(entry.id)
+                if (!hit) return entry
+                return {
+                    ...entry,
+                    bard: {
+                        ...entry.bard,
+                        kind: hit.kind,
+                        activation: hit.activation,
+                        injection: hit.injection,
+                    },
+                }
+            })
+            onChange(nextEntries)
+            notifySuccess(`Decisions 빠른 분류로 ${classified.length}개 로어 항목의 종류/활성화/주입 방식을 업데이트했습니다.`)
+        }
+        catch (cause) {
+            error = cause instanceof Error ? cause.message : String(cause)
+        }
+        finally {
+            fastClassifying = false
+            fastClassifyProgress = ''
+        }
+    }
     let helpOpen = $state(false)
     let promptPresetOpen = $state(false)
     let dialogElement = $state<HTMLElement | null>(null)
@@ -818,6 +865,13 @@
                 use:tooltip={language.lorebookWorkspace.bardAnalysisRecommendHelp} onclick={applyRecommendedSettings}>
                 <SolarIcon src={magicWandIcon} name="magic-wand-bold" size="1rem" />
                 <span>{language.lorebookWorkspace.bardAnalysisRecommend}</span>
+            </button>
+            <button type="button" data-bard-lore-analysis-decisions-classify
+                disabled={planning || analyzing || fastClassifying || selectedTargetIds.size === 0}
+                use:tooltip={'생성형 LLM 없이 Decisions 모델로 선택한 로어의 종류, 활성화, 주입 방식을 초고속 1차 분류합니다.'}
+                onclick={runDecisionsFastClassify}>
+                <SolarIcon src={magicWandIcon} name="magic-wand-bold" size="1rem" />
+                <span>{fastClassifying ? `빠른 분류 중 (${fastClassifyProgress})` : 'Decisions 빠른 분류'}</span>
             </button>
         </div>
     {/snippet}

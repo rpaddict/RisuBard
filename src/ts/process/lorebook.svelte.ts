@@ -19,8 +19,10 @@ import {
     resolveLorebookMatchingMode,
     type LorebookMatchingMode,
 } from './lorebookMatching';
-import { BardLoreBudgetError, selectBardLoreEntries } from '../lorebook/bardLoreRetrieval';
+import { BardLoreBudgetError, collectBardLoreDecisionCandidates, selectBardLoreEntries } from '../lorebook/bardLoreRetrieval';
 import { createBardLoreSettings, materializeBardLoreEntries, type BardLoreEntry } from '../lorebook/bardLore';
+import { scoreBardLoreCandidatesWithDecisions } from '../lorebook/bardLoreDecisionFilter';
+import { isDecisionsApiConfigured } from '../risubard/decisionsClient';
 import type { RequestInjectionKind } from '../status/requestStatus';
 
 export function addLorebook(type:number) {
@@ -137,6 +139,28 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
                 break
             }
         }
+        let decisionScores: Map<string, number> | undefined
+        if (bardSettings.decisionFilterEnabled && isDecisionsApiConfigured(DBState.db.risuBardSourceReranker)) {
+            const decisionCandidates = collectBardLoreDecisionCandidates({
+                query,
+                priorityQuery,
+                entries: bardEntries,
+                settings: bardSettings,
+            })
+            if (decisionCandidates.length > 0) {
+                try {
+                    decisionScores = await scoreBardLoreCandidatesWithDecisions({
+                        query,
+                        priorityQuery,
+                        candidates: decisionCandidates,
+                        settings: DBState.db.risuBardSourceReranker,
+                    })
+                }
+                catch (error) {
+                    console.warn('Grimoire Decisions filter skipped', error)
+                }
+            }
+        }
         const selection = selectBardLoreEntries({
             query,
             priorityQuery,
@@ -145,6 +169,7 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
             tokenCounts,
             settings: bardSettings,
             scopeAliases: [char.name],
+            ...(decisionScores ? { decisionScores } : {}),
         })
         bardMatchLog.push({
             prompt: selection.plan.query,

@@ -119,6 +119,9 @@ export interface BardLoreSettings {
     linkScoreDecay: number
     minimumTermLength: number
     cjkPartialMatching: boolean
+    decisionFilterEnabled?: boolean
+    decisionFilterMinScore?: number
+    decisionFilterMaxCandidates?: number
     fieldWeights: {
         name: number
         keys: number
@@ -168,6 +171,9 @@ export const bardLoreDefaultPreset: Readonly<BardLoreSettings> = {
     linkScoreDecay: 0.5,
     minimumTermLength: 2,
     cjkPartialMatching: true,
+    decisionFilterEnabled: false,
+    decisionFilterMinScore: 0.35,
+    decisionFilterMaxCandidates: 24,
     fieldWeights: {
         name: 2,
         keys: 3,
@@ -269,6 +275,9 @@ export function createBardLoreSettings(input: BardLoreSettingsInput = {}): BardL
         linkScoreDecay: nonNegative(input.linkScoreDecay, defaults.linkScoreDecay),
         minimumTermLength: nonNegativeInteger(input.minimumTermLength, defaults.minimumTermLength),
         cjkPartialMatching: input.cjkPartialMatching ?? defaults.cjkPartialMatching,
+        decisionFilterEnabled: input.decisionFilterEnabled === true,
+        decisionFilterMinScore: Math.min(1, nonNegative(input.decisionFilterMinScore, defaults.decisionFilterMinScore ?? 0.35)),
+        decisionFilterMaxCandidates: Math.min(40, Math.max(4, nonNegativeInteger(input.decisionFilterMaxCandidates, defaults.decisionFilterMaxCandidates ?? 24))),
         fieldWeights: {
             name: nonNegative(input.fieldWeights?.name, defaults.fieldWeights.name),
             keys: nonNegative(input.fieldWeights?.keys, defaults.fieldWeights.keys),
