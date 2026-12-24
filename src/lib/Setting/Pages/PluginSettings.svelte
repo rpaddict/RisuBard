@@ -642,6 +642,7 @@
     <div class="flex flex-col gap-4">
         <div class="plugin-trust-card">
             <CheckInput
+                className="min-w-0 w-full max-w-full"
                 check={permissionTrusted}
                 name={language.pluginPermissionTrustLabel}
                 onChange={(next) => { void togglePluginTrust(next) }}
