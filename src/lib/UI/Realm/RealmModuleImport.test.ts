@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({ download: vi.fn(), import: vi.fn(), character:
 vi.mock('src/ts/realm/protonModule', async importOriginal => ({
     ...await importOriginal<typeof import('src/ts/realm/protonModule')>(), downloadProtonModule: mocks.download,
 }))
-vi.mock('src/ts/process/modules', () => ({ importRisum: mocks.import }))
+vi.mock('src/ts/process/modules', () => ({ importModuleBytes: mocks.import }))
 vi.mock('src/ts/stores.svelte', () => ({ DBState: { db: { language: 'ko', hideAllImages: true } } }))
 vi.mock('src/lang', () => ({ language: { popularityLevelDesc: '', popularityLevel: '{}' } }))
 vi.mock('src/ts/alert', () => ({ alertConfirm: vi.fn(), alertInput: vi.fn(), alertNormal: vi.fn(), notifyInfo: vi.fn() }))
@@ -38,11 +38,11 @@ describe('Realm module button', () => {
     })
     it('downloads only on click, imports once, and reports completion', async () => {
         const data = new Uint8Array([111, 0])
-        mocks.download.mockResolvedValue({ kind: 'file', data })
+        mocks.download.mockResolvedValue({ kind: 'file', name: 'module.risum', data })
         await render()
         expect(mocks.download).not.toHaveBeenCalled()
         button('모듈 가져오기')!.click()
-        await vi.waitFor(() => expect(mocks.import).toHaveBeenCalledWith(data))
+        await vi.waitFor(() => expect(mocks.import).toHaveBeenCalledWith({ name: 'module.risum', data }))
         await tick()
         expect(document.body.textContent).toContain('모듈을 가져왔습니다')
         expect(button('모듈 가져오기')!.disabled).toBe(true)
@@ -68,19 +68,20 @@ describe('Realm module button', () => {
         await vi.waitFor(() => expect(button('모듈 가져오기')?.disabled).toBe(false))
         expect(document.body.textContent).toContain('Test bot')
     })
-    it('lists folder entries, imports the selected file, and keeps other files available', async () => {
+    it('lists folder entries, imports the selected file (including module .charx), and keeps other files available', async () => {
+        const charxData = new Uint8Array([80, 75, 3, 4])
         mocks.download.mockResolvedValueOnce({ kind: 'folder', uid: 'root', name: 'Modules', entries: [
             { uid: 'a', name: 'A.risum', type: 'file', supported: true },
-            { uid: 'b', name: 'B.risum', type: 'file', supported: true },
+            { uid: 'b', name: '이미지 모듈.module.charx', type: 'file', supported: true },
             { uid: 'txt', name: 'readme.txt', type: 'file', supported: false },
-        ] }).mockResolvedValue({ kind: 'file', data: new Uint8Array([111, 0]) })
+        ] }).mockResolvedValue({ kind: 'file', name: '이미지 모듈.module.charx', data: charxData })
         await render()
         button('모듈 가져오기')!.click()
         await vi.waitFor(() => expect(button('A.risum')).toBeDefined())
         expect(mocks.import).not.toHaveBeenCalled()
         expect(document.querySelector<HTMLButtonElement>('[data-module-entry="txt"]')?.disabled).toBe(true)
-        button('B.risum')!.click()
-        await vi.waitFor(() => expect(mocks.import).toHaveBeenCalledOnce())
+        button('이미지 모듈.module.charx')!.click()
+        await vi.waitFor(() => expect(mocks.import).toHaveBeenCalledWith({ name: '이미지 모듈.module.charx', data: charxData }))
         expect(mocks.download).toHaveBeenLastCalledWith(link, expect.objectContaining({ nodeUid: 'b' }))
         expect(button('A.risum')?.disabled).toBe(false)
         expect(document.querySelector<HTMLButtonElement>('[data-module-entry="b"]')?.disabled).toBe(true)
@@ -123,7 +124,7 @@ describe('Realm module button', () => {
         expect(mocks.import).not.toHaveBeenCalled()
     })
     it('shows retry when module persistence fails', async () => {
-        mocks.download.mockResolvedValue({ kind: 'file', data: new Uint8Array([111, 0]) })
+        mocks.download.mockResolvedValue({ kind: 'file', name: 'module.risum', data: new Uint8Array([111, 0]) })
         mocks.import.mockRejectedValue(new Error('disk full'))
         await render()
         button('모듈 가져오기')!.click()
@@ -131,7 +132,7 @@ describe('Realm module button', () => {
         expect(document.body.textContent).not.toContain('모듈을 가져왔습니다')
     })
     it('does not mark a cancelled or pending recovery import as completed', async () => {
-        mocks.download.mockResolvedValue({ kind: 'file', data: new Uint8Array([111, 0]) })
+        mocks.download.mockResolvedValue({ kind: 'file', name: 'module.risum', data: new Uint8Array([111, 0]) })
         mocks.import.mockResolvedValue(false)
         await render()
         button('모듈 가져오기')!.click()

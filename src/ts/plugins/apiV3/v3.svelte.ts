@@ -10,7 +10,7 @@ import { additionalChatMenu, additionalFloatingActionButtons, additionalHamburge
 import { findOwnedMenuIndex, makeFabLayoutKey } from "../floatingActionButtonLayout";
 import { v4 } from "uuid";
 import { sleep } from "src/ts/util";
-import { alertConfirm, alertError, alertNormal, waitAlert } from "src/ts/alert";
+import { alertConfirm, alertConfirmMultiOutcome, alertError, alertNormal, waitAlert } from "src/ts/alert";
 import { registerFullscreenPluginFrame, unregisterFullscreenPluginFrame, withPluginFramesBehindDialog } from "./pluginFrameLayer";
 import { language } from "src/lang";
 import { checkCharOrder, forageStorage, getFetchLogs } from "src/ts/globalApi.svelte";
@@ -24,7 +24,7 @@ import { getLLMCache, searchLLMCache } from "src/ts/translator/translator";
 import { hasher, risuChatParser, type CbsConditions } from "src/ts/parser/parser.svelte";
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer, type LLMModel } from "src/ts/model/types";
 import { readPersistentJson, removePersistentKey, writePersistentJson } from "src/ts/storage/persistentKv";
-import { createPluginPermissionGate, createPluginScriptHashGetter, type PluginPermission, type PluginPermissionState } from "./pluginPermissionCache";
+import { createPluginPermissionGate, createPluginScriptHashGetter, pluginPermissions, type PluginPermission, type PluginPermissionDecision, type PluginPermissionState } from "./pluginPermissionCache";
 import { endAllGenerations } from "src/ts/process/generationState";
 import { sendChat as processSendChat, doingChat } from "src/ts/process/index.svelte";
 import { getModelInfo } from "src/ts/model/modellist";
@@ -604,25 +604,103 @@ const pluginPermissionConsent = (permission: PluginPermission): string => {
     return consent[permission]
 }
 
+const formatPermissionLine = (permission: PluginPermission): string => {
+    const meta = language.pluginPermissionLabels?.[permission]
+    if (!meta) return `- ${permission}`
+    return `- ${meta.label}: ${meta.desc}`
+}
+
+const confirmPluginPermissionsBatch = async (
+    pluginName: string,
+    permissions: PluginPermission[],
+): Promise<PluginPermissionDecision> => {
+    const prompt = permissions.length === 1
+        ? pluginPermissionConsent(permissions[0]).replace("{}", pluginName)
+        : language.pluginPermissionBatchConsent.replace("{}", pluginName)
+    const detail = permissions.length > 1
+        ? permissions.map(formatPermissionLine).join('\n')
+        : undefined
+    const allowLabel = permissions.length > 1
+        ? language.pluginPermissionAllowAll
+        : language.pluginPermissionAllow
+    const outcome = await withPluginFramesBehindDialog(() => alertConfirmMultiOutcome(
+        prompt,
+        [
+            { label: allowLabel, variant: 'primary' },
+            { label: language.pluginPermissionTrustAlways, variant: 'soft-primary' },
+        ],
+        detail,
+    ))
+    if (outcome === 0) return 'allow'
+    if (outcome === 1) return 'trust'
+    if (outcome === 'replaced') return 'dismissed'
+    return 'deny'
+}
+
 const pluginPermissionGate = createPluginPermissionGate({
     read: () => readPersistentJson<PluginPermissionState>(pluginPermissionStateKey),
     write: (state) => writePersistentJson(pluginPermissionStateKey, state),
     remove: () => removePersistentKey(pluginPermissionStateKey),
-    confirm: (pluginName, permission) =>
-        withPluginFramesBehindDialog(() => alertConfirm(pluginPermissionConsent(permission).replace("{}", pluginName))),
+    confirmBatch: confirmPluginPermissionsBatch,
+    batchWindowMs: 150,
+    periodicReconfirmMs: null,
 });
 
 export async function resetAllPluginPermissions() {
     await pluginPermissionGate.resetAll()
 }
 
+export async function inheritPluginPermissions(previousScript: string, nextScript: string) {
+    if (!previousScript || !nextScript || previousScript === nextScript) return []
+    const [prevHash, nextHash] = await Promise.all([
+        hasher(new TextEncoder().encode(previousScript)),
+        hasher(new TextEncoder().encode(nextScript)),
+    ])
+    return pluginPermissionGate.inheritScriptPermissions(prevHash, nextHash)
+}
+
+export async function getPluginPermissionsSnapshot(pluginName: string): Promise<{
+    trusted: boolean
+    permissions: Partial<Record<PluginPermission, boolean>>
+}> {
+    const trusted = await pluginPermissionGate.isPluginTrusted(pluginName)
+    const plugin = DBState.db.plugins?.find(p => p.name === pluginName)
+    if (!plugin?.script) return { trusted, permissions: {} }
+    const scriptHash = await hasher(new TextEncoder().encode(plugin.script))
+    const permissions = await pluginPermissionGate.getScriptPermissions(scriptHash)
+    return { trusted, permissions }
+}
+
+export async function setPluginPermissionDecision(
+    pluginName: string,
+    permission: PluginPermission,
+    decision: boolean | null,
+) {
+    const plugin = DBState.db.plugins?.find(p => p.name === pluginName)
+    if (!plugin?.script) return
+    const scriptHash = await hasher(new TextEncoder().encode(plugin.script))
+    await pluginPermissionGate.setScriptPermission(scriptHash, permission, decision)
+}
+
+export async function getTrustedPluginNames(): Promise<string[]> {
+    return pluginPermissionGate.getTrustedPlugins()
+}
+
+export async function setPluginTrusted(pluginName: string, trusted: boolean) {
+    await pluginPermissionGate.setPluginTrusted(pluginName, trusted)
+}
+
 export async function resetPluginPermission(pluginName: string) {
-    // Decisions are keyed by code: this clears those of the installed script.
+    // Clears script-bound decisions for the installed code and revokes trust.
     const plugin = DBState.db.plugins?.find(p => p.name === pluginName)
     if (plugin?.script) {
-        await pluginPermissionGate.resetScript(await hasher(new TextEncoder().encode(plugin.script)))
+        await pluginPermissionGate.resetScript(await hasher(new TextEncoder().encode(plugin.script)), pluginName)
+    } else {
+        await pluginPermissionGate.setPluginTrusted(pluginName, false)
     }
 }
+
+export { pluginPermissions, type PluginPermission };
 
 type PluginV3ProviderOptions = PluginV2ProviderOptions & {
     model?: LLMModel

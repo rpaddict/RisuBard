@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { updatePopupStore, dismissUpdatePopup, selfUpdateProgressStore, executeSelfUpdate, type UpdateInfo, type SelfUpdateProgress } from "src/ts/update";
+    import { updatePopupStore, dismissUpdatePopup, selfUpdateProgressStore, executeSelfUpdate, cancelSelfUpdateWait, type UpdateInfo, type SelfUpdateProgress } from "src/ts/update";
     import { openURL } from "src/ts/globalApi.svelte";
     import { SaveLocalBackup } from "src/ts/drive/backuplocal";
     import { language } from "src/lang";
@@ -13,8 +13,23 @@
     /** True while a self-update is running (or just finished/failed) */
     const isUpdating = $derived(progress != null);
 
-    /** Closable iff idle, or the update reached its terminal state. */
-    const canClose = $derived(!isUpdating || progress?.step === 'done' || progress?.step === 'error');
+    let reconnectingSlow = $state(false);
+    $effect(() => {
+        if (progress?.step === 'reconnecting') {
+            reconnectingSlow = false
+            const timer = setTimeout(() => { reconnectingSlow = true }, 10000)
+            return () => clearTimeout(timer)
+        }
+        reconnectingSlow = false
+    });
+
+    /** Closable iff idle, finished/failed, or reconnecting has stalled long enough to let the user back out. */
+    const canClose = $derived(
+        !isUpdating
+        || progress?.step === 'done'
+        || progress?.step === 'error'
+        || (progress?.step === 'reconnecting' && reconnectingSlow)
+    );
 
     function getTitle(severity: string): string {
         if (severity === 'required') return language.updatePopupTitleRequired
@@ -28,7 +43,11 @@
 
     function handleDone() {
         const isDone = progress?.step === 'done'
-        selfUpdateProgressStore.set(null)
+        if (progress?.step === 'reconnecting') {
+            cancelSelfUpdateWait()
+        } else {
+            selfUpdateProgressStore.set(null)
+        }
         dismissUpdatePopup()
         if (isDone) {
             location.reload()
@@ -101,6 +120,8 @@
             <p class="text-sm text-textcolor2 leading-relaxed">{progress?.message}</p>
             {#if progress?.step === 'done'}
                 <p class="mt-2 text-sm text-textcolor2">{language.selfUpdateReloadHint}</p>
+            {:else if progress?.step === 'reconnecting' && reconnectingSlow}
+                <p class="mt-2 text-sm text-textcolor2">{language.selfUpdateReconnectingSlowHint}</p>
             {/if}
             {#if progress?.step === 'downloading' && progress.progress != null}
                 <div class="mt-3 w-full bg-selected rounded-full h-2 overflow-hidden">
@@ -135,7 +156,7 @@
             <ShButton variant="success" onclick={handleDone}>
                 {language.selfUpdateReload}
             </ShButton>
-        {:else if progress?.step === 'error'}
+        {:else if progress?.step === 'error' || (progress?.step === 'reconnecting' && reconnectingSlow)}
             <ShButton variant="outline" onclick={handleDone}>
                 {language.close}
             </ShButton>

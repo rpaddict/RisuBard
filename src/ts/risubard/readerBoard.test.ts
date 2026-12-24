@@ -13,6 +13,7 @@ import {
     applyRosterResult,
     banReader,
     buildGenerationRequest,
+    buildRosterRequest,
     canDeleteEpisode,
     canRetractEpisode,
     closePoll,
@@ -613,6 +614,71 @@ describe('silent audience', () => {
         expect(buildGenerationRequest(plan, '이상한 나라')[1].content).toContain('게시판 규모: 구독자 약')
         deleteEpisode(board, board.episodes[0].id)
         expect(board.audience.subscribers).toBe(0)
+    })
+
+    it('lets polarizing hits draw fans, ignores lapsed readers for churn, and calibrates harsh boards', () => {
+        const polarizing = simulateAudience({
+            subscribers: 200,
+            scores: { fun: 6.2, immersion: 6.2, nextIntent: 6.0 },
+            ratings: [
+                { fun: 9, immersion: 9, nextIntent: 9, wasSubscribed: true },
+                { fun: 9, immersion: 9, nextIntent: 9, wasSubscribed: true },
+                { fun: 8, immersion: 8, nextIntent: 8, wasSubscribed: true },
+                { fun: 2, immersion: 2, nextIntent: 2, wasSubscribed: false },
+                { fun: 3, immersion: 3, nextIntent: 2, wasSubscribed: false },
+            ],
+            harshness: 2,
+            previousIntent: 7,
+            seed: 'polar',
+        })
+        expect(polarizing.lost).toBe(0)
+        expect(polarizing.gained).toBeGreaterThan(10)
+        expect(polarizing.subscribers).toBeGreaterThan(200)
+
+        const gentle = simulateAudience({
+            subscribers: 200,
+            scores: { fun: 5.2, immersion: 5.2, nextIntent: 5.0 },
+            harshness: 2,
+            previousIntent: 6,
+            seed: 'harsh',
+        })
+        const brutal = simulateAudience({
+            subscribers: 200,
+            scores: { fun: 5.2, immersion: 5.2, nextIntent: 5.0 },
+            harshness: 4,
+            previousIntent: 6,
+            seed: 'harsh',
+        })
+        expect(brutal.gained).toBeGreaterThan(gentle.gained)
+        expect(brutal.lost).toBeLessThanOrEqual(gentle.lost)
+    })
+})
+
+describe('roster alignment and pre-serial guard', () => {
+    it('aligns initial roster to board concept without leaking character name or pre-serial fandom', () => {
+        const board = createReaderBoard({
+            id: 'b-adult',
+            name: '쿠루미 게시판',
+            characterId: 'char',
+            chatKey: CHAT,
+            settings: { concept: '좋은 성인 장면을 우선하는 성인용 게시판.' },
+            now: 1,
+        })
+        const [system, user] = buildRosterRequest(board, '쿠루미')
+        expect(system.content).toContain('게시판의 주제와 장르를 즐겨 찾아 읽는 독자층')
+        expect(system.content).toContain('특정 인물이나 설정을 미리 아는 것처럼 쓰지 않는다')
+        expect(system.content).not.toContain('수위')
+        expect(system.content).not.toContain('"opinion"')
+        expect(user.content).not.toContain('쿠루미')
+    })
+
+    it('includes published episode summaries when adding readers mid-serialization', () => {
+        const chat = views(2)
+        const board = publish(boardWithReaders(), chat, 0, 1)
+        const [system, user] = buildRosterRequest(board, '이상한 나라')
+        expect(system.content).toContain('"opinion"')
+        expect(user.content).toContain('작품 이름: 이상한 나라')
+        expect(user.content).toContain('요약 0')
     })
 })
 

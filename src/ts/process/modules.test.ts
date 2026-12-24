@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
     readImage: vi.fn(),
     requestImmediateSave: vi.fn(),
     selectSingleFile: vi.fn(),
+    importCharacterProcess: vi.fn(),
     setItems: vi.fn<(entries: Array<{ key: string; value: Uint8Array }>) => Promise<void>>(async () => undefined),
     database: {
         current: {
@@ -92,11 +93,11 @@ vi.mock('../interchangeability', () => ({
 }))
 vi.mock('../characterCards', () => ({
     exportCharacterCard: vi.fn(),
-    importCharacterProcess: vi.fn(),
+    importCharacterProcess: mocks.importCharacterProcess,
 }))
 vi.mock('../parser/parser.svelte', () => ({ hasher: mocks.hasher }))
 
-import { exportModuleLegacy, getModules, importModule, importRisum, readModule, refreshModules, resolveModuleIds } from './modules'
+import { exportModuleLegacy, getModules, importModule, importModuleBytes, importRisum, readModule, refreshModules, resolveModuleIds } from './modules'
 import { getCurrentCharacter, getCurrentChat } from '../storage/database.svelte'
 
 function uint32le(value: number) {
@@ -168,6 +169,24 @@ describe('module import durability', () => {
         await expect(importRisum(new Uint8Array([0, 0]))).rejects.toThrow()
         expect(mocks.database.current.modules).toHaveLength(0)
         expect(mocks.requestImmediateSave).not.toHaveBeenCalled()
+    })
+
+    it('imports downloaded module .charx bytes with installAs=module and waits for persistence', async () => {
+        mocks.importCharacterProcess.mockClear()
+        const data = new Uint8Array([80, 75, 3, 4])
+        expect(await importModuleBytes({ name: '이미지 모듈.module.charx', data })).toBe(true)
+        expect(mocks.importCharacterProcess).toHaveBeenCalledWith(expect.objectContaining({
+            name: '이미지 모듈.module.charx',
+            data,
+            installAs: 'module',
+        }))
+        expect(mocks.events).toEqual(['saved', 'notified'])
+    })
+
+    it('imports downloaded .risum bytes through importModuleBytes and rejects unknown extensions', async () => {
+        expect(await importModuleBytes({ name: 'sample.risum', data: risumWithAssets(0) })).toBe(true)
+        expect(mocks.database.current.modules).toHaveLength(1)
+        await expect(importModuleBytes({ name: 'readme.txt', data: new Uint8Array([1]) })).rejects.toThrow('no data')
     })
 })
 

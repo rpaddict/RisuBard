@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { PlusIcon, TrashIcon, LinkIcon, CodeXmlIcon, PowerIcon, PowerOffIcon, ShieldIcon, RefreshCwIcon, DownloadIcon, SaveIcon } from "@lucide/svelte";
+    import { PlusIcon, TrashIcon, LinkIcon, CodeXmlIcon, PowerIcon, PowerOffIcon, ShieldIcon, ShieldCheckIcon, RefreshCwIcon, DownloadIcon, SaveIcon } from "@lucide/svelte";
+    import { onMount } from "svelte";
     import { language } from "src/lang";
     import SettingPage from "src/lib/UI/GUI/SettingPage.svelte";
     import { alertConfirm, alertMd, alertSelect, notifyError, notifySuccess } from "src/ts/alert";
@@ -8,7 +9,16 @@
     import { DBState, hotReloading } from "src/ts/stores.svelte";
     import { checkPluginUpdate, createBlankPlugin, customProviderStore, importPlugin, loadPlugins, pluginProviderOwners, pluginV2, updatePlugin } from "src/ts/plugins/plugins.svelte";
     import { downloadFile, requestImmediateSave } from "src/ts/globalApi.svelte";
-    import { customV3ProviderMetaStore, resetPluginPermission } from "src/ts/plugins/apiV3/v3.svelte";
+    import {
+        customV3ProviderMetaStore,
+        getPluginPermissionsSnapshot,
+        getTrustedPluginNames,
+        pluginPermissions,
+        resetPluginPermission,
+        setPluginPermissionDecision,
+        setPluginTrusted,
+        type PluginPermission,
+    } from "src/ts/plugins/apiV3/v3.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
     import NumberInput from "src/lib/UI/GUI/NumberInput.svelte";
     import SelectInput from "src/lib/UI/GUI/SelectInput.svelte";
@@ -30,6 +40,71 @@
     let pluginCodeName = $state('')
     let pluginCodeDraft = $state('')
     let applyingPluginCode = $state(false)
+    let trustedPluginNames = $state<string[]>([])
+    let permissionDialogOpen = $state(false)
+    let permissionPluginName = $state('')
+    let permissionPluginIsV3 = $state(true)
+    let permissionTrusted = $state(false)
+    let permissionMap = $state<Partial<Record<PluginPermission, boolean>>>({})
+    let permissionLoading = $state(false)
+
+    async function refreshTrustedPlugins() {
+        trustedPluginNames = await getTrustedPluginNames()
+    }
+
+    onMount(() => {
+        void refreshTrustedPlugins()
+    })
+
+    function permissionTargetDisplayName() {
+        const plugin = (DBState.db.plugins ?? []).find((candidate) => candidate.name === permissionPluginName)
+        return plugin?.displayName ?? plugin?.name ?? permissionPluginName
+    }
+
+    async function openPluginPermissionDialog(plugin: (typeof DBState.db.plugins)[number]) {
+        permissionPluginName = plugin.name
+        permissionPluginIsV3 = plugin.version === '3.0'
+        permissionDialogOpen = true
+        permissionLoading = true
+        try {
+            const snapshot = await getPluginPermissionsSnapshot(plugin.name)
+            permissionTrusted = snapshot.trusted
+            permissionMap = snapshot.permissions
+            await refreshTrustedPlugins()
+        } finally {
+            permissionLoading = false
+        }
+    }
+
+    async function togglePluginTrust(nextTrusted: boolean) {
+        if (!permissionPluginName) return
+        permissionTrusted = nextTrusted
+        await setPluginTrusted(permissionPluginName, nextTrusted)
+        await refreshTrustedPlugins()
+    }
+
+    async function updateSinglePermission(permission: PluginPermission, decision: boolean | null) {
+        if (!permissionPluginName) return
+        const nextMap = { ...permissionMap }
+        if (decision === null) delete nextMap[permission]
+        else nextMap[permission] = decision
+        permissionMap = nextMap
+        await setPluginPermissionDecision(permissionPluginName, permission, decision)
+    }
+
+    async function resetCurrentPluginPermissions() {
+        if (!permissionPluginName) return
+        const displayName = permissionTargetDisplayName()
+        const confirmed = await alertConfirm(
+            language.resetPluginPermissionConfirm.replace("{}", displayName)
+        )
+        if (!confirmed) return
+        await resetPluginPermission(permissionPluginName)
+        permissionTrusted = false
+        permissionMap = {}
+        await refreshTrustedPlugins()
+        notifySuccess(language.resetPluginPermissionDone.replace("{}", displayName))
+    }
     const pluginStatusOptions = $derived([
         { value: 'enabled', label: language.collectionOrganizer.enabledStatus },
         { value: 'disabled', label: language.collectionOrganizer.disabledStatus },
@@ -94,6 +169,10 @@
         }
         if (providerNamesToDelete.has(DBState.db.currentPluginProvider)) DBState.db.currentPluginProvider = ""
         DBState.db.plugins = (DBState.db.plugins ?? []).filter((plugin) => !pluginNamesToDelete.has(plugin.name))
+        for (const pluginName of pluginNamesToDelete) {
+            await resetPluginPermission(pluginName)
+        }
+        await refreshTrustedPlugins()
         if (DBState.db.collectionOrganizers) {
             DBState.db.collectionOrganizers = {
                 ...DBState.db.collectionOrganizers,
@@ -252,6 +331,9 @@
                             : language.collectionOrganizer.disabledStatus}
                     </ShBadge>
                     <ShBadge variant="outline">API V{plugin.version}</ShBadge>
+                    {#if trustedPluginNames.includes(plugin.name)}
+                        <ShBadge variant="success">{language.pluginPermissionTrustedBadge}</ShBadge>
+                    {/if}
                     {#if plugin.versionOfPlugin}<span>v{plugin.versionOfPlugin}</span>{/if}
                     <span>{plugin.name}</span>
                 </div>
@@ -338,20 +420,17 @@
             <ShButton
                 variant="outline"
                 size="icon"
-                aria-label={language.resetPluginPermission}
-                title={language.resetPluginPermission}
-                onclick={async (e) => {
+                data-plugin-permissions={plugin.name}
+                aria-label={language.pluginPermissionManage}
+                title={language.pluginPermissionManage}
+                onclick={(e) => {
                     e.stopPropagation()
-                    const v = await alertConfirm(
-                        language.resetPluginPermissionConfirm.replace("{}", plugin.displayName ?? plugin.name)
-                    )
-                    if (v) {
-                        await resetPluginPermission(plugin.name)
-                        notifySuccess(language.resetPluginPermissionDone.replace("{}", plugin.displayName ?? plugin.name))
-                    }
+                    void openPluginPermissionDialog(plugin)
                 }}
             >
-                <ShieldIcon />
+                <span class="plugin-trust-icon" class:plugin-trust-icon--active={trustedPluginNames.includes(plugin.name)}>
+                    {#if trustedPluginNames.includes(plugin.name)}<ShieldCheckIcon />{:else}<ShieldIcon />{/if}
+                </span>
             </ShButton>
             </div>
 
@@ -540,6 +619,101 @@
     {/snippet}
 </ShDialog>
 
+<ShDialog
+    open={permissionDialogOpen}
+    onOpenChange={(open) => { permissionDialogOpen = open }}
+    size="lg"
+    tier="base"
+    closable={true}
+    closeOnEscape={true}
+    closeOnOutsideClick={true}
+    contentClass="max-h-[calc(100dvh-2rem)] overflow-hidden"
+    bodyClass="min-h-0 flex-1 overflow-y-auto"
+    ariaLabel={language.pluginPermissionManage}
+>
+    {#snippet title()}
+        <span class="inline-flex items-center gap-2">
+            {#if permissionTrusted}<ShieldCheckIcon size={20} class="text-success" />{:else}<ShieldIcon size={20} />{/if}
+            <span>{permissionTargetDisplayName()}</span>
+            <ShBadge variant="outline">{language.pluginPermissionManage}</ShBadge>
+        </span>
+    {/snippet}
+
+    <div class="flex flex-col gap-4">
+        <div class="plugin-trust-card">
+            <CheckInput
+                check={permissionTrusted}
+                name={language.pluginPermissionTrustLabel}
+                onChange={(next) => { void togglePluginTrust(next) }}
+            />
+            <p class="mt-1.5 text-xs text-textcolor2 leading-relaxed">
+                {language.pluginPermissionTrustDesc}
+            </p>
+        </div>
+
+        <p class="text-xs text-textcolor2 leading-relaxed">
+            {language.pluginPermissionInheritedNote}
+        </p>
+
+        {#if !permissionPluginIsV3}
+            <p class="text-sm text-textcolor2">{language.pluginPermissionNotV3Note}</p>
+        {:else if !permissionLoading}
+            <div class="plugin-permission-list" data-plugin-permission-list>
+                {#each pluginPermissions as perm (perm)}
+                    {@const meta = language.pluginPermissionLabels?.[perm]}
+                    {@const current = permissionMap[perm]}
+                    <div class="plugin-permission-row" data-plugin-permission-row={perm}>
+                        <div class="min-w-0 flex-1">
+                            <div class="text-sm font-medium text-textcolor">{meta?.label ?? perm}</div>
+                            {#if meta?.desc}
+                                <p class="mt-0.5 text-xs text-textcolor2 leading-snug">{meta.desc}</p>
+                            {/if}
+                        </div>
+                        <div class="plugin-permission-controls">
+                            {#if permissionTrusted}
+                                <ShBadge variant="success">{language.pluginPermissionStatusAllowed}</ShBadge>
+                            {:else}
+                                <ShButton
+                                    size="xs"
+                                    variant={current === true ? 'success' : 'outline'}
+                                    onclick={() => { void updateSinglePermission(perm, true) }}
+                                >
+                                    {language.pluginPermissionStatusAllowed}
+                                </ShButton>
+                                <ShButton
+                                    size="xs"
+                                    variant={current === undefined ? 'secondary' : 'outline'}
+                                    onclick={() => { void updateSinglePermission(perm, null) }}
+                                >
+                                    {language.pluginPermissionStatusUnset}
+                                </ShButton>
+                                <ShButton
+                                    size="xs"
+                                    variant={current === false ? 'destructive' : 'outline'}
+                                    onclick={() => { void updateSinglePermission(perm, false) }}
+                                >
+                                    {language.pluginPermissionStatusDenied}
+                                </ShButton>
+                            {/if}
+                        </div>
+                    </div>
+                {/each}
+            </div>
+        {/if}
+    </div>
+
+    {#snippet footer()}
+        <div class="flex w-full flex-wrap items-center justify-between gap-2">
+            <ShButton variant="destructive" size="sm" onclick={() => { void resetCurrentPluginPermissions() }}>
+                {language.resetPluginPermission}
+            </ShButton>
+            <ShButton variant="outline" size="sm" onclick={() => { permissionDialogOpen = false }}>
+                {language.close}
+            </ShButton>
+        </div>
+    {/snippet}
+</ShDialog>
+
 <style>
     .plugin-item-header {
         display: flex;
@@ -636,6 +810,53 @@
     .plugin-activation-icon--active {
         color: var(--color-info);
         filter: drop-shadow(0 0 .28rem color-mix(in srgb, var(--color-info) 75%, transparent));
+    }
+
+    .plugin-trust-icon {
+        display: inline-flex;
+        color: var(--risu-theme-textcolor2);
+        transition: color 180ms ease;
+    }
+
+    .plugin-trust-icon--active {
+        color: var(--color-success, var(--color-info));
+    }
+
+    .plugin-trust-card {
+        border: 1px solid var(--settings-border, var(--color-darkborderc));
+        border-radius: var(--settings-radius, var(--risu-radius-lg));
+        background: color-mix(in srgb, var(--color-darkbg) 70%, transparent);
+        padding: .85rem 1rem;
+    }
+
+    .plugin-permission-list {
+        display: flex;
+        flex-direction: column;
+        border: 1px solid var(--settings-border, var(--color-darkborderc));
+        border-radius: var(--settings-radius, var(--risu-radius-lg));
+        overflow: hidden;
+    }
+
+    .plugin-permission-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: .65rem;
+        padding: .75rem .9rem;
+        border-top: 1px solid var(--settings-border, var(--color-darkborderc));
+    }
+
+    .plugin-permission-row:first-child {
+        border-top: none;
+    }
+
+    .plugin-permission-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: .3rem;
+        flex-shrink: 0;
     }
 
     .plugin-icon-link {

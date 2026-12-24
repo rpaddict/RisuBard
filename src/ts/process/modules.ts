@@ -388,6 +388,22 @@ export async function importRisum(data: Uint8Array, transaction?: ImportTransact
     return true
 }
 
+export async function importModuleBytes(
+    file: { name: string, data: Uint8Array },
+    transaction?: ImportTransaction,
+): Promise<boolean> {
+    const lower = file.name.toLowerCase()
+    if (lower.endsWith('.risum')) {
+        return importRisum(file.data, transaction)
+    }
+    if (lower.endsWith('.charx')) {
+        if (!transaction) return (await runImport(tx => importModuleBytes(file, tx))) === true
+        await importCharacterProcess({ name: file.name, data: file.data, transaction, installAs: 'module' })
+        return true
+    }
+    throw new Error(language.errors.noData)
+}
+
 export async function importModule(){
     const f = await selectSingleFile(['json', 'lorebook', 'risum', 'charx'])
     if (!f) return

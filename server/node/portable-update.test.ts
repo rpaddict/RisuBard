@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -14,6 +15,9 @@ const {
     waitForExit,
     restoreEntries,
     installStaged,
+    isPortInUse,
+    runUnixRestartFallback,
+    applyUnixPortableUpdate,
     stagePortableUpdate,
     stageWindowsUpdate,
     cleanupUpdateLeftovers,
@@ -375,9 +379,110 @@ describe('cross-platform portable self-update hardening', () => {
         expect(fs.existsSync(path.join(root, '.update-tmp'))).toBe(false)
     })
 
-    test('server.cjs delegates all portable self-updates to stagePortableUpdate without legacy Unix in-process swap', () => {
+    test('rejects a syntax-corrupted server.cjs before replacing files', () => {
+        const root = temporaryRoot()
+        packageFixture(root)
+        write(root, 'server/node/server.cjs', 'function broken( {')
+        expect(() => validatePackage(root)).toThrow()
+    })
+
+    test('applyUnixPortableUpdate swaps staged files atomically before exit, preserves user files/certs, and removes .update-tmp', async () => {
+        const root = temporaryRoot()
+        const source = temporaryRoot()
+        packageFixture(root, '1.1.9')
+        write(root, '.installed-version', 'v1.1.9')
+        write(root, 'save/characters.json', 'keep saves')
+        write(root, 'personal.txt', 'keep user file')
+        write(root, 'server/node/ssl/certificate/cert.pem', 'keep cert')
+        packageFixture(source, '1.1.10')
+        write(source, 'bin/node', 'new-node-binary')
+
+        const result = await applyUnixPortableUpdate(root, source, { verify: readVersion })
+        expect(result.version).toBe('1.1.10')
+        expect(readVersion(root)).toBe('1.1.10')
+        expect(fs.readFileSync(path.join(root, '.installed-version'), 'utf8')).toBe('v1.1.10')
+        expect(fs.readFileSync(path.join(root, 'save/characters.json'), 'utf8')).toBe('keep saves')
+        expect(fs.readFileSync(path.join(root, 'personal.txt'), 'utf8')).toBe('keep user file')
+        expect(fs.readFileSync(path.join(root, 'server/node/ssl/certificate/cert.pem'), 'utf8')).toBe('keep cert')
+        expect(fs.existsSync(path.join(root, '.update-tmp'))).toBe(false)
+        expect(fs.readFileSync(path.join(root, 'update.log'), 'utf8')).toContain('Update complete: v1.1.10')
+    })
+
+    test('applyUnixPortableUpdate rolls back cleanly when post-swap verification fails', async () => {
+        const root = temporaryRoot()
+        const source = temporaryRoot()
+        packageFixture(root, '1.1.9')
+        write(root, '.installed-version', 'v1.1.9')
+        write(root, 'save/characters.json', 'keep saves')
+        packageFixture(source, '1.1.10')
+        write(source, 'new-only.txt', 'should be removed on rollback')
+
+        let calls = 0
+        await expect(applyUnixPortableUpdate(root, source, {
+            verify: (dir: string) => {
+                calls += 1
+                if (calls >= 3) throw new Error('post-install verification failed')
+                return readVersion(dir)
+            },
+        })).rejects.toThrow('post-install verification failed')
+
+        expect(readVersion(root)).toBe('1.1.9')
+        expect(fs.readFileSync(path.join(root, '.installed-version'), 'utf8')).toBe('v1.1.9')
+        expect(fs.readFileSync(path.join(root, 'save/characters.json'), 'utf8')).toBe('keep saves')
+        expect(fs.existsSync(path.join(root, 'new-only.txt'))).toBe(false)
+        expect(JSON.parse(fs.readFileSync(path.join(root, '.update-tmp/install-state.json'), 'utf8')).phase).toBe('rolled-back')
+    })
+
+    test('isPortInUse detects occupied and free TCP ports', async () => {
+        const server = net.createServer()
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+        const addr = server.address() as net.AddressInfo
+        try {
+            expect(await isPortInUse(addr.port, '127.0.0.1')).toBe(true)
+        } finally {
+            await new Promise<void>(resolve => server.close(() => resolve()))
+        }
+        expect(await isPortInUse(addr.port, '127.0.0.1')).toBe(false)
+    })
+
+    test('runUnixRestartFallback yields without spawning when a process manager already bound the port', async () => {
+        const root = temporaryRoot()
+        const download = path.join(root, 'risu-update-123')
+        write(download, 'archive.tar.gz', 'x')
+        const startServer = vi.fn()
+        const logs: string[] = []
+        const res = await runUnixRestartFallback(root, 99999, 7777, '127.0.0.1', 0, download, {
+            log: (msg: string) => logs.push(msg),
+            waitForExit: async () => {},
+            isPortInUse: async () => true,
+            startServer,
+        })
+        expect(res).toEqual({ started: false, managed: true })
+        expect(startServer).not.toHaveBeenCalled()
+        expect(fs.existsSync(download)).toBe(false)
+        expect(logs.join('\n')).toContain('Port already in use')
+    })
+
+    test('runUnixRestartFallback launches the updated server when no process manager restarted it', async () => {
+        const root = temporaryRoot()
+        const startServer = vi.fn(async () => ({ pid: 4321, alreadyRunning: false }))
+        const res = await runUnixRestartFallback(root, 99999, 7777, '127.0.0.1', 0, '', {
+            log: () => {},
+            waitForExit: async () => {},
+            isPortInUse: async () => false,
+            startServer,
+        })
+        expect(res).toEqual({ started: true, managed: false, pid: 4321 })
+        expect(startServer).toHaveBeenCalledWith(root)
+    })
+
+    test('server.cjs uses stagePortableUpdate on Windows and atomic pre-exit swap + restart fallback on Unix', () => {
         const serverSource = fs.readFileSync(require.resolve('./server.cjs'), 'utf8')
         expect(serverSource).toContain('stagePortableUpdate(process.cwd(), sourceDir, process.pid, tmpDir)')
+        expect(serverSource).toContain('applyUnixPortableUpdate(process.cwd(), sourceDir)')
+        expect(serverSource).toContain('spawnUnixRestartFallback(process.cwd(), process.pid')
+        expect(serverSource).toContain("req.query.local === '1'")
+        expect(serverSource).toContain('bootId: SERVER_BOOT_ID')
         expect(serverSource).not.toContain('moveAcrossVolumes(')
         expect(serverSource).not.toContain('fs.rm(updateTmp')
         expect(serverSource).not.toContain('risu-restart-')

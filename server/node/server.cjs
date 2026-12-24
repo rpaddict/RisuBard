@@ -1,5 +1,5 @@
 const express = require('express');
-const { validatePackage, stagePortableUpdate, resolveExtractedRoot } = require('./portable-update.cjs');
+const { validatePackage, stagePortableUpdate, applyUnixPortableUpdate, spawnUnixRestartFallback, resolveExtractedRoot } = require('./portable-update.cjs');
 const app = express();
 const http = require('http');
 const https = require('https');
@@ -1948,10 +1948,24 @@ async function migrateInlaysToFilesystem() {
     await fs.writeFile(inlayMigrationMarker, new Date().toISOString(), 'utf-8');
 }
 
-async function fetchLatestRelease() {
+const SERVER_BOOT_ID = nodeCrypto.randomUUID();
+const UPDATE_CHECK_CACHE_TTL_MS = 60_000;
+let cachedReleaseCheck = null;
+
+async function fetchLatestRelease(options = {}) {
     if (UPDATE_CHECK_DISABLED) return null;
+    const forceRefresh = options.forceRefresh === true;
     try {
         const currentVersion = getCurrentVersion();
+        if (
+            !forceRefresh
+            && cachedReleaseCheck
+            && cachedReleaseCheck.url === UPDATE_CHECK_URL
+            && cachedReleaseCheck.currentVersion === currentVersion
+            && Date.now() - cachedReleaseCheck.fetchedAt < UPDATE_CHECK_CACHE_TTL_MS
+        ) {
+            return cachedReleaseCheck.data ? { ...cachedReleaseCheck.data } : null;
+        }
         const githubToken = (process.env.RISUBARD_GITHUB_TOKEN || process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
         const headers = {
             Accept: 'application/vnd.github+json',
@@ -1960,14 +1974,18 @@ async function fetchLatestRelease() {
         if (githubToken) {
             headers.Authorization = `Bearer ${githubToken}`;
         }
-        const res = await fetch(UPDATE_CHECK_URL, { headers });
-        if (res.status === 404) return null;
+        const res = await fetch(UPDATE_CHECK_URL, { headers, signal: AbortSignal.timeout(10_000) });
+        if (res.status === 404) {
+            cachedReleaseCheck = { url: UPDATE_CHECK_URL, currentVersion, fetchedAt: Date.now(), data: null };
+            return null;
+        }
         if (!res.ok) return null;
         const data = releaseToUpdateInfo(await res.json(), currentVersion);
+        cachedReleaseCheck = { url: UPDATE_CHECK_URL, currentVersion, fetchedAt: Date.now(), data };
         if (data?.hasUpdate) {
             console.log(`[Update] New version available: v${data.latestVersion} (current: v${currentVersion}, ${data.severity})`);
         }
-        return data;
+        return data ? { ...data } : null;
     } catch (e) {
         logger.error('[Update] Failed to check for updates:', e.message);
         return null;
@@ -7558,12 +7576,19 @@ app.post('/api/inlays/compress', sessionAuthMiddleware, async (req, res) => {
 // ── Update check endpoint ────────────────────────────────────────────────────
 app.get('/api/update-check', async (req, res) => {
     const currentVersion = getCurrentVersion();
+    const localOnly = req.query.local === '1' || req.query.local === 'true';
+    if (localOnly) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ currentVersion, bootId: SERVER_BOOT_ID, hasUpdate: false, severity: 'none', deploymentType, canSelfUpdate: false });
+        return;
+    }
     if (UPDATE_CHECK_DISABLED) {
-        res.json({ currentVersion, hasUpdate: false, severity: 'none', disabled: true, deploymentType, canSelfUpdate: false });
+        res.json({ currentVersion, bootId: SERVER_BOOT_ID, hasUpdate: false, severity: 'none', disabled: true, deploymentType, canSelfUpdate: false });
         return;
     }
     const result = await fetchLatestRelease();
     const response = result || { currentVersion, hasUpdate: false, severity: 'none' };
+    response.bootId = SERVER_BOOT_ID;
     response.deploymentType = deploymentType;
     response.canSelfUpdate = deploymentType === 'portable'
         && !!response.hasUpdate
@@ -7611,7 +7636,7 @@ app.post('/api/self-update', async (req, res) => {
     try {
         // 1. Check update
         send('checking', 0, 'Checking for updates...');
-        const updateInfo = await fetchLatestRelease();
+        const updateInfo = await fetchLatestRelease({ forceRefresh: true });
         if (!updateInfo?.hasUpdate) {
             send('done', 100, 'Already up to date.');
             res.end();
@@ -7696,17 +7721,44 @@ app.post('/api/self-update', async (req, res) => {
         catch { throw new Error(`Downloaded package is missing ${bundledNode}`); }
 
         validatePackage(sourceDir);
-        send('replacing', null, 'Preparing update; files will be replaced after server shutdown...');
+        if (process.platform === 'win32') {
+            send('replacing', null, 'Preparing update; files will be replaced after server shutdown...');
+            stopTunnel();
+            await flushPendingDb();
+            // Windows locks running binaries, so stage on the installation volume
+            // and hand replacement, startup verification, and cleanup to an
+            // out-of-process helper.
+            const helper = await stagePortableUpdate(process.cwd(), sourceDir, process.pid, tmpDir);
+            try { await flushPendingDb(); }
+            catch (error) { helper.kill(); throw error; }
+            send('restarting', null, 'Installing and checking the new server. See update.log if restart fails.');
+            res.end();
+            tmpDir = null;
+            setTimeout(() => process.exit(0), 100);
+            return;
+        }
+
+        // Unix (Linux/macOS): replace staged files atomically before exit so
+        // process managers (systemd/pm2/supervisord) always restart into the
+        // new version even when systemd cleans up child cgroups on exit.
+        send('replacing', null, 'Replacing files...');
         stopTunnel();
         await flushPendingDb();
-        // Stage on the installation volume and hand replacement, startup verification,
-        // and cleanup to an out-of-process helper on all platforms (Windows, macOS, Linux).
-        // The helper removes the download after this process exits; deleting
-        // tens of thousands of files here would be cut short by the exit.
-        const helper = await stagePortableUpdate(process.cwd(), sourceDir, process.pid, tmpDir);
-        try { await flushPendingDb(); }
-        catch (error) { helper.kill(); throw error; }
-        send('restarting', null, 'Installing and checking the new server. See update.log if restart fails.');
+        await applyUnixPortableUpdate(process.cwd(), sourceDir);
+        await flushPendingDb();
+        const port = Number(process.env.PORT || DEFAULT_PORT);
+        const host = getServerBindHost();
+        let handedOffDownload = false;
+        try {
+            await spawnUnixRestartFallback(process.cwd(), process.pid, { port, host, download: tmpDir });
+            handedOffDownload = true;
+        } catch (fallbackErr) {
+            logger.error('[Update] Unix restart fallback helper failed to start:', fallbackErr);
+        }
+        if (!handedOffDownload && tmpDir) {
+            await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+        }
+        send('restarting', 100, 'Update complete. Restarting...');
         res.end();
         tmpDir = null;
         setTimeout(() => process.exit(0), 100);

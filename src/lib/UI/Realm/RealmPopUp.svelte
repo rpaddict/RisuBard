@@ -11,7 +11,7 @@
     import ShDialog from '../GUI/ShDialog.svelte';
     import { tooltip } from 'src/ts/gui/tooltip';
     import { downloadProtonModule, findSingleProtonLink, type ProtonModuleFolder } from 'src/ts/realm/protonModule';
-    import { importRisum } from 'src/ts/process/modules';
+    import { importModuleBytes } from 'src/ts/process/modules';
     import { addBlockedRealmCreator } from 'src/ts/realmBlocking';
 
     interface Props {
@@ -56,7 +56,7 @@
         moduleDone: '모듈을 가져왔습니다. 모듈 설정에서 사용할 수 있습니다.',
         moduleUnsupported: '지원하지 않는 파일입니다. Proton Drive에서 열어주세요.',
         chooseModule: '가져올 모듈 파일을 선택하세요.',
-        supportedModules: '.risum 파일을 가져올 수 있습니다. 폴더를 눌러 내부 파일을 확인하세요.',
+        supportedModules: '.risum 및 모듈 .charx(.module.charx, 이름에 module/모듈 포함) 파일을 가져올 수 있습니다. 폴더를 눌러 내부 파일을 확인하세요.',
         emptyFolder: '폴더가 비어 있습니다.',
         parentFolder: '상위 폴더',
         unsupportedFile: '지원하지 않는 형식',
@@ -86,7 +86,7 @@
         moduleDone: 'Module imported. You can use it in module settings.',
         moduleUnsupported: 'This file is not supported. Open it in Proton Drive.',
         chooseModule: 'Choose a module file to import.',
-        supportedModules: 'You can import .risum files. Open a folder to browse its files.',
+        supportedModules: 'You can import .risum and module .charx files (.module.charx or names containing module/모듈). Open a folder to browse its files.',
         emptyFolder: 'This folder is empty.',
         parentFolder: 'Parent folder',
         unsupportedFile: 'Unsupported format',
@@ -162,7 +162,7 @@
                 return;
             }
             moduleStage = 'importing';
-            if (await importRisum(result.data) === false) {
+            if (await importModuleBytes({ name: result.name, data: result.data }) === false) {
                 moduleStage = folder ? 'choosing' : 'idle';
                 return;
             }

@@ -351,6 +351,7 @@
 
 <style>
     .prompt-template-list {
+        flex-shrink: 0;
         overflow: hidden;
         margin-bottom: 1rem;
         border: 1px solid var(--settings-border, var(--risu-theme-darkborderc));

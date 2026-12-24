@@ -3,6 +3,7 @@ import {
     createPluginPermissionGate,
     createPluginScriptHashGetter,
     type PluginPermission,
+    type PluginPermissionDecision,
     type PluginPermissionState,
 } from './pluginPermissionCache'
 
@@ -118,18 +119,40 @@ describe('plugin permission gate', () => {
         expect(h.asks()).toHaveLength(2)
     })
 
-    it('reconfirms a periodic grant after 3 days, also after a restart', async () => {
+    it('keeps a granted periodic permission without re-prompting after 3 days by default', async () => {
         const h = makeHarness()
         const gate = h.restart()
 
         expect(await gate.request('Plug', 'code-1', 'db', 'periodically')).toBe(true)
-        h.advance(2 * DAY)
+        h.advance(10 * DAY)
         expect(await h.restart().request('Plug', 'code-1', 'db', 'periodically')).toBe(true)
         expect(h.asks()).toEqual(['ask Plug db'])
+    })
 
-        h.advance(2 * DAY)
-        expect(await h.restart().request('Plug', 'code-1', 'db', 'periodically')).toBe(true)
-        expect(h.asks()).toHaveLength(2)
+    it('supports optional periodic reconfirmation while exempting trusted plugins', async () => {
+        let stored: PluginPermissionState | null = null
+        let clock = 1_000_000
+        let asks = 0
+        const makeGate = () => createPluginPermissionGate({
+            read: async () => stored && structuredClone(stored),
+            write: async (state) => { stored = structuredClone(state) },
+            remove: async () => { stored = null },
+            confirm: async () => { asks++; return true },
+            periodicReconfirmMs: 3 * DAY,
+            now: () => clock,
+        })
+
+        const gate = makeGate()
+        expect(await gate.request('Plug', 'code-1', 'db', 'periodically')).toBe(true)
+        clock += 4 * DAY
+        expect(await makeGate().request('Plug', 'code-1', 'db', 'periodically')).toBe(true)
+        expect(asks).toBe(2)
+
+        const trustedGate = makeGate()
+        await trustedGate.setPluginTrusted('Plug', true)
+        clock += 10 * DAY
+        expect(await makeGate().request('Plug', 'code-1', 'db', 'periodically')).toBe(true)
+        expect(asks).toBe(2)
     })
 
     it('concurrent identical periodic requests prompt only once', async () => {
@@ -226,5 +249,106 @@ describe('plugin permission gate', () => {
         expect(h.stored()).toBeNull()
         await gate.request('Other', 'code-2', 'db')
         expect(h.asks()).toHaveLength(5)
+    })
+
+    it('inherits only previously granted permissions onto an updated script hash', async () => {
+        const h = makeHarness()
+        const gate = h.restart()
+        await gate.request('JevCache', 'v1-hash', 'fetchLogs')
+        await gate.request('JevCache', 'v1-hash', 'db')
+        h.setAnswer(() => false)
+        await gate.request('JevCache', 'v1-hash', 'mainDom')
+
+        const inherited = await gate.inheritScriptPermissions('v1-hash', 'v2-hash')
+        expect(inherited).toEqual(['fetchLogs', 'db'])
+
+        const reloaded = h.restart()
+        h.setAnswer(() => true)
+        // Previously granted permissions do not prompt again on v2.
+        expect(await reloaded.request('JevCache', 'v2-hash', 'fetchLogs')).toBe(true)
+        expect(await reloaded.request('JevCache', 'v2-hash', 'db')).toBe(true)
+        expect(h.asks()).toHaveLength(3)
+
+        // Denied or newly requested permissions still prompt on v2.
+        expect(await reloaded.request('JevCache', 'v2-hash', 'mainDom')).toBe(true)
+        expect(await reloaded.request('JevCache', 'v2-hash', 'replacer')).toBe(true)
+        expect(h.asks()).toHaveLength(5)
+    })
+
+    it('batches concurrent permission requests for the same plugin into a single prompt', async () => {
+        let stored: PluginPermissionState | null = null
+        const batches: Array<{ pluginName: string, permissions: PluginPermission[] }> = []
+        let decision: PluginPermissionDecision = 'allow'
+        const makeGate = () => createPluginPermissionGate({
+            read: async () => stored && structuredClone(stored),
+            write: async (state) => { stored = structuredClone(state) },
+            remove: async () => { stored = null },
+            confirmBatch: async (pluginName, permissions) => {
+                batches.push({ pluginName, permissions: [...permissions] })
+                await sleep(5)
+                return decision
+            },
+            batchWindowMs: 20,
+        })
+
+        const gate = makeGate()
+        const results = await Promise.all([
+            gate.request('JevCache', 'v1-hash', 'fetchLogs'),
+            gate.request('JevCache', 'v1-hash', 'db'),
+            gate.request('JevCache', 'v1-hash', 'mainDom'),
+            gate.request('JevCache', 'v1-hash', 'fetchLogs'),
+        ])
+
+        expect(results).toEqual([true, true, true, true])
+        expect(batches).toEqual([
+            { pluginName: 'JevCache', permissions: ['fetchLogs', 'db', 'mainDom'] },
+        ])
+        // Subsequent requests hit cache without prompting.
+        expect(await makeGate().request('JevCache', 'v1-hash', 'db')).toBe(true)
+        expect(batches).toHaveLength(1)
+    })
+
+    it('remembers per-plugin trust across updates, supports manual toggles, and clears trust on reset', async () => {
+        let stored: PluginPermissionState | null = null
+        const batches: PluginPermission[][] = []
+        let decision: PluginPermissionDecision = 'trust'
+        const makeGate = () => createPluginPermissionGate({
+            read: async () => stored && structuredClone(stored),
+            write: async (state) => { stored = structuredClone(state) },
+            remove: async () => { stored = null },
+            confirmBatch: async (_pluginName, permissions) => {
+                batches.push([...permissions])
+                return decision
+            },
+            batchWindowMs: 0,
+        })
+
+        const gate = makeGate()
+        expect(await gate.request('JevCache', 'v1-hash', 'fetchLogs')).toBe(true)
+        expect(await gate.isPluginTrusted('JevCache')).toBe(true)
+        expect(stored?.trustedPlugins).toEqual(['JevCache'])
+
+        // Updated script hash and new permissions are allowed immediately while trusted.
+        const afterRestart = makeGate()
+        expect(await afterRestart.request('JevCache', 'v2-hash', 'db')).toBe(true)
+        expect(await afterRestart.request('JevCache', 'v2-hash', 'bardWikiWrite')).toBe(true)
+        expect(batches).toHaveLength(1)
+
+        // Revoking trust restores per-script checks and manual permission toggles.
+        await afterRestart.setPluginTrusted('JevCache', false)
+        await afterRestart.setScriptPermission('v2-hash', 'fetchLogs', false)
+        expect(await afterRestart.getScriptPermissions('v2-hash')).toEqual({ fetchLogs: false })
+        expect(await afterRestart.request('JevCache', 'v2-hash', 'fetchLogs')).toBe(false)
+
+        // Dismissed/replaced prompts do not persist a permanent denial.
+        decision = 'dismissed'
+        expect(await afterRestart.request('JevCache', 'v2-hash', 'replacer')).toBe(false)
+        expect((await afterRestart.getScriptPermissions('v2-hash')).replacer).toBeUndefined()
+
+        // Reset with plugin name also clears trust.
+        await afterRestart.setPluginTrusted('JevCache', true)
+        await afterRestart.resetScript('v2-hash', 'JevCache')
+        expect(await afterRestart.isPluginTrusted('JevCache')).toBe(false)
+        expect(await afterRestart.getScriptPermissions('v2-hash')).toEqual({})
     })
 })

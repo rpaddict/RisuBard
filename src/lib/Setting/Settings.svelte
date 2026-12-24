@@ -351,6 +351,7 @@
     }
 
     :global(.settings-standard-group) {
+        flex-shrink: 0;
         width: 100%;
         overflow: hidden;
         margin-bottom: 1.75rem;

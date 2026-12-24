@@ -26,41 +26,45 @@ describe('bounded chat-page UI connections', () => {
         expect(source).not.toMatch(/loadPages\s*\+=/)
     })
 
-    it('moves previous and next into the composer toolbar and keeps the in-list bar only without it', () => {
+    it('keeps previous, compact summary trigger, and next in the composer toolbar and opens jump controls in a popover', () => {
         const source = screen()
         const toolbar = shortcuts()
+        const compact = toolbar.indexOf('data-chat-jump-compact')
+        const previous = toolbar.indexOf('data-chat-page-previous', compact)
+        const trigger = toolbar.indexOf('data-chat-jump-trigger', compact)
+        const next = toolbar.indexOf('data-chat-page-next', compact)
+        const popover = toolbar.indexOf('data-chat-jump-popover')
         const pageJump = toolbar.indexOf('data-chat-page-jump')
-        const previous = toolbar.indexOf('data-chat-page-previous')
-        const total = toolbar.indexOf('data-chat-page-total')
-        const next = toolbar.indexOf('data-chat-page-next')
         const turnJump = toolbar.indexOf('data-chat-turn-jump')
 
-        expect([pageJump, previous, total, next, turnJump].every(index => index >= 0)).toBe(true)
-        expect(pageJump).toBeLessThan(previous)
-        expect(previous).toBeLessThan(total)
-        expect(total).toBeLessThan(next)
-        expect(next).toBeLessThan(turnJump)
+        expect([compact, previous, trigger, next, popover, pageJump, turnJump].every(index => index >= 0)).toBe(true)
+        expect(compact).toBeLessThan(previous)
+        expect(previous).toBeLessThan(trigger)
+        expect(trigger).toBeLessThan(next)
+        expect(popover).toBeLessThan(pageJump)
+        expect(pageJump).toBeLessThan(turnJump)
         expect(source).toContain('{#if chatBounds.pageCount > 1 && !showSaveLoadToolbar}')
         expect(source).toContain('{#if showSaveLoadToolbar}')
         expect(source).toContain('onNextPage={() => selectChatPage(chatBounds.page + 1, chatBounds.page + 1 >= chatBounds.pageCount - 1)}')
     })
 
-    it('keeps the side navigator compact and places page-turn jump at the toolbar right edge', () => {
+    it('keeps the side navigator compact and places the compact jump control at the toolbar right edge', () => {
         const source = screen()
         const navigator = source.slice(
             source.indexOf("DBState.db.nodeOnlyScrollButtonType !== 'off'"),
             source.indexOf('{#if showNewMessageButton}'),
         )
         const toolbar = shortcuts()
-        const close = toolbar.indexOf('data-chat-find-replace')
+        const findReplace = toolbar.indexOf('data-chat-find-replace')
+        const compact = toolbar.indexOf('data-chat-jump-compact')
         const pageJump = toolbar.indexOf('data-chat-page-jump')
         const turnJump = toolbar.indexOf('data-chat-turn-jump', pageJump)
         const jumpButton = toolbar.indexOf('data-chat-page-turn-jump-button', turnJump)
 
         expect(navigator).not.toContain('data-chat-page-jump')
         expect(navigator).not.toContain('data-chat-turn-jump')
-        expect([close, pageJump, turnJump, jumpButton].every(index => index >= 0)).toBe(true)
-        expect(close).toBeLessThan(pageJump)
+        expect([findReplace, compact, pageJump, turnJump, jumpButton].every(index => index >= 0)).toBe(true)
+        expect(findReplace).toBeLessThan(compact)
         expect(pageJump).toBeLessThan(turnJump)
         expect(turnJump).toBeLessThan(jumpButton)
         expect(toolbar).toContain('ArrowRightToLineIcon')

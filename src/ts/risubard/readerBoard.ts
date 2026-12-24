@@ -342,11 +342,11 @@ export const LEVEL_LABELS = ['가볍게 즐기는 독자', '일반 독자', '장
 export const HARSHNESS_LABELS = ['다정함', '우호적', '솔직함', '냉정함', '가혹함'] as const
 
 const LEVEL_PROMPTS = [
-    '대부분 가볍게 읽고 재미 위주로 반응한다. 분석보다 감정과 응원이 많다.',
-    '평범한 웹소설 독자들이다. 재미, 답답함, 캐릭터 호감을 솔직하게 말한다.',
-    '장르 문법에 익숙한 애호가들이다. 클리셰, 전개 속도, 설정 일관성을 따진다.',
-    '장르를 오래 읽은 깐깐한 독자들이다. 개연성 구멍, 캐릭터 붕괴, 복선 관리를 집요하게 지적한다.',
-    '전문 비평가 수준의 독자들이다. 구조, 문체, 주제 의식, 서술 기법을 근거와 함께 평가한다.',
+    '대부분 가볍게 읽고 즉각적인 재미와 매력 위주로 반응한다. 분석보다 감정과 호응이 많다.',
+    '평범한 웹소설 독자들이다. 재미, 답답함, 장면의 매력과 캐릭터 호감을 솔직하게 말한다.',
+    '이 게시판의 장르와 문법에 익숙한 애호가들이다. 전개, 묘사, 캐릭터성, 설정 일관성을 나름의 눈으로 따진다.',
+    '이 분야를 오래 읽은 깐깐한 독자들이다. 기대하는 매력의 밀도, 개연성, 캐릭터 일관성, 완성도를 집요하게 본다.',
+    '전문 비평가 수준의 독자들이다. 이 게시판이 중시하는 요소와 구조, 문체, 연출을 근거와 함께 평가한다.',
 ]
 const HARSHNESS_PROMPTS = [
     '분위기는 다정하다. 불만도 부드럽게 돌려 말한다. 그래도 거짓 칭찬은 하지 않는다.',
@@ -1018,16 +1018,29 @@ function unitFrom(seed: string): number {
     return parseInt(hashText(seed), 36) / 0xffffffff
 }
 
+export interface AudienceRating {
+    fun: number
+    immersion: number
+    nextIntent: number
+    /** Whether this reader was already subscribed before reading the episode. */
+    wasSubscribed?: boolean
+}
+
 /**
  * How the silent audience moves after one episode. Returning subscribers read
  * more when the last episode left them wanting the next; new visitors find the
- * work more when it is fun, and stay more when it is fun and gripping. Low
- * will to read on costs subscribers. `seed` keeps the small jitter repeatable.
+ * work through both overall quality and enthusiastic fans, and harsher boards
+ * are calibrated so strict scoring does not cause constant churn. `seed` keeps
+ * the small jitter repeatable.
  */
 export function simulateAudience(input: {
     subscribers: number
     /** Scores of this episode, or null when nobody rated it. */
     scores: { fun: number; immersion: number; nextIntent: number } | null
+    /** Individual reader ratings, when available. */
+    ratings?: AudienceRating[]
+    /** Board harshness (0..4); harsher boards score lower for the same satisfaction. */
+    harshness?: number
     /** Will to read on left by the previous episode (0..10). */
     previousIntent: number
     seed: string
@@ -1036,10 +1049,25 @@ export function simulateAudience(input: {
     const readRate = Math.min(0.95, Math.max(0.5, 0.55 + input.previousIntent / 25))
     const returning = Math.round(input.subscribers * readRate)
     const quality = input.scores ? input.scores.fun * 0.6 + input.scores.immersion * 0.4 : 5
-    const discovery = Math.round((40 + input.subscribers * 0.15) * (quality / 6) ** 2 * jitter('discover'))
-    const convert = Math.min(0.3, Math.max(0, (quality - 4) / 20))
+    const ratings = input.ratings?.length ? input.ratings : null
+    let appeal = quality
+    if (ratings) {
+        const ranked = ratings.map((item) => item.fun * 0.6 + item.immersion * 0.4).sort((a, b) => b - a)
+        const top = ranked.slice(0, Math.max(1, Math.ceil(ranked.length / 2)))
+        const topQuality = top.reduce((sum, value) => sum + value, 0) / top.length
+        appeal = quality * 0.5 + topQuality * 0.5
+    }
+    const harshnessShift = Math.max(0, clampInt(input.harshness ?? 2, 0, 4, 2) - 2) * 0.45
+    const effectiveAppeal = Math.min(10, appeal + harshnessShift)
+    const discovery = Math.round((40 + input.subscribers * 0.15) * (effectiveAppeal / 6) ** 2 * jitter('discover'))
+    const convert = Math.min(0.3, Math.max(0, (effectiveAppeal - 4) / 20))
     const gained = Math.round(discovery * convert * jitter('gain'))
-    const churn = input.scores ? Math.min(0.25, Math.max(0, (6 - input.scores.nextIntent) / 25)) : 0.03
+    const retainedPool = ratings?.filter((item) => item.wasSubscribed !== false)
+    const retentionIntent = retainedPool && retainedPool.length > 0
+        ? retainedPool.reduce((sum, item) => sum + item.nextIntent, 0) / retainedPool.length
+        : input.scores?.nextIntent
+    const churnThreshold = 5.5 - harshnessShift
+    const churn = retentionIntent !== undefined ? Math.min(0.25, Math.max(0, (churnThreshold - retentionIntent) / 25)) : 0.03
     const lost = Math.round(input.subscribers * churn * jitter('loss'))
     return { views: returning + discovery, gained, lost, subscribers: Math.max(0, input.subscribers - lost + gained) }
 }
@@ -1998,22 +2026,35 @@ function boardFrame(settings: ReaderBoardSettings): string {
 export function buildRosterRequest(board: ReaderBoard, storyName: string): GenerationMessage[] {
     const count = board.settings.rosterSize
     const existing = board.readers.map((reader) => reader.handle)
+    const published = board.episodes.filter((episode) => episode.workId === board.currentWorkId && episode.status === 'published')
+    const hasEpisodes = published.length > 0
+    const storySummary = hasEpisodes
+        ? published.slice(-20).map((episode) => `- ${episodeTitle(episode, board)}: ${episode.summary || '(요약 없음)'}`).join('\n')
+        : ''
+    const format = hasEpisodes
+        ? '형식: {"readers":[{"handle":"닉네임","persona":"말투와 성격 한두 문장","taste":"좋아하는 것","dealbreakers":"싫어해서 이탈하게 만드는 것","level":0~4 정수,"activity":0.1~1 사이 활동성,"opinion":"연재분을 보고 든 첫인상이나 기대"}]}'
+        : '형식: {"readers":[{"handle":"닉네임","persona":"말투와 성격 한두 문장","taste":"좋아하는 것","dealbreakers":"싫어해서 이탈하게 만드는 것","level":0~4 정수,"activity":0.1~1 사이 활동성}]}'
     return [
         {
             role: 'system',
             content: [
                 '너는 웹소설 독자 게시판의 회원 명단을 만드는 도우미다.',
                 boardFrame(board.settings),
-                '독자마다 성격, 취향, 참기 힘든 요소가 분명히 달라야 한다. 모두가 이 작품을 좋아하도록 만들지 않는다. 일부는 회의적이고, 일부는 금방 떠날 수 있는 사람이어야 한다.',
+                '이 회원들은 평소 이 게시판의 주제와 장르를 즐겨 찾아 읽는 독자층이다. 게시판의 기본 취지와 어긋나는 엉뚱한 독자층으로 채우지 않는다.',
+                '대신 같은 게시판 안에서 독자마다 성격, 말투, 중시하는 재미 요소, 아쉬워하거나 이탈하는 기준이 분명히 달라야 한다. 모두가 작품을 좋아하도록 만들지 않고, 일부는 회의적이거나 기대에 못 미치면 금방 떠날 수 있는 사람이어야 한다.',
+                hasEpisodes
+                    ? '이미 연재가 진행 중인 게시판에 새로 합류하는 독자들이다. 아래 연재 내용에 실제로 나온 요소에만 반응하고, 연재되지 않은 인물이나 전개는 지어내지 않는다.'
+                    : '아직 연재가 시작되기 전이므로 독자들은 작품의 내용이나 등장인물을 모른다. 특정 인물이나 설정을 미리 아는 것처럼 쓰지 않는다.',
                 '닉네임은 실제 커뮤니티 닉네임처럼 짓는다(예: knight0011, 새벽감자, 복선수집가). 서로 겹치지 않게 한다.',
                 JSON_RULES,
-                '형식: {"readers":[{"handle":"닉네임","persona":"말투와 성격 한두 문장","taste":"좋아하는 것","dealbreakers":"싫어해서 이탈하게 만드는 것","level":0~4 정수,"activity":0.1~1 사이 활동성,"opinion":"작품에 대한 첫인상이나 기대"}]}',
+                format,
             ].join('\n\n'),
         },
         {
             role: 'user',
             content: [
-                `작품 이름: ${storyName || '제목 미정'}`,
+                hasEpisodes ? `작품 이름: ${currentWork(board).title || storyName || '제목 미정'}` : '작품 상태: 연재 시작 전 (1화 미공개)',
+                storySummary ? `지금까지 연재된 내용:\n${storySummary}` : '',
                 existing.length > 0 ? `이미 있는 닉네임(쓰지 말 것): ${existing.join(', ')}` : '',
                 `독자 ${count}명을 만들어 줘. level은 게시판 독자 수준(${board.settings.level})을 중심으로 고르게 퍼뜨린다.`,
             ].filter(Boolean).join('\n\n'),
@@ -2196,8 +2237,8 @@ export function buildGenerationRequest(plan: GenerationPlan, storyName: string, 
             '- threads의 topic은 글의 말머리다. episode는 지난 화 이야기, character는 특정 인물 이야기, setting은 세계관과 설정 이야기, theory는 떡밥과 추측 정리, free는 그 밖의 잡담이다.',
             openPolls.length > 0 ? '- votes는 진행 중인 투표에 이번에 활동한 독자가 던지는 표다. option은 그 투표의 후보 번호(1부터)다. 이미 투표한 독자는 다시 투표하지 않는다. 독자 저마다의 취향과 지금까지의 생각대로 표가 갈려야 하며, 모두가 같은 후보를 고르게 하지 않는다. 투표한 독자는 왜 골랐는지 그 투표 게시글에 댓글로 남기는 것이 자연스럽다.' : '',
             emptyPoll ? `- 투표 게시글 #${emptyPoll.no}에는 아직 후보가 없다. pollOptions에 지금까지 연재된 내용에 나온 인물 중에서 후보 4~8명을 넣는다. 연재되지 않은 인물은 넣지 않는다. 후보 번호는 pollOptions의 순서를 따른다.` : '',
-            '- readerUpdates는 이번에 활동한 독자 모두에 대해 쓴다. scores는 새 화를 읽은 경우에만 넣는다.',
-            board.settings.allowNewcomers ? '- newReaders는 보통 비워 두고, 새 독자가 들어올 만한 화제가 있을 때만 1~2명 넣는다. 새 독자도 이번에 댓글을 달 수 있다.' : '',
+            '- readerUpdates는 이번에 활동한 독자 모두에 대해 쓴다. scores는 새 화를 읽은 경우에만 넣으며, 각 독자가 자신의 취향과 이 게시판의 장르 기준에서 느낀 만족도를 0~10점으로 매긴다(아쉬움 4 이하, 보통 5~6, 만족 7~8, 호평 9~10). plausibility는 해당 장르와 장면 맥락 안에서 인물 감정과 전개가 얼마나 자연스럽고 납득되는지로 평가한다.',
+            board.settings.allowNewcomers ? '- newReaders는 보통 비워 두고, 새 독자가 들어올 만한 화제가 있을 때만 1~2명 넣는다. 새 독자는 이 게시판의 장르와 연재된 내용에 흥미를 느껴 유입된 사람으로 만들며, 새 독자도 이번에 댓글을 달 수 있다.' : '',
         ].filter(Boolean).join('\n'),
     ].join('\n\n')
 
@@ -2492,13 +2533,14 @@ export function applyGenerationResult(
         }
     }
 
-    const rated: { fun: number; immersion: number; plausibility: number; nextIntent: number }[] = []
+    const rated: { fun: number; immersion: number; plausibility: number; nextIntent: number; wasSubscribed: boolean }[] = []
     const anchor = plan.episodePostNo ?? plan.targetPostNos.at(-1) ?? lastThreadNo ?? board.nextPostNo - 1
     if (Array.isArray(reply.readerUpdates)) {
         for (const item of reply.readerUpdates) {
             if (!isRecord(item)) continue
             const reader = board.readers.find((entry) => entry.handle === text(item.handle, 40).trim())
             if (!reader || (!allowed.has(reader.handle) && !touched.has(reader.handle))) continue
+            const wasSubscribed = reader.subscribed
             reader.lastActivePostNo = anchor
             const opinion = text(item.opinion, 800).trim()
             if (opinion) reader.opinion = opinion
@@ -2531,6 +2573,7 @@ export function applyGenerationResult(
                     immersion: score(item.scores.immersion),
                     plausibility: score(item.scores.plausibility),
                     nextIntent: score(item.scores.nextIntent),
+                    wasSubscribed,
                 })
             }
         }
@@ -2538,7 +2581,7 @@ export function applyGenerationResult(
     for (const reader of board.readers) if (touched.has(reader.handle)) reader.lastActivePostNo = anchor
 
     if (plan.episode) {
-        const average = (key: keyof typeof rated[number]) => rated.length
+        const average = (key: 'fun' | 'immersion' | 'plausibility' | 'nextIntent') => rated.length
             ? Math.round(rated.reduce((sum, item) => sum + item[key], 0) / rated.length * 10) / 10
             : 0
         const lineOf = (episodeId: string) => board.episodes.find((item) => item.id === episodeId)?.seriesId
@@ -2546,6 +2589,8 @@ export function applyGenerationResult(
         const crowd = simulateAudience({
             subscribers: board.audience.subscribers,
             scores: rated.length ? { fun: average('fun'), immersion: average('immersion'), nextIntent: average('nextIntent') } : null,
+            ratings: rated,
+            harshness: board.settings.harshness,
             previousIntent: previous?.nextIntent ?? 6,
             seed: plan.episode.id,
         })

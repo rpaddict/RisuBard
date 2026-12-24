@@ -12,6 +12,7 @@ export interface UpdateInfo {
     publishedAt: string
     popupMessage?: string
     disabled?: boolean
+    bootId?: string
     deploymentType?: 'portable' | 'git' | 'docker'
     canSelfUpdate?: boolean
     manualOnly?: boolean
@@ -21,6 +22,26 @@ export interface SelfUpdateProgress {
     step: 'checking' | 'downloading' | 'extracting' | 'replacing' | 'restarting' | 'done' | 'error' | 'reconnecting'
     progress: number | null
     message: string
+}
+
+export interface WaitForServerRestartOptions {
+    previousBootId?: string
+    previousVersion?: string
+    timeoutMs?: number
+    requestTimeoutMs?: number
+    initialDelayMs?: number
+    pollIntervalMs?: number
+    signal?: AbortSignal
+}
+
+class RestartVersionMismatchError extends Error {}
+
+let activeUpdateAbort: AbortController | null = null
+
+export function cancelSelfUpdateWait() {
+    activeUpdateAbort?.abort()
+    activeUpdateAbort = null
+    selfUpdateProgressStore.set(null)
 }
 
 /** Reactive store for update info — used by home screen and popup */
@@ -73,7 +94,11 @@ export function dismissUpdatePopup(remember = false) {
 
 /** Execute self-update (portable only). Streams NDJSON progress, then waits for server restart. */
 export async function executeSelfUpdate(): Promise<void> {
+    activeUpdateAbort?.abort()
+    const controller = new AbortController()
+    activeUpdateAbort = controller
     const set = (p: SelfUpdateProgress) => selfUpdateProgressStore.set(p)
+    const currentInfo = get(updateInfoStore) ?? get(updatePopupStore)
     set({ step: 'checking', progress: 0, message: 'Starting update...' })
 
     try {
@@ -81,6 +106,7 @@ export async function executeSelfUpdate(): Promise<void> {
         const res = await fetch('/api/self-update', {
             method: 'POST',
             headers: { 'risu-auth': auth },
+            signal: controller.signal,
         })
 
         if (!res.ok) {
@@ -114,31 +140,126 @@ export async function executeSelfUpdate(): Promise<void> {
 
         // Server is restarting — poll until the new version is actually running
         set({ step: 'reconnecting', progress: null, message: 'Waiting for server to restart...' })
-        const expectedVersion = get(updateInfoStore)?.latestVersion ?? ''
-        await waitForServerRestart(expectedVersion)
+        const expectedVersion = currentInfo?.latestVersion ?? ''
+        await waitForServerRestart(expectedVersion, {
+            previousBootId: currentInfo?.bootId,
+            previousVersion: currentInfo?.currentVersion,
+            signal: controller.signal,
+        })
 
+        if (controller.signal.aborted) return
         set({ step: 'done', progress: 100, message: 'Update complete!' })
     } catch (e: any) {
+        if (controller.signal.aborted) return
         set({ step: 'error', progress: null, message: e.message || 'Update failed' })
+    } finally {
+        if (activeUpdateAbort === controller) {
+            activeUpdateAbort = null
+        }
     }
 }
 
-async function waitForServerRestart(expectedVersion: string, timeoutMs = 180000): Promise<void> {
-    const start = Date.now()
-    // Give the server a moment to shut down before polling
-    await new Promise(r => setTimeout(r, 3000))
+function createAbortError(): Error {
+    const err = new Error('Update wait cancelled')
+    err.name = 'AbortError'
+    return err
+}
 
-    while (Date.now() - start < timeoutMs) {
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(createAbortError())
+    if (ms <= 0) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer)
+            reject(createAbortError())
+        }
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort)
+            resolve()
+        }, ms)
+        signal?.addEventListener('abort', onAbort, { once: true })
+    })
+}
+
+async function fetchWithTimeout(url: string, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
+    if (signal?.aborted) throw createAbortError()
+    const requestController = new AbortController()
+    const onParentAbort = () => requestController.abort()
+    signal?.addEventListener('abort', onParentAbort, { once: true })
+    const timer = setTimeout(() => requestController.abort(), Math.max(1, timeoutMs))
+    try {
+        return await fetch(url, { cache: 'no-store', signal: requestController.signal })
+    } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onParentAbort)
+    }
+}
+
+export async function waitForServerRestart(
+    expectedVersion: string,
+    optionsOrTimeout: number | WaitForServerRestartOptions = {},
+): Promise<void> {
+    const options: WaitForServerRestartOptions = typeof optionsOrTimeout === 'number'
+        ? { timeoutMs: optionsOrTimeout }
+        : optionsOrTimeout
+    const timeoutMs = options.timeoutMs ?? 180000
+    const requestTimeoutMs = options.requestTimeoutMs ?? 8000
+    const initialDelayMs = options.initialDelayMs ?? 3000
+    const pollIntervalMs = options.pollIntervalMs ?? 2000
+    const { previousBootId, previousVersion, signal } = options
+
+    const deadline = Date.now() + timeoutMs
+    // Give the server a moment to shut down before polling
+    await sleepAbortable(Math.min(initialDelayMs, timeoutMs), signal)
+
+    let sawDisconnect = false
+    let sameOldVersionAfterDisconnect = 0
+
+    while (Date.now() < deadline) {
+        if (signal?.aborted) throw createAbortError()
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) break
+
         try {
-            const res = await fetch('/api/update-check')
+            const res = await fetchWithTimeout('/api/update-check?local=1', Math.min(requestTimeoutMs, remaining), signal)
             if (res.ok) {
                 const data: UpdateInfo = await res.json()
                 // Verify the new server is actually running the updated version,
                 // not the old process still alive after a failed restart
                 if (data.currentVersion === expectedVersion) return
+
+                // If the server booted a new process (bootId changed) without
+                // reaching the target version, the update failed or rolled back.
+                if (previousBootId && data.bootId && data.bootId !== previousBootId && data.currentVersion !== expectedVersion) {
+                    throw new RestartVersionMismatchError(
+                        `Server restarted on v${data.currentVersion} instead of v${expectedVersion}. Check update.log on the server.`
+                    )
+                }
+
+                // Fallback for older servers without bootId: if the connection
+                // dropped and returned repeatedly on the previous version, fail fast.
+                if (sawDisconnect && previousVersion && data.currentVersion === previousVersion) {
+                    sameOldVersionAfterDisconnect += 1
+                    if (sameOldVersionAfterDisconnect >= 3) {
+                        throw new RestartVersionMismatchError(
+                            `Server is still running v${data.currentVersion} instead of v${expectedVersion}. Check update.log on the server.`
+                        )
+                    }
+                }
+            } else {
+                sawDisconnect = true
+                sameOldVersionAfterDisconnect = 0
             }
-        } catch { /* server not yet up */ }
-        await new Promise(r => setTimeout(r, 2000))
+        } catch (err) {
+            if (signal?.aborted) throw err
+            if (err instanceof RestartVersionMismatchError) throw err
+            sawDisconnect = true
+            sameOldVersionAfterDisconnect = 0
+        }
+
+        const waitRemaining = deadline - Date.now()
+        if (waitRemaining <= 0) break
+        await sleepAbortable(Math.min(pollIntervalMs, waitRemaining), signal)
     }
-    throw new Error('Server did not restart within timeout')
+    throw new Error('Server did not restart within timeout. Check update.log on the server.')
 }

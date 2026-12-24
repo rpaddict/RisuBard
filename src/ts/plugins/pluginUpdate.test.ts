@@ -36,6 +36,11 @@ describe('plugin updater', () => {
         expect(importerSource).toMatch(/catch \(error\) \{[\s\S]*?if \(argu\.isUpdate\) throw error/)
     })
 
+    test('inherits previously granted V3 permissions when updating a plugin', () => {
+        const importerSource = fs.readFileSync('src/ts/plugins/plugins.svelte.ts', 'utf8')
+        expect(importerSource).toContain('inheritPluginPermissions(previousPlugin.script, pluginData.script)')
+    })
+
     test('bypasses browser cache, awaits import, and verifies installed source', async () => {
         let installed = plugin()
         let finishImport: (() => void) | undefined

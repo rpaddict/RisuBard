@@ -15,11 +15,20 @@ export function findSingleProtonLink(description: string): string | null {
     return links.size === 1 ? [...links][0] : null
 }
 
+export function isSupportedProtonModuleName(name: string): boolean {
+    const lower = name.toLowerCase()
+    if (lower.endsWith('.risum')) return true
+    if (lower.endsWith('.charx')) {
+        return lower.endsWith('.module.charx') || /module|모듈/i.test(lower)
+    }
+    return false
+}
+
 export type ProtonModuleEntry = { uid: string, name: string, type: 'file' | 'folder', supported: boolean }
 export type ProtonModuleFolder = { kind: 'folder', uid: string, name: string, entries: ProtonModuleEntry[] }
 export type ProtonModuleResult = { kind: 'external', reason: 'password' | 'unsupported' }
     | ProtonModuleFolder
-    | { kind: 'file', data: Uint8Array }
+    | { kind: 'file', name: string, data: Uint8Array }
 
 export async function downloadProtonModule(url: string, options: {
     signal?: AbortSignal,
@@ -43,13 +52,13 @@ export async function downloadProtonModule(url: string, options: {
             if (!node.name.ok) throw new Error('Could not read a shared file name')
             const type = node.type === 'folder' ? 'folder' : 'file'
             entries.push({ uid: node.uid, name: node.name.value, type,
-                supported: type === 'folder' || (node.type === 'file' && /\.risum$/i.test(node.name.value)) })
+                supported: type === 'folder' || (node.type === 'file' && isSupportedProtonModuleName(node.name.value)) })
         }
         options.signal?.throwIfAborted()
         entries.sort((a, b) => Number(b.type === 'folder') - Number(a.type === 'folder') || a.name.localeCompare(b.name))
         return { kind: 'folder', uid: root.uid, name: root.name.value, entries }
     }
-    if (root.type !== 'file' || !root.name.ok || !root.name.value.toLowerCase().endsWith('.risum')) {
+    if (root.type !== 'file' || !root.name.ok || !isSupportedProtonModuleName(root.name.value)) {
         return { kind: 'external', reason: 'unsupported' }
     }
     const downloader = await share.getFileDownloader(root.uid, options.signal)
@@ -71,5 +80,5 @@ export async function downloadProtonModule(url: string, options: {
     const data = new Uint8Array(bytes)
     let offset = 0
     for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength }
-    return { kind: 'file', data }
+    return { kind: 'file', name: root.name.value, data }
 }

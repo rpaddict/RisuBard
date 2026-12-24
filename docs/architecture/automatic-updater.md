@@ -80,15 +80,16 @@ gh workflow run release.yml --ref main -f version=X.Y.Z -f prepare_only=true
 
 첫 전환은 기존 설치의 업데이터가 수행하므로 수정된 릴리즈를 배포하는 것만으로 구버전 업데이터의 삭제 동작을 막을 수 없다. 기존 `scripts/updater.cjs`를 수정본으로 먼저 교체하거나 새 버전을 별도 폴더에 설치해야 한다.
 
-### 포터블 웹 셀프 업데이트 공통 경로 (Windows, macOS, Linux)
+### 포터블 웹 셀프 업데이트 경로 (Windows, macOS, Linux)
 
-Windows(0.9.35)에 이어 macOS와 Linux 포터블 앱 내부 업데이트도 모두 `server/node/portable-update.cjs`의 단일 경로(`stagePortableUpdate`)를 사용한다.
+Windows, macOS, Linux 포터블 앱 내부 업데이트는 모두 `server/node/portable-update.cjs`의 트랜잭션 로직(`prepareStagingDirectory`, `installStaged`, `validatePackage`)을 공유한다.
 
-- 패키지를 검사한 뒤 설치 폴더와 같은 볼륨의 `.update-tmp/staged`에 심볼릭 링크를 유지한 채(`verbatimSymlinks: true`) 사전 복사한다.
-- 설치 폴더 밖으로 복사한 Node와 `server/node/portable-update.cjs`가 기존 서버 PID의 종료를 확인한 후, `install-state.json` 저널을 기록하며 새 릴리즈에 포함된 항목만 원자적으로 교체한다.
-- Windows에서는 실행 중인 `RisuBard.exe`를 유지하며, 모든 플랫폼에서 사용자 인증서는 준비한 패키지에 복사한다.
-- 새 서버의 listen 완료를 확인한 뒤 `.installed-version`을 확정하고 `.update-tmp`를 동기 삭제한다. 기동 실패 시 앱 파일만 복구하며, 복구 실패의 백업과 저널은 남긴다. 후처리 기록은 설치 루트 `update.log`에 남는다.
+- 공통 스테이징: 패키지를 검사(`server/node/server.cjs` 구문 검증과 의존성 로딩 검증 포함)한 뒤 설치 폴더와 같은 볼륨의 `.update-tmp/staged`에 심볼릭 링크를 유지한 채(`verbatimSymlinks: true`) 사전 복사하고 사용자 인증서를 이관한다.
+- **Windows (`stagePortableUpdate`)**: 실행 중인 `bin/node.exe`와 DLL 락 때문에 설치 폴더 밖으로 복사한 Node와 `portable-update.cjs`가 기존 서버 PID 종료를 확인한 뒤 교체하고 새 서버 기동을 확인한다. 실행 중인 `RisuBard.exe`는 유지한다.
+- **macOS / Linux (`applyUnixPortableUpdate` + `spawnUnixRestartFallback`)**: POSIX 파일시스템에서는 실행 중에도 원자적 `rename` 교체가 가능하므로, `systemd`(`KillMode=control-group`)나 `pm2` 같은 프로세스 매니저가 서버 종료 직후 자식 프로세스를 정리하거나 즉시 재시작해도 항상 새 버전이 뜨도록 **프로세스 종료 전에** `install-state.json` 저널 기반 교체, 설치 후 검증, `.installed-version` 확정, `.update-tmp` 동기 삭제까지 완료한다. 교체 실패 시에는 즉시 자동 롤백하고 클라이언트에 오류를 반환한다.
+- Unix 재시작 폴백(`--restart-if-needed`): 서버 종료 후 짧은 유예 시간(3초) 뒤 대상 포트가 이미 사용 중(`EADDRINUSE`)이면 프로세스 매니저가 새 서버를 재시작한 것으로 간주하고 충돌 없이 종료하며, 포트가 비어 있을 때만 `RISUBARD_READY_FILE` 훅으로 새 서버를 detached 기동한 뒤 종료한다.
 - 이전 구버전 Unix 셀프 업데이트에서 `.update-tmp` 정리가 중단되어 남긴 잔여 백업은, 현재 설치가 `.installed-version`과 `validatePackage()`로 정상 확정된 상태일 때만 덮어쓰기 복원 없이 안전하게 비운 뒤 새 스테이징을 진행한다.
+- 클라이언트 재연결 폴링은 `GET /api/update-check?local=1` 경량 로컬 엔드포인트와 요청별 타임아웃을 사용해 GitHub API 한도 소진과 무한 대기를 막고, `bootId` 변화와 버전 불일치로 구버전 재기동이나 롤백을 빠르게 감지한다.
 
 설치 전후 검사는 부모 폴더의 의존성을 이용하지 않도록 패키지 내부 의존성 manifest와 주요 서버 모듈 로딩을 확인한다. 독립 업데이터도 같은 검사를 사용하며, 같은 버전이라도 설치가 불완전하면 다시 다운로드한다. Windows 독립 업데이트 중 실행 중인 `update.bat`은 교체하지 않는다.
 

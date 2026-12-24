@@ -1392,6 +1392,7 @@ export const languageKorean = {
   selfUpdateDone: "업데이트 완료",
   selfUpdateFailed: "업데이트 실패",
   selfUpdateReloadHint: "새 버전을 적용하려면 페이지를 새로고침하세요.",
+  selfUpdateReconnectingSlowHint: "서버 재시작이 예상보다 오래 걸리고 있습니다. 창을 닫고 나중에 다시 확인하거나 서버의 update.log를 확인해 주세요.",
   selfUpdateReload: "새로고침",
   close: "닫기",
   remindLaterQuestion: "며칠 뒤에 다시 알려드릴까요?",
@@ -3260,8 +3261,33 @@ export const languageKorean = {
     "플러그인 {} 이(가) 현재 채팅의 바드위키 문서를 생성, 수정 또는 삭제할 권한을 요청합니다. 허용하시겠습니까?",
   resetPluginPermission: "권한 응답 초기화",
   resetPluginPermissionConfirm:
-    '플러그인 "{}"의 저장된 권한 응답(허용/거부 이력)을 모두 삭제하시겠습니까?\n\n다음에 플러그인이 권한을 요청할 때 다시 묻게 됩니다.',
+    '플러그인 "{}"의 저장된 권한 응답(허용/거부 이력)과 신뢰 설정을 모두 초기화하시겠습니까?\n\n다음에 플러그인이 권한을 요청할 때 다시 묻게 됩니다.',
   resetPluginPermissionDone: '"{}"의 권한 응답을 초기화했습니다',
+  pluginPermissionManage: "권한 관리",
+  pluginPermissionAllow: "허용",
+  pluginPermissionAllowAll: "모두 허용",
+  pluginPermissionTrustAlways: "이 플러그인 항상 신뢰",
+  pluginPermissionBatchConsent: "플러그인 {} 이(가) 다음 권한을 요청합니다.",
+  pluginPermissionTrustLabel: "이 플러그인 신뢰 (항상 모든 권한 허용)",
+  pluginPermissionTrustDesc:
+    "켜면 이 플러그인이 업데이트되거나 새 권한을 요청해도 확인창을 띄우지 않습니다.",
+  pluginPermissionTrustedBadge: "신뢰됨",
+  pluginPermissionInheritedNote:
+    "인앱 업데이트 시 이미 허용한 권한은 자동으로 유지되며, 새로 요청된 권한만 확인합니다.",
+  pluginPermissionStatusAllowed: "허용됨",
+  pluginPermissionStatusDenied: "거부됨",
+  pluginPermissionStatusUnset: "요청 시 확인",
+  pluginPermissionNotV3Note: "세부 권한 관리는 API V3 플러그인에 적용됩니다.",
+  pluginPermissionLabels: {
+    fetchLogs: { label: "로그 조회", desc: "요청 및 시스템 로그를 읽습니다. 민감한 정보가 포함될 수 있습니다." },
+    db: { label: "전체 데이터베이스 접근", desc: "캐릭터, 채팅, 설정 등 전체 데이터에 접근합니다." },
+    mainDom: { label: "메인 화면(DOM) 접근", desc: "앱의 메인 UI 요소를 읽거나 조작합니다." },
+    replacer: { label: "채팅 내용 치환", desc: "채팅 입출력 내용을 가로채거나 변환합니다." },
+    provider: { label: "모델 Provider 접근", desc: "AI 모델 호출 및 API 요청을 수행합니다." },
+    sendChat: { label: "채팅 메시지 전송", desc: "사용자 대신 메시지를 전송하고 AI 응답을 실행합니다." },
+    inlay: { label: "인레이 에셋 접근", desc: "채팅에 첨부된 인레이 이미지를 읽거나 생성합니다." },
+    bardWikiWrite: { label: "바드위키 문서 편집", desc: "현재 채팅의 바드위키 문서를 생성, 수정 또는 삭제합니다." },
+  },
   pluginV2Warning:
     "플러그인 V2 및 V2.1은 안전하지 않다고 간주되며, 향후 버전에서는 동작이 중단됩니다. **이 버전의 플러그인을 사용하지 마세요.** 이 플러그인의 개발자라면 가능한 한 빨리 V3로 업데이트해주세요.",
   partialBackupFirstConfirm:

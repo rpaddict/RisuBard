@@ -92,6 +92,9 @@
         border-radius: var(--settings-radius);
         background: color-mix(in srgb, var(--risu-theme-bgcolor) 94%, transparent);
     }
+    .settings-standard-page--framed > .settings-standard-page__body > :global(*) {
+        flex-shrink: 0;
+    }
     .settings-standard-page--framed > .settings-standard-page__body > :global(.settings-standard-group:last-child) {
         margin-bottom: 0;
     }

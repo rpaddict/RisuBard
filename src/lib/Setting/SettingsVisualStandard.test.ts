@@ -64,7 +64,11 @@ describe('settings visual standard', () => {
         expect(page).toContain('data-settings-page-subheader')
         expect(page).toContain('data-settings-scroll-frame')
         expect(page).toContain('settings-standard-page--framed')
+        expect(page).toContain('.settings-standard-page--framed > .settings-standard-page__body > :global(*)')
+        expect(page).toContain('flex-shrink: 0')
         expect(settings).toContain('.settings-page:has(> :global(.settings-standard-page--framed))')
+        expect(settings).toMatch(/:global\(\.settings-standard-group\)\s*\{[^}]*flex-shrink:\s*0/)
+        expect(source('src/lib/Setting/Pages/PromptSettings.svelte')).toMatch(/\.prompt-template-list\s*\{[^}]*flex-shrink:\s*0/)
         expect(tabs).toContain('body.scrollTop = 0')
 
         const tabbedPages = [

@@ -9,7 +9,7 @@ import { DBState, hotReloading, pluginAlertModalStore, selectedCharID } from "..
 import type { ScriptMode } from "../process/scripts";
 import { checkCodeSafety } from "./pluginSafety";
 import { SafeDocument, SafeIdbFactory, SafeLocalStorage } from "./pluginSafeClass";
-import { loadV3Plugins } from "./apiV3/v3.svelte";
+import { inheritPluginPermissions, loadV3Plugins } from "./apiV3/v3.svelte";
 import { pluginCodeTranspiler } from "./apiV3/transpiler";
 import { runPluginUpdate } from "./pluginUpdate";
 import { PluginChatOutputListeners, V2_CHAT_OUTPUT_OWNER, createV2ChatOutputApi } from "./pluginChatOutput";
@@ -400,6 +400,7 @@ export async function importPlugin(code:string|null = null, argu:{
         db.plugins ??= []
 
         const oldPluginIndex = db.plugins.findIndex((p: RisuPlugin) => p.name === pluginData.name);
+        const previousPlugin = oldPluginIndex !== -1 ? db.plugins[oldPluginIndex] : undefined;
 
         if(originalPluginName && originalPluginName !== pluginData.name){
             showError(`When updating plugin "${originalPluginName}", the plugin name cannot be changed to "${pluginData.name}". Please keep the original name to update.`)
@@ -423,6 +424,15 @@ export async function importPlugin(code:string|null = null, argu:{
 
         if(argu.isHotReload && !hotReloading.includes(pluginData.name)){
             hotReloading.push(pluginData.name)
+        }
+
+        const sameUpdateOrigin = Boolean(
+            previousPlugin?.updateURL
+            && pluginData.updateURL
+            && previousPlugin.updateURL === pluginData.updateURL
+        );
+        if (previousPlugin?.script && previousPlugin.script !== pluginData.script && (isUpdate || sameUpdateOrigin)) {
+            await inheritPluginPermissions(previousPlugin.script, pluginData.script)
         }
 
         console.log(`Imported plugin: ${pluginData.name} (API v${apiVersion})`)

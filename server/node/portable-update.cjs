@@ -3,6 +3,7 @@
 // Built-ins only: copied outside the installation and run by a private Node
 // executable so neither the running server nor the helper locks bin/node.exe.
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { spawn, execFileSync } = require('node:child_process');
@@ -110,6 +111,10 @@ function validatePackage(root, node = process.execPath) {
             if (!fs.existsSync(path.join(root, file))) throw new Error('Missing package file: ' + file);
         }
         const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+        new (require('node:vm').Script)(
+            fs.readFileSync(path.join(root, 'server/node/server.cjs'), 'utf8'),
+            { filename: 'server/node/server.cjs' },
+        );
         const r = require('node:module').createRequire(path.join(root, 'server/node/server.cjs'));
         for (const name of new Set(['express', ...Object.keys(pkg.dependencies || {})])) {
             const resolved = fs.realpathSync(path.join(root, 'node_modules', name, 'package.json'));
@@ -306,6 +311,90 @@ async function startAndVerifyWindows(root, env = process.env, timeoutMs = 60000,
     }
 }
 
+function isPortInUse(port, host = '127.0.0.1') {
+    const portNum = Number(port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        return Promise.resolve(false);
+    }
+    return new Promise(resolve => {
+        const probe = net.createServer();
+        probe.unref();
+        probe.once('error', error => {
+            resolve(error && error.code === 'EADDRINUSE');
+        });
+        probe.once('listening', () => {
+            probe.close(() => resolve(false));
+        });
+        try {
+            probe.listen(portNum, host);
+        } catch (error) {
+            resolve(Boolean(error && error.code === 'EADDRINUSE'));
+        }
+    });
+}
+
+async function startDetachedUnixServer(root, env = process.env, timeoutMs = 120000, log = () => {}) {
+    const bundled = path.join(root, 'bin', nodeBinaryName());
+    const node = fs.existsSync(bundled) ? bundled : process.execPath;
+    const readyFile = path.join(require('node:os').tmpdir(), `risubard-ready-${process.pid}-${Date.now()}.json`);
+    let pid = 0;
+    try {
+        const child = spawn(node, ['-r', __filename, 'server/node/server.cjs'], {
+            cwd: root,
+            detached: true,
+            windowsHide: true,
+            stdio: 'ignore',
+            env: {
+                ...env,
+                OPEN_BROWSER: '0',
+                RISUBARD_READY_FILE: readyFile,
+            },
+        });
+        child.unref();
+        pid = child.pid || 0;
+        if (!Number.isInteger(pid) || pid < 1) {
+            throw new Error('Failed to launch updated server process');
+        }
+        const deadline = Date.now() + timeoutMs;
+        while (true) {
+            const state = readReadyFile(readyFile);
+            if (state?.ready === true) {
+                log(`Updated server is running (PID ${state.pid || pid})`);
+                return { pid: state.pid || pid, alreadyRunning: false };
+            }
+            if (state?.ready === false) {
+                const output = state.output ? String(state.output).trim() : '';
+                if (output) log(output);
+                if (output.includes('EADDRINUSE')) {
+                    log('Port became busy during startup; assuming process manager restarted the server');
+                    return { pid: 0, alreadyRunning: true };
+                }
+                throw new Error(`Updated server exited (${state.exitCode}) before readiness`);
+            }
+            if (!isProcessAlive(pid)) {
+                const finalState = readReadyFile(readyFile);
+                if (finalState?.ready === true) {
+                    log(`Updated server is running (PID ${finalState.pid || pid})`);
+                    return { pid: finalState.pid || pid, alreadyRunning: false };
+                }
+                const output = finalState?.output ? String(finalState.output).trim() : '';
+                if (output) log(output);
+                if (output.includes('EADDRINUSE')) {
+                    log('Port became busy during startup; assuming process manager restarted the server');
+                    return { pid: 0, alreadyRunning: true };
+                }
+                throw new Error(`Updated server exited (${finalState?.exitCode ?? 'unknown'}) before readiness`);
+            }
+            if (Date.now() >= deadline) {
+                throw new Error('Updated server did not become ready');
+            }
+            await sleep(100);
+        }
+    } finally {
+        try { fs.rmSync(readyFile, { force: true }); } catch {}
+    }
+}
+
 function startAndVerify(root, env = process.env, timeoutMs = 60000, log = () => {}) {
     if (process.platform === 'win32') {
         return startAndVerifyWindows(root, env, timeoutMs, log);
@@ -354,6 +443,7 @@ async function installStaged(root, options = {}) {
     const stateFile = path.join(tmp, 'install-state.json');
     const log = options.log || (() => {});
     const verify = options.verify || validatePackage;
+    const skipStart = options.skipStart === true;
     const start = options.start || (dir => startAndVerify(dir, process.env, 120000, log));
     if (fs.existsSync(backup)) throw new Error('Previous backup exists; recovery is required');
     const version = verify(staged);
@@ -365,7 +455,7 @@ async function installStaged(root, options = {}) {
     fs.mkdirSync(backup);
     const state = { version, phase: 'installing', names, backedUp: [], installed: [] };
     writeState(stateFile, state);
-    let child;
+    let child = null;
     try {
         for (const name of names) {
             const destination = path.join(root, name);
@@ -381,8 +471,12 @@ async function installStaged(root, options = {}) {
         if (verify(root, path.join(root, 'bin', nodeBinaryName())) !== version) {
             throw new Error('Installed version does not match staged version');
         }
-        log('Package verified; starting updated server');
-        child = await start(root);
+        if (skipStart) {
+            log('Package verified; finalizing installation before restart');
+        } else {
+            log('Package verified; starting updated server');
+            child = await start(root);
+        }
     } catch (error) {
         log('Update failed: ' + error.message);
         state.phase = 'recovering';
@@ -474,40 +568,137 @@ async function runHelper(root, pid, download) {
     if (exited) await removeDownload(download, log);
 }
 
-async function stagePortableUpdate(root, source, parentPid, download) {
-    root = path.resolve(root);
-    // Never discard an interrupted installation or its only recoverable backup,
-    // while safely clearing stale leftovers from an already finalized update.
-    const tmp = await prepareStagingDirectory(root);
+async function runUnixRestartFallback(root, pid, port, host, graceMs = 3000, download, options = {}) {
+    const log = options.log || (message => fs.appendFileSync(path.join(root, 'update.log'), `${new Date().toISOString()} ${message}\n`));
+    const waitExit = options.waitForExit || waitForExit;
+    const checkPort = options.isPortInUse || isPortInUse;
+    const launchServer = options.startServer || (dir => startDetachedUnixServer(dir, process.env, 120000, log));
+    const notifyReady = options.notifyReady || (() => {});
+    const waitMs = Number.isFinite(Number(graceMs)) && Number(graceMs) >= 0 ? Number(graceMs) : 3000;
+    let exited = false;
     try {
-    const staged = path.join(tmp, 'staged');
-    await fs.promises.cp(source, staged, { recursive: true, verbatimSymlinks: true });
-    const certificate = path.join(root, 'server', 'node', 'ssl', 'certificate');
-    if (fs.existsSync(certificate)) {
-        await fs.promises.cp(certificate, path.join(staged, 'server', 'node', 'ssl', 'certificate'), { recursive: true, verbatimSymlinks: true });
+        log('Waiting for server to exit before checking restart');
+        notifyReady();
+        await waitExit(pid);
+        exited = true;
+        if (download) await removeDownload(download, log);
+        if (waitMs > 0) await sleep(waitMs);
+        if (await checkPort(port, host)) {
+            log('Port already in use; assuming process manager restarted the server');
+            return { started: false, managed: true };
+        }
+        log('Port is free; launching updated server');
+        const launched = await launchServer(root);
+        return { started: !launched?.alreadyRunning, managed: Boolean(launched?.alreadyRunning), pid: launched?.pid || 0 };
+    } catch (error) {
+        log('Restart fallback stopped: ' + error.message);
+        process.exitCode = 1;
+        throw error;
+    } finally {
+        if (exited && download) await removeDownload(download, log);
     }
-    const nodeName = nodeBinaryName();
-    validatePackage(staged, path.join(staged, 'bin', nodeName));
-    const runner = await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(), 'risubard-updater-'));
-    const helper = path.join(runner, 'portable-update.cjs');
-    const node = path.join(runner, nodeName);
-    await fs.promises.copyFile(__filename, helper);
-    await fs.promises.copyFile(process.execPath, node);
-    if (process.platform !== 'win32') {
-        await fs.promises.chmod(node, 0o755);
+}
+
+async function prepareStagedCopy(root, source, options = {}) {
+    root = path.resolve(root);
+    const verify = options.verify || validatePackage;
+    const tmp = await prepareStagingDirectory(root, { verify });
+    try {
+        const staged = path.join(tmp, 'staged');
+        await fs.promises.cp(source, staged, { recursive: true, verbatimSymlinks: true });
+        const certificate = path.join(root, 'server', 'node', 'ssl', 'certificate');
+        if (fs.existsSync(certificate)) {
+            await fs.promises.cp(certificate, path.join(staged, 'server', 'node', 'ssl', 'certificate'), { recursive: true, verbatimSymlinks: true });
+        }
+        const nodeName = nodeBinaryName();
+        const version = verify(staged, path.join(staged, 'bin', nodeName));
+        return { root, tmp, staged, version, nodeName };
+    } catch (error) {
+        if (!fs.existsSync(path.join(tmp, 'backup')) && !fs.existsSync(path.join(tmp, 'install-state.json'))) {
+            await fs.promises.rm(tmp, { recursive: true, force: true });
+        }
+        throw error;
     }
+}
+
+async function applyUnixPortableUpdate(root, source, options = {}) {
+    const resolvedRoot = path.resolve(root);
+    const log = options.log || (message => fs.appendFileSync(path.join(resolvedRoot, 'update.log'), `${new Date().toISOString()} ${message}\n`));
+    const { version } = await prepareStagedCopy(resolvedRoot, source, options);
+    await installStaged(resolvedRoot, {
+        log,
+        verify: options.verify,
+        skipStart: true,
+    });
+    return { version };
+}
+
+async function spawnUnixRestartFallback(root, parentPid, options = {}) {
+    root = path.resolve(root);
+    const port = Number(options.port || 0);
+    const host = String(options.host || '127.0.0.1');
+    const graceMs = Number.isFinite(Number(options.graceMs)) ? Number(options.graceMs) : 3000;
+    const download = options.download || '';
+    const candidateHelper = path.join(root, 'server', 'node', 'portable-update.cjs');
+    let helper = __filename;
+    if (fs.existsSync(candidateHelper)) {
+        try {
+            if (fs.readFileSync(candidateHelper, 'utf8').includes('--restart-if-needed')) {
+                helper = candidateHelper;
+            }
+        } catch {}
+    }
+    const candidateNode = path.join(root, 'bin', nodeBinaryName());
+    const node = fs.existsSync(candidateNode) ? candidateNode : process.execPath;
+    const args = [
+        helper,
+        '--restart-if-needed',
+        root,
+        String(parentPid),
+        String(port),
+        host,
+        String(graceMs),
+        ...(download ? [download] : []),
+    ];
     return await new Promise((resolve, reject) => {
-        const child = spawn(node, [helper, '--install', root, String(parentPid), ...(download ? [download] : [])], {
-            cwd: runner, detached: true, windowsHide: true,
+        const child = spawn(node, args, {
+            cwd: root,
+            detached: true,
+            windowsHide: true,
             stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         });
-        const timer = setTimeout(() => { child.kill(); reject(new Error('Update helper did not start')); }, 15000);
+        const timer = setTimeout(() => { child.kill(); reject(new Error('Restart helper did not start')); }, 15000);
         child.once('error', error => { clearTimeout(timer); reject(error); });
-        child.once('exit', code => { clearTimeout(timer); reject(new Error(`Update helper exited: ${code}`)); });
+        child.once('exit', code => { clearTimeout(timer); reject(new Error(`Restart helper exited: ${code}`)); });
         child.once('message', message => {
             if (message?.ready) { clearTimeout(timer); child.unref(); resolve(child); }
         });
     });
+}
+
+async function stagePortableUpdate(root, source, parentPid, download) {
+    const { root: resolvedRoot, tmp, nodeName } = await prepareStagedCopy(root, source);
+    try {
+        const runner = await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(), 'risubard-updater-'));
+        const helper = path.join(runner, 'portable-update.cjs');
+        const node = path.join(runner, nodeName);
+        await fs.promises.copyFile(__filename, helper);
+        await fs.promises.copyFile(process.execPath, node);
+        if (process.platform !== 'win32') {
+            await fs.promises.chmod(node, 0o755);
+        }
+        return await new Promise((resolve, reject) => {
+            const child = spawn(node, [helper, '--install', resolvedRoot, String(parentPid), ...(download ? [download] : [])], {
+                cwd: runner, detached: true, windowsHide: true,
+                stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+            });
+            const timer = setTimeout(() => { child.kill(); reject(new Error('Update helper did not start')); }, 15000);
+            child.once('error', error => { clearTimeout(timer); reject(error); });
+            child.once('exit', code => { clearTimeout(timer); reject(new Error(`Update helper exited: ${code}`)); });
+            child.once('message', message => {
+                if (message?.ready) { clearTimeout(timer); child.unref(); resolve(child); }
+            });
+        });
     } catch (error) {
         if (!fs.existsSync(path.join(tmp, 'backup')) && !fs.existsSync(path.join(tmp, 'install-state.json'))) {
             await fs.promises.rm(tmp, { recursive: true, force: true });
@@ -526,20 +717,30 @@ module.exports = {
     restoreEntries,
     installStaged,
     startAndVerify,
+    isPortInUse,
+    startDetachedUnixServer,
+    runUnixRestartFallback,
+    applyUnixPortableUpdate,
+    spawnUnixRestartFallback,
     stagePortableUpdate,
     stageWindowsUpdate: stagePortableUpdate,
     cleanupUpdateLeftovers,
     buildWindowsConsoleStartCommand,
 };
 if (require.main === module) {
-    const [mode, root, pid, download] = process.argv.slice(2);
+    const [mode, root, pid, arg4, arg5, arg6, arg7] = process.argv.slice(2);
     if (mode === '--validate') console.log(validatePackage(root));
-    else if (mode === '--install') runHelper(path.resolve(root), Number(pid), download);
+    else if (mode === '--install') runHelper(path.resolve(root), Number(pid), arg4);
+    else if (mode === '--restart-if-needed') {
+        runUnixRestartFallback(path.resolve(root), Number(pid), Number(arg4), arg5 || '127.0.0.1', Number(arg6), arg7, {
+            notifyReady: () => { if (process.send) { process.send({ ready: true }); process.disconnect(); } },
+        }).catch(() => {});
+    }
     else if (mode === '--cleanup') {
         try { require('node:os').setPriority(require('node:os').constants.priority.PRIORITY_LOW); } catch {}
         cleanupUpdateLeftovers();
     }
-    else throw new Error('Expected --validate ROOT, --install ROOT PID [DOWNLOAD] or --cleanup');
+    else throw new Error('Expected --validate ROOT, --install ROOT PID [DOWNLOAD], --restart-if-needed ROOT PID PORT HOST GRACE [DOWNLOAD], or --cleanup');
 } else if (process.env.RISUBARD_READY_FILE) {
     installReadyHook();
 }
