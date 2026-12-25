@@ -12,6 +12,10 @@ const mocks = vi.hoisted(() => ({
     alertSelect: vi.fn(async () => '0'),
     notifySuccess: vi.fn(),
     deleteCharacterChats: vi.fn(async () => []),
+    exportChat: vi.fn(),
+    exportAllChats: vi.fn(),
+    importChat: vi.fn(),
+    chatMergeDialogMount: vi.fn(),
 }))
 
 vi.mock('src/ts/stores.svelte', async () => {
@@ -33,11 +37,15 @@ vi.mock('src/ts/stores.svelte', async () => {
 })
 vi.mock('src/ts/storage/database.svelte', () => ({
     newChatModelDefaults: () => ({}),
+    getDatabase: () => ({ modules: [], enabledModules: [], personas: [], characters: [] }),
+    getCurrentCharacter: () => null,
+    getCurrentChat: () => null,
 }))
 vi.mock('src/ts/storage/chatStorage', () => ({
     ensureChatHydrated: vi.fn(),
 }))
 vi.mock('src/ts/util', () => ({
+    checkPersonaBinded: () => null,
     findCharacterbyId: vi.fn(),
     sleep: async () => {},
     sortableOptions: {},
@@ -90,9 +98,24 @@ vi.mock('src/ts/alert', () => ({
     notifySuccess: mocks.notifySuccess,
 }))
 vi.mock('src/ts/characters', () => ({
-    exportChat: vi.fn(),
+    exportAllChats: mocks.exportAllChats,
+    exportChat: mocks.exportChat,
     getCharImage: vi.fn(async () => ''),
+    importChat: mocks.importChat,
 }))
+vi.mock('src/ts/process/generationState', async () => {
+    const { writable } = await import('svelte/store')
+    return {
+        doingChat: writable(false),
+        isAnyGenerating: writable(false),
+    }
+})
+vi.mock('src/ts/risubard/wikiGenerationState', async () => {
+    const { writable } = await import('svelte/store')
+    return {
+        isWikiGenerating: writable(false),
+    }
+})
 vi.mock('src/ts/gui/sidebarSectionState.svelte', () => ({
     isSidebarSectionOpen: () => true,
     setSidebarSectionOpen: vi.fn(),
@@ -104,6 +127,8 @@ vi.mock('src/ts/gui/appSkinRuntime', () => ({
 vi.mock('src/ts/risubard/chatListActions', () => ({
     deleteCharacterChats: mocks.deleteCharacterChats,
     exportCharacterChats: vi.fn(),
+    loadCharacterChatForMerge: vi.fn(),
+    mergeAndSaveCharacterChats: vi.fn(),
     syncRenamedChatSaveSlots: vi.fn(),
 }))
 vi.mock('src/ts/risubard/chatPreview', () => ({
@@ -119,6 +144,11 @@ vi.mock('./PromptBind.svelte', () => ({ default: () => {} }))
 vi.mock('./ModelBind.svelte', () => ({ default: () => {} }))
 vi.mock('./SidebarResizeHandle.svelte', () => ({ default: () => {} }))
 vi.mock('./ChatManagerDialog.svelte', () => ({ default: () => {} }))
+vi.mock('./ChatMergeDialog.svelte', () => ({
+    default: (_anchor: unknown, props: Record<string, unknown>) => {
+        mocks.chatMergeDialogMount(props)
+    },
+}))
 
 import SideChatList from './SideChatList.svelte'
 import RegexData from './Scripts/RegexData.svelte'
@@ -136,6 +166,7 @@ beforeEach(() => {
         sidebarChatListViewMode: 'list',
         roundIcons: false,
         characters: [{
+            type: 'character',
             chaId: 'char-1',
             name: 'Bot',
             chatPage: 0,
@@ -216,6 +247,62 @@ describe('SideChatList avoids unnecessary chat/Lua UI redraws', () => {
         expect(mocks.changeChatTo).toHaveBeenCalledOnce()
         expect(mocks.changeChatTo).toHaveBeenCalledWith(0)
         expect(get(ReloadGUIPointer)).toBe(0)
+    })
+
+    test('opens the header share flyout menu and triggers current export, all export, import, and merge actions', async () => {
+        const chara = DBState.db.characters[0]
+        mounted = mount(SideChatList, { target: document.body, props: { chara } })
+        await tick()
+        await new Promise((resolve) => setTimeout(resolve, 10))
+
+        async function openShareMenu() {
+            const trigger = document.querySelector<HTMLButtonElement>('[data-chat-share-menu]')!
+            expect(trigger).not.toBeNull()
+            trigger.click()
+            await vi.waitFor(() => expect(document.querySelector('[data-chat-share-export-current]')).not.toBeNull())
+        }
+
+        async function selectMenuItem(selector: string) {
+            const item = document.querySelector<HTMLElement>(selector)!
+            expect(item).not.toBeNull()
+            item.focus()
+            item.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+            await tick()
+        }
+
+        await openShareMenu()
+        await selectMenuItem('[data-chat-share-export-current]')
+        expect(mocks.exportChat).toHaveBeenCalledWith(0)
+
+        await openShareMenu()
+        await selectMenuItem('[data-chat-share-export-all]')
+        expect(mocks.exportAllChats).toHaveBeenCalledOnce()
+
+        await openShareMenu()
+        await selectMenuItem('[data-chat-share-import]')
+        expect(mocks.importChat).toHaveBeenCalledOnce()
+
+        await openShareMenu()
+        await selectMenuItem('[data-chat-share-merge]')
+        expect(mocks.chatMergeDialogMount).toHaveBeenCalledOnce()
+    })
+
+    test('disables current export when deselected and merge when fewer than two chats remain', async () => {
+        const chara = DBState.db.characters[0]
+        chara.chats = [chara.chats[0]]
+        chatDeselected.set(true)
+        mounted = mount(SideChatList, { target: document.body, props: { chara } })
+        await tick()
+        await new Promise((resolve) => setTimeout(resolve, 10))
+
+        const trigger = document.querySelector<HTMLButtonElement>('[data-chat-share-menu]')!
+        trigger.click()
+        await vi.waitFor(() => expect(document.querySelector('[data-chat-share-export-current]')).not.toBeNull())
+
+        const exportCurrent = document.querySelector<HTMLElement>('[data-chat-share-export-current]')!
+        const mergeItem = document.querySelector<HTMLElement>('[data-chat-share-merge]')!
+        expect(exportCurrent.getAttribute('aria-disabled')).toBe('true')
+        expect(mergeItem.getAttribute('aria-disabled')).toBe('true')
     })
 })
 

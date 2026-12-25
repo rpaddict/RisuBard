@@ -70,6 +70,20 @@ describe('risu trigger activation', () => {
         expect(activate).toHaveBeenCalledTimes(2)
     })
 
+    test('does not activate on touch pointerdown so scrolling over buttons does not fire them', async () => {
+        const activate = vi.fn()
+        const handlers = createRisuTriggerActivation(activate, {
+            pointerDownFallback: true,
+        })
+        const target = triggerButton()
+
+        await handlers.pointerdown({ target, button: 0, pointerType: 'touch' } as unknown as PointerEvent)
+        expect(activate).not.toHaveBeenCalled()
+
+        await handlers.click({ target } as unknown as MouseEvent)
+        expect(activate).toHaveBeenCalledOnce()
+    })
+
     test('keeps keyboard-generated click activation', async () => {
         const activate = vi.fn()
         const handlers = createRisuTriggerActivation(activate)

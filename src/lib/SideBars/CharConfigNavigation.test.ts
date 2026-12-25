@@ -179,10 +179,14 @@ describe('character configuration navigation', () => {
         const charConfig = source('src/lib/SideBars/CharConfig.svelte')
         const header = chatList.slice(chatList.indexOf('data-chat-list-header'), chatList.indexOf('id="sidebar-chat-list-panel"'))
         const headerActions = ['data-sidebar-new-chat', 'data-chat-new-folder', 'data-chat-view-mode-toggle',
-            'data-chat-manager-open', 'data-chat-list-toggle']
+            'data-chat-manager-open', 'data-chat-share-menu', 'data-chat-list-toggle']
         const positions = headerActions.map(action => header.indexOf(action))
         expect(positions.every(position => position >= 0)).toBe(true)
         expect(positions).toEqual([...positions].sort((a, b) => a - b))
+        expect(header).toContain('data-chat-share-export-current')
+        expect(header).toContain('data-chat-share-export-all')
+        expect(header).toContain('data-chat-share-import')
+        expect(header).toContain('data-chat-share-merge')
         expect(header).not.toContain('data-chat-list-hint')
         expect(chatList).not.toContain('data-chat-list-toolbar')
         expect(chatList).not.toContain('bookmarkListOpen')

@@ -25,7 +25,8 @@ export function createRisuTriggerActivation(
 
     return {
         async pointerdown(event: PointerEvent) {
-            if (!options.pointerDownFallback || event.button !== 0) return
+            // Touch pointerdown starts scrolls and swipes too; wait for the native click instead of firing on contact.
+            if (!options.pointerDownFallback || event.button !== 0 || event.pointerType === 'touch') return
             const origin = findTriggerOrigin(event.target)
             if (!origin) return
             pointerOrigin = origin

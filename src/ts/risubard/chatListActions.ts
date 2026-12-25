@@ -3,9 +3,10 @@ import type { Chat, character } from '../storage/database.svelte'
 import { ensureChatHydrated } from '../storage/chatStorage'
 import { alertClear, alertConfirm, alertError, alertWait, notifyError, notifySuccess } from '../alert'
 import { language } from '../../lang'
-import { changeChatTo, downloadFile, forageStorage, requestImmediateSave } from '../globalApi.svelte'
+import { changeChatTo, downloadFile, forageStorage, requestImmediateSave, trackChatForSave } from '../globalApi.svelte'
 import { chatDeselected, DBState, selectedCharID } from '../stores.svelte'
 import { preservePainterChatGallery } from '../bardPainter/gallery'
+import { mergeCharacterChats } from './chatMerge'
 import { syncMemorySaveChatName } from './memorySaveSlots'
 
 const isSelectedCharacter = (target: character) =>
@@ -151,4 +152,53 @@ export async function exportCharacterChats(targetCharacter: character, chatIds: 
     } catch (error) {
         alertError(error)
     }
+}
+
+/** Loads and snapshots a single chat for the merge dialog. */
+export async function loadCharacterChatForMerge(
+    targetCharacter: character | undefined,
+    chatId: string,
+    snapshot: (chat: Chat) => Chat,
+): Promise<Chat> {
+    if (!targetCharacter) throw new Error('캐릭터 정보를 불러오지 못했습니다.')
+    const index = targetCharacter.chats.findIndex(chat => chat.id === chatId)
+    const chat = await ensureChatHydrated(targetCharacter.chats, index, targetCharacter.chaId)
+    if (!chat || chat._placeholder) throw new Error('챗 데이터를 불러오지 못했습니다.')
+    return snapshot(chat)
+}
+
+/** Merges ordered chats into a new chat, persists it, and activates it when still on the same character. */
+export async function mergeAndSaveCharacterChats(
+    targetCharacter: character | undefined,
+    ids: string[],
+    name: string,
+    options: {
+        isBusy(): boolean
+        snapshot(chat: Chat): Chat
+    },
+): Promise<void> {
+    if (!targetCharacter || targetCharacter.type !== 'character') return
+    const existingChatIds = new Set(targetCharacter.chats.map(chat => chat.id))
+    const merged = await mergeCharacterChats(targetCharacter, ids, name, {
+        hydrate: async (id) => {
+            if (options.isBusy()) {
+                throw new Error('진행 중인 생성 작업이 끝난 뒤 병합해 주세요.')
+            }
+            const index = targetCharacter.chats.findIndex(chat => chat.id === id)
+            return ensureChatHydrated(targetCharacter.chats, index, targetCharacter.chaId)
+        },
+        snapshot: options.snapshot,
+        save: async () => {
+            for (const chat of targetCharacter.chats) {
+                if (chat.id && !existingChatIds.has(chat.id)) trackChatForSave(targetCharacter.chaId, chat.id)
+            }
+            const pending = requestImmediateSave({ flushServer: true, rejectOnFailure: true })
+            if (!pending) throw new Error('저장 기능이 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.')
+            await pending
+        },
+    })
+    if (isSelectedCharacter(targetCharacter)) {
+        changeChatTo(merged.id!)
+    }
+    notifySuccess('합본 챗을 만들었습니다. Memory Wiki에서 위키 리부트를 실행해 주세요.')
 }

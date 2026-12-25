@@ -2,7 +2,7 @@
     import { onDestroy, untrack } from "svelte";
     import { v4 } from "uuid";
     import Sortable from 'sortablejs/modular/sortable.core.esm.js';
-    import { DownloadIcon, PencilIcon, TrashIcon, SplitIcon, FolderPlusIcon, FolderIcon, FolderOpenIcon, PackageIcon, CopyIcon, PlusIcon, EllipsisIcon, XIcon, ListChecksIcon, UserRoundIcon, FolderInputIcon, FolderMinusIcon, ArrowUpIcon, ArrowDownIcon, ArrowLeftIcon, GripVerticalIcon, ChevronRightIcon, ChevronDownIcon, PaletteIcon, Maximize2Icon, LayoutGridIcon, ListIcon, SmileIcon, CheckIcon, ExternalLinkIcon } from "@lucide/svelte";
+    import { DownloadIcon, FileDownIcon, HardDriveUploadIcon, MergeIcon, Share2Icon, PencilIcon, TrashIcon, SplitIcon, FolderPlusIcon, FolderIcon, FolderOpenIcon, PackageIcon, CopyIcon, PlusIcon, EllipsisIcon, XIcon, ListChecksIcon, UserRoundIcon, FolderInputIcon, FolderMinusIcon, ArrowUpIcon, ArrowDownIcon, ArrowLeftIcon, GripVerticalIcon, ChevronRightIcon, ChevronDownIcon, PaletteIcon, Maximize2Icon, LayoutGridIcon, ListIcon, SmileIcon, CheckIcon, ExternalLinkIcon } from "@lucide/svelte";
 
     import type { Chat, ChatFolder, character } from "src/ts/storage/database.svelte";
     import { newChatModelDefaults } from "src/ts/storage/database.svelte";
@@ -15,7 +15,7 @@
     import { characterAppSkinId, findAppSkin } from "src/ts/gui/appSkinRuntime";
     import ShButton from "../UI/GUI/ShButton.svelte";
 
-    import { exportChat, getCharImage } from "src/ts/characters";
+    import { exportAllChats, exportChat, getCharImage, importChat } from "src/ts/characters";
     import { alertConfirm, alertError, alertInput, alertSelect, alertStore, notifySuccess } from "src/ts/alert";
     import { findCharacterbyId, sleep, sortableOptions } from "src/ts/util";
 
@@ -29,7 +29,10 @@
     import { forageStorage } from "src/ts/globalApi.svelte";
     import { completeMemoryWikiFork, forkMemoryWiki } from "src/ts/risubard/memoryWikiFork";
     import { createUniqueDisplayName } from 'src/ts/displayName';
+    import { doingChat, isAnyGenerating } from "src/ts/process/generationState";
+    import { isWikiGenerating } from "src/ts/risubard/wikiGenerationState";
     import ChatManagerDialog from "./ChatManagerDialog.svelte";
+    import ChatMergeDialog from "./ChatMergeDialog.svelte";
     import ShDropdownMenu from '../UI/GUI/ShDropdownMenu.svelte';
     import ShDropdownMenuTrigger from '../UI/GUI/ShDropdownMenuTrigger.svelte';
     import ShDropdownMenuContent from '../UI/GUI/ShDropdownMenuContent.svelte';
@@ -38,7 +41,7 @@
     import SidebarResizeHandle from './SidebarResizeHandle.svelte';
     import { normalizeChatListHeight } from 'src/ts/gui/sidebarLayout';
     import { rebindPainterChatScope } from 'src/ts/bardPainter/chatScope';
-    import { deleteCharacterChats, exportCharacterChats, syncRenamedChatSaveSlots } from 'src/ts/risubard/chatListActions';
+    import { deleteCharacterChats, exportCharacterChats, loadCharacterChatForMerge, mergeAndSaveCharacterChats, syncRenamedChatSaveSlots } from 'src/ts/risubard/chatListActions';
     import { chatIdRange, chatSection, gatherSelectionAfterDrag, resolveNewChatFolderId, shiftSelectedChats } from 'src/ts/risubard/chatListOrder';
     import { CHAT_THUMBNAIL_EMOJIS, normalizeThumbnailEmoji, resolveChatInitial } from 'src/ts/risubard/chatThumbnail';
     import { loadChatPreview } from 'src/ts/risubard/chatPreview';
@@ -132,6 +135,24 @@
         return id === '' ? language.appSkin.defaultSkin : (findAppSkin(id, DBState.db)?.name ?? id)
     })
     let managerOpen = $state(false)
+    let mergeOpen = $state(false)
+    const isGroupChat = $derived((chara as { type?: string } | undefined)?.type === 'group')
+    const canExportCurrentChat = $derived(!!activeChat && !$chatDeselected)
+    const canExportAllChats = $derived((chara.chats?.length ?? 0) > 0)
+    const canMergeChats = $derived(
+        !isGroupChat && (chara.chats?.length ?? 0) >= 2 && !$doingChat && !$isAnyGenerating && !$isWikiGenerating
+    )
+
+    function loadMergeChat(id: string): Promise<Chat> {
+        return loadCharacterChatForMerge(chara, id, (chat) => $state.snapshot(chat))
+    }
+
+    function mergeChats(ids: string[], name: string): Promise<void> {
+        return mergeAndSaveCharacterChats(chara, ids, name, {
+            isBusy: () => $doingChat || $isAnyGenerating || $isWikiGenerating,
+            snapshot: (chat) => $state.snapshot(chat),
+        })
+    }
 
     function toggleViewMode(): void {
         closeThumbFlyout()
@@ -210,6 +231,7 @@
         chara?.chaId
         untrack(() => {
             selectedChatIds = []
+            mergeOpen = false
             closeThumbFlyout()
         })
     })
@@ -924,6 +946,10 @@
             margin={false} hiddenName name={`${chat.name} 선택`} className="shrink-0 self-stretch pl-2 pr-1" />
     </span>
 {/snippet}
+{#if mergeOpen}
+    <ChatMergeDialog open={mergeOpen} chats={chara.chats} loadChat={loadMergeChat}
+        onMerge={mergeChats} onOpenChange={(open) => { mergeOpen = open }} />
+{/if}
 {#if managerOpen}
     <ChatManagerDialog open={managerOpen} bind:chara onOpenChange={(open) => { managerOpen = open }} />
 {/if}
@@ -962,6 +988,48 @@
                 <ShButton data-chat-manager-open variant="ghost" size="icon-sm" className="size-7" aria-label="챗 목록 크게 보기" title="챗 목록 크게 보기" onclick={() => { managerOpen = true }}>
                     <Maximize2Icon size={15} />
                 </ShButton>
+                <ShDropdownMenu onOpenChange={(open) => { if (open) { closeThumbFlyout(); hidePreview() } }}>
+                    <ShDropdownMenuTrigger
+                        data-chat-share-menu
+                        aria-label="챗 공유 및 내보내기"
+                        title="챗 공유 / 내보내기"
+                        class="risu-button-lift inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-transparent text-textcolor transition-colors select-none outline-none hover:bg-selected/30 focus-visible:border-borderc focus-visible:ring-2 focus-visible:ring-borderc/50 data-[state=open]:bg-selected/40 cursor-pointer"
+                    >
+                        <Share2Icon size={15} />
+                    </ShDropdownMenuTrigger>
+                    <ShDropdownMenuContent align="end" class="min-w-44">
+                        <ShDropdownMenuItem
+                            data-chat-share-export-current
+                            disabled={!canExportCurrentChat}
+                            onSelect={() => { if (canExportCurrentChat) void exportChat(chara.chatPage) }}
+                        >
+                            <FileDownIcon size={15} />현재 챗 내보내기
+                        </ShDropdownMenuItem>
+                        <ShDropdownMenuItem
+                            data-chat-share-export-all
+                            disabled={!canExportAllChats}
+                            onSelect={() => void exportAllChats()}
+                        >
+                            <DownloadIcon size={15} />모든 챗 내보내기
+                        </ShDropdownMenuItem>
+                        <ShDropdownMenuItem
+                            data-chat-share-import
+                            onSelect={() => void importChat()}
+                        >
+                            <HardDriveUploadIcon size={15} />챗 가져오기
+                        </ShDropdownMenuItem>
+                        {#if !isGroupChat}
+                            <ShDropdownMenuSeparator />
+                            <ShDropdownMenuItem
+                                data-chat-share-merge
+                                disabled={!canMergeChats}
+                                onSelect={() => { mergeOpen = true }}
+                            >
+                                <MergeIcon size={15} />챗 이어 붙이기
+                            </ShDropdownMenuItem>
+                        {/if}
+                    </ShDropdownMenuContent>
+                </ShDropdownMenu>
                 <ShButton data-chat-list-toggle variant="ghost" size="icon-sm" className="size-7"
                     aria-expanded={chatListExpanded}
                     aria-controls="sidebar-chat-list-panel"

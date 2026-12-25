@@ -31,6 +31,7 @@ vi.mock('../globalApi.svelte', () => ({
     downloadFile: vi.fn(),
     forageStorage: { createAuth: vi.fn() },
     requestImmediateSave: mocks.requestImmediateSave,
+    trackChatForSave: vi.fn(),
 }))
 vi.mock('../storage/chatStorage', () => ({
     ensureChatHydrated: mocks.ensureChatHydrated,

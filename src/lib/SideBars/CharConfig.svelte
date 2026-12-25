@@ -16,9 +16,8 @@
     import Help from "../Others/Help.svelte";
     import { exportChar } from "src/ts/characterCards";
     import { getElevenTTSVoices, getWebSpeechTTSVoices, getVOICEVOXVoices, oaiVoices, getNovelAIVoices } from "src/ts/process/tts";
-    import { getFileSrc, assetFolderScan, scanCharacterAssetFolder, changeChatTo, requestImmediateSave, trackChatForSave } from "src/ts/globalApi.svelte";
-    import { ensureChatHydrated } from "src/ts/storage/chatStorage";
-    import { mergeCharacterChats } from "src/ts/risubard/chatMerge";
+    import { getFileSrc, assetFolderScan, scanCharacterAssetFolder } from "src/ts/globalApi.svelte";
+    import { loadCharacterChatForMerge, mergeAndSaveCharacterChats } from "src/ts/risubard/chatListActions";
     import { doingChat, isAnyGenerating } from "src/ts/process/generationState";
     import { isWikiGenerating } from "src/ts/risubard/wikiGenerationState";
     import ChatMergeDialog from "./ChatMergeDialog.svelte";
@@ -72,41 +71,15 @@ import ShButton from "../UI/GUI/ShButton.svelte";
     let pkgIncludeInlays = $state(false)
     let mergeOpen = $state(false)
 
-    async function loadMergeChat(id: string): Promise<Chat> {
-        const target = DBState.db.characters[$selectedCharID]
-        if (!target) throw new Error('캐릭터 정보를 불러오지 못했습니다.')
-        const index = target.chats.findIndex(chat => chat.id === id)
-        const chat = await ensureChatHydrated(target.chats, index, target.chaId)
-        if (!chat || chat._placeholder) throw new Error('챗 데이터를 불러오지 못했습니다.')
-        return $state.snapshot(chat)
+    function loadMergeChat(id: string): Promise<Chat> {
+        return loadCharacterChatForMerge(DBState.db.characters[$selectedCharID] as character | undefined, id, (chat) => $state.snapshot(chat))
     }
 
-    async function mergeChats(ids: string[], name: string): Promise<void> {
-        const targetCharacter = DBState.db.characters[$selectedCharID]
-        if (!targetCharacter || targetCharacter.type !== 'character') return
-        const existingChatIds = new Set(targetCharacter.chats.map(chat => chat.id))
-        const merged = await mergeCharacterChats(targetCharacter, ids, name, {
-            hydrate: async (id) => {
-                if ($doingChat || $isAnyGenerating || $isWikiGenerating) {
-                    throw new Error('진행 중인 생성 작업이 끝난 뒤 병합해 주세요.')
-                }
-                const index = targetCharacter.chats.findIndex(chat => chat.id === id)
-                return ensureChatHydrated(targetCharacter.chats, index, targetCharacter.chaId)
-            },
+    function mergeChats(ids: string[], name: string): Promise<void> {
+        return mergeAndSaveCharacterChats(DBState.db.characters[$selectedCharID] as character | undefined, ids, name, {
+            isBusy: () => $doingChat || $isAnyGenerating || $isWikiGenerating,
             snapshot: (chat) => $state.snapshot(chat),
-            save: async () => {
-                for (const chat of targetCharacter.chats) {
-                    if (chat.id && !existingChatIds.has(chat.id)) trackChatForSave(targetCharacter.chaId, chat.id)
-                }
-                const pending = requestImmediateSave({ flushServer: true, rejectOnFailure: true })
-                if (!pending) throw new Error('저장 기능이 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.')
-                await pending
-            },
         })
-        if (DBState.db.characters[$selectedCharID]?.chaId === targetCharacter.chaId) {
-            changeChatTo(merged.id!)
-        }
-        notifySuccess('합본 챗을 만들었습니다. Memory Wiki에서 위키 리부트를 실행해 주세요.')
     }
     let viewSubMenu = $state(0)
     $effect(() => {
