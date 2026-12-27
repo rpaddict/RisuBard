@@ -14,22 +14,57 @@ import {
     storyTimeStamp,
     type MemoryStoryTime,
 } from '../../packages/risubard-core/src/memoryMetadata'
-import { buildCharacterLedgers, formatCharacterLedger, type LedgerEntry } from './risubard-change-ledger'
+import {
+    buildCanonicalLedgers,
+    formatCharacterLedger,
+    type LedgerEntryWithHistory,
+} from './risubard-change-ledger'
+import {
+    annotateProvenanceReferences,
+    collectReverseProvenanceRequests,
+} from './risubard-provenance'
+import {
+    buildCharacterIdentities,
+    formatEventPerspectiveBoundary,
+    isEventVisibleToPerspective,
+} from './risubard-knowledge-boundary'
+import {
+    buildEpistemicLedger,
+    formatEpistemicLedgerBlock,
+    selectActiveEpistemicEntries,
+    type EpistemicLedger,
+} from './risubard-epistemic-ledger'
+import {
+    accumulateLinkActivation,
+    applyLateralInhibition,
+    computeSpreadingImpulse,
+    continuousTemporalDecayBonus,
+} from './risubard-spreading-activation'
+import {
+    buildDiverseSlate,
+    buildTopicalFeatureTokens,
+} from './risubard-slate-packer'
 
 const MAX_LEDGER_TOKENS = 400
+const MAX_EPISTEMIC_TOKENS = 600
 
-const MAX_SELECTED_DOCUMENTS = 12
-// Client validation accepts at most 44 sources per inquiry.
+const MAX_SELECTED_DOCUMENTS = 24
+// Client validation accepts up to 64 sources per inquiry.
 const MAX_REQUIRED_DOCUMENTS = 32
 const MAX_SOURCE_CHARACTERS = 12_000
 const MAX_FALLBACK_CURRENT_INPUT_CHARACTERS = 128
 const MAX_SEMANTIC_SEEDS = 32
-const MAX_EXPANDED_DOCUMENTS_PER_HOP = 8
-const MAX_EDGES_PER_DOCUMENT = 16
-const MAX_INSPECTED_EDGES = 256
+const MAX_EXPANDED_DOCUMENTS_PER_HOP = 24
+const MAX_EDGES_PER_DOCUMENT = 64
+const MAX_INSPECTED_EDGES = 1_024
 const MAX_HOPS = 2
 const MAX_SOURCE_MATCHES = 32
 const MIN_TRIMMED_CANON_TOKENS = 256
+const COMPACT_CANON_MIN_TOKENS = 96
+const COMPACT_CANON_MAX_TOKENS = 240
+const COMPACT_CANON_MARKER = '[Compact canon card: condensed to fit more scene participants; omitted details are not evidence of absence]'
+const MAX_RETURNING_ENTITIES = 2
+const RETURNING_EVENT_BONUS = 14
 const TRIMMED_CANON_MARKER = '[Partial canon excerpt trimmed to fit the memory budget; omitted parts are not evidence of absence]'
 const DEFAULT_SELECTED_SOURCE_MESSAGES = 8
 const MAX_MAP_ANCHORS_BEFORE_EVENTS = 4
@@ -142,6 +177,10 @@ export interface MarkdownInquiryInput {
     rankedDocumentIds?: readonly string[]
     /** Optional open story thread line selected by a Decisions model for the next reply. */
     preferredOpenThread?: string
+    /** Optional perspective character IDs for ReverieMem-style visibility boundaries. */
+    perspectiveCharacterIds?: readonly string[]
+    /** 'tag' (default) annotates out-of-perspective events; 'strict' filters them out. */
+    perspectiveMode?: 'tag' | 'strict'
     timeline?: InquiryTimelineInput
     tokenBudget?: {
         target: number
@@ -215,6 +254,7 @@ interface NormalizedDocument {
     links: string
     keys: string[]
     keywords: string[]
+    featureTokens: Set<string>
 }
 
 interface InquiryCatalogBase {
@@ -329,14 +369,19 @@ function normalizedDocument(
 ): NormalizedDocument {
     const cached = normalizedDocumentCache.get(document)
     if (cached) return cached
+    const title = normalized(document.title)
+    const aliases = document.aliases.map(normalized)
+    const links = normalized(document.links.join(' '))
+    const keywords = (document.retrievalMetadata?.keywords ?? []).slice(0, 24)
+        .map((keyword) => normalized(keyword.slice(0, 80)))
     const value = {
-        title: normalized(document.title),
-        aliases: document.aliases.map(normalized),
+        title,
+        aliases,
         content: normalized(document.content),
-        links: normalized(document.links.join(' ')),
+        links,
         keys: documentKeys(document),
-        keywords: (document.retrievalMetadata?.keywords ?? []).slice(0, 24)
-            .map((keyword) => normalized(keyword.slice(0, 80))),
+        keywords,
+        featureTokens: buildTopicalFeatureTokens({ title, aliases, keywords, links }),
     }
     normalizedDocumentCache.set(document, value)
     return value
@@ -697,8 +742,16 @@ export function inquireMarkdownDocuments(
         ? Math.max(0, MAX_SELECTED_DOCUMENTS - input.documents.filter(document => document.status === 'active'
             && document.contextMode !== 'never' && (document.contextMode === 'always' || document.type === 'scene')).length)
         : MAX_SELECTED_DOCUMENTS
-    const eligibleDocuments = input.documents.filter((document) =>
+    const activeDocuments = input.documents.filter((document) =>
         isEligible(document, input))
+    const characterIdentities = buildCharacterIdentities(activeDocuments)
+    const explicitPerspectiveIds = new Set(
+        (input.perspectiveCharacterIds ?? []).filter((id) => typeof id === 'string' && id.trim().length > 0)
+    )
+    const eligibleDocuments = input.perspectiveMode === 'strict' && explicitPerspectiveIds.size > 0
+        ? activeDocuments.filter((document) =>
+            isEventVisibleToPerspective(document, characterIdentities, explicitPerspectiveIds))
+        : activeDocuments
     const characterTitles = new Set(eligibleDocuments
         .filter((document) => document.type === 'character')
         .flatMap((document) => [document.title, ...document.aliases]
@@ -721,11 +774,21 @@ export function inquireMarkdownDocuments(
     const latestSequence = Math.max(0, ...sequences.values())
     const eventTimes = new Map<number, MemoryStoryTime>()
     const eventOrdersBySequence = new Map<number, number>()
+    const eventsBySequence = new Map<number, MarkdownWikiDocument>()
+    const inactiveSequences = new Set<number>()
     const sourceMessageTimes = new Map<string, MemoryStoryTime>()
     for (const document of input.documents) {
         const sequence = sequences.get(document.id)
         const order = storyOrders.get(document.id)
         if (sequence !== undefined && order !== undefined) eventOrdersBySequence.set(sequence, order)
+        if (document.type === 'event') {
+            if (sequence !== undefined && document.status === 'active') {
+                eventsBySequence.set(sequence, document)
+            } else if (document.status !== 'active' && typeof document.sequence === 'number'
+                && Number.isSafeInteger(document.sequence) && document.sequence > 0) {
+                inactiveSequences.add(document.sequence)
+            }
+        }
         const time = document.retrievalMetadata?.storyTime
         if (sequence !== undefined && time) eventTimes.set(sequence, time)
         if (document.type === 'event' && time) {
@@ -734,6 +797,7 @@ export function inquireMarkdownDocuments(
             }
         }
     }
+    for (const activeSeq of eventsBySequence.keys()) inactiveSequences.delete(activeSeq)
     const presentTime = latestPresentStoryTime(eventTimes, eventOrdersBySequence)
     // Hub pages link to many events; expand toward relevant, then recent ones.
     const neighborRank = new Map<string, number>()
@@ -949,16 +1013,22 @@ export function inquireMarkdownDocuments(
                     || (sequences.get(right) ?? 0) - (sequences.get(left) ?? 0)
                     || left.localeCompare(right))
                 .slice(0, MAX_EDGES_PER_DOCUMENT)
+            const sourceDegree = base.adjacency.get(candidate.document.id)?.size ?? 1
             for (const neighborId of neighbors) {
                 if (inspectedEdgeCount >= MAX_INSPECTED_EDGES) break
                 inspectedEdgeCount += 1
-                const linkScore = hop === 0 ? 8 : 4
+                const impulse = computeSpreadingImpulse({
+                    hop,
+                    sourceDirectScore: candidate.directScore,
+                    sourceLinkScore: candidate.linkScore,
+                    sourceDegree,
+                })
                 const existing = candidates.get(neighborId)
                 if (existing) {
                     existing.hop = Math.min(existing.hop, hop + 1)
-                    existing.linkScore = Math.max(
+                    existing.linkScore = accumulateLinkActivation(
                         existing.linkScore,
-                        linkScore
+                        impulse
                     )
                     continue
                 }
@@ -975,13 +1045,79 @@ export function inquireMarkdownDocuments(
                         termWeights
                     ),
                     hop: hop + 1,
-                    linkScore,
+                    linkScore: impulse,
                     recencyBonus: recencyBonusOf(neighbor),
                 })
             }
             if (inspectedEdgeCount >= MAX_INSPECTED_EDGES) break
         }
         if (inspectedEdgeCount >= MAX_INSPECTED_EDGES) break
+    }
+    applyLateralInhibition(candidates.values())
+
+    // Returning-entity anchor boost: when a directly mentioned character, location,
+    // faction, or item has been absent from recent turns (and recent events), boost
+    // its latest linked past event so long-dormant promises/states resurface naturally.
+    const returningEntityTypes = new Set(['character', 'location', 'faction', 'item'])
+    const fallbackNormalized = input.fallbackInput ? normalized(input.fallbackInput) : ''
+    const recentEventIds = new Set(
+        eligibleDocuments
+            .filter((document) => document.type === 'event' && recencyBonusOf(document) > 0)
+            .map((document) => document.id),
+    )
+    const returningEntities = [...candidates.values()]
+        .filter((candidate) => candidate.hop === 0
+            && candidate.directScore > 0
+            && returningEntityTypes.has(candidate.document.type))
+        .filter((candidate) => {
+            const names = [candidate.document.title, ...(candidate.document.aliases ?? [])]
+                .map(normalized)
+                .filter((name) => name.length >= 2)
+            if (fallbackNormalized && names.some((name) => fallbackNormalized.includes(name))) {
+                return false
+            }
+            const neighbors = base.adjacency.get(candidate.document.id)
+            if (!neighbors || neighbors.size === 0) return false
+            for (const neighborId of neighbors) {
+                if (recentEventIds.has(neighborId)) return false
+            }
+            return fallbackNormalized.length > 0 || latestSequence > RECENT_EVENT_WINDOW_TURNS
+        })
+        .sort((left, right) => right.directScore - left.directScore
+            || left.document.id.localeCompare(right.document.id))
+        .slice(0, MAX_RETURNING_ENTITIES)
+    for (const entity of returningEntities) {
+        const neighbors = [...(base.adjacency.get(entity.document.id) ?? [])]
+        let latestPastEvent: { id: string; sequence: number } | undefined
+        for (const neighborId of neighbors) {
+            const neighbor = byId.get(neighborId)
+            const seq = sequences.get(neighborId)
+            if (!neighbor || neighbor.type !== 'event' || seq === undefined) continue
+            if (recentEventIds.has(neighborId)) continue
+            if (!latestPastEvent || seq > latestPastEvent.sequence) {
+                latestPastEvent = { id: neighborId, sequence: seq }
+            }
+        }
+        if (!latestPastEvent) continue
+        const existing = candidates.get(latestPastEvent.id)
+        if (existing) {
+            existing.linkScore += RETURNING_EVENT_BONUS
+        } else if (candidates.size < candidateLimit) {
+            const eventDoc = byId.get(latestPastEvent.id)!
+            candidates.set(latestPastEvent.id, {
+                document: eventDoc,
+                directScore: lexicalScore(
+                    eventDoc,
+                    normalizedQuery,
+                    terms,
+                    characterAnchorTerms,
+                    termWeights,
+                ),
+                hop: 1,
+                linkScore: RETURNING_EVENT_BONUS,
+                recencyBonus: recencyBonusOf(eventDoc),
+            })
+        }
     }
 
     const pastIntent = hasPastIntent(input.currentInput)
@@ -1009,7 +1145,16 @@ export function inquireMarkdownDocuments(
         (input.rankedDocumentIds ?? []).map((id, index) => [id, index] as const),
     )
     const hasRankedDocs = rankedDocRank.size > 0
-    const automatic = [...candidates.values()]
+    const activePerspectiveIds = explicitPerspectiveIds.size > 0
+        ? explicitPerspectiveIds
+        : new Set(
+            [...candidates.values()]
+                .filter((candidate) => candidate.document.type === 'character'
+                    && candidate.hop === 0
+                    && candidate.directScore > 0)
+                .map((candidate) => candidate.document.id)
+        )
+    const scoredAutomatic = [...candidates.values()]
         .filter((candidate) => !requiredIds.has(candidate.document.id))
         .filter((candidate) => candidate.document.type !== 'character'
             || candidate.hop === 0
@@ -1018,10 +1163,22 @@ export function inquireMarkdownDocuments(
             || historicalEvidenceIntent
             || chronologyIntent
             || linkedCharacterIntent)
-        .map((candidate) => ({
-            ...candidate,
-            score: candidateScore(candidate, pastIntent, currentIntent),
-        }))
+        .map((candidate) => {
+            const temporalBonus = candidate.document.type === 'event'
+                && input.timeline !== undefined
+                && !isRecencyOnly(candidate)
+                ? continuousTemporalDecayBonus({
+                    sequence: sequences.get(candidate.document.id),
+                    latestSequence,
+                    pastIntent,
+                    chronologyIntent,
+                })
+                : 0
+            return {
+                ...candidate,
+                score: candidateScore(candidate, pastIntent, currentIntent) + temporalBonus,
+            }
+        })
         .sort((left, right) => {
             if (hasRankedDocs) {
                 const leftRank = rankedDocRank.get(left.document.id)
@@ -1034,15 +1191,40 @@ export function inquireMarkdownDocuments(
                 || right.document.updated.localeCompare(left.document.updated)
                 || left.document.id.localeCompare(right.document.id)
         })
+    const automatic = hasRankedDocs
+        ? scoredAutomatic
+        : buildDiverseSlate(scoredAutomatic.map((candidate) => {
+            const norm = normalizedDocument(candidate.document)
+            const covered = new Set<string>()
+            for (const term of terms) {
+                if (norm.title.includes(term)
+                    || norm.aliases.some((alias) => alias.includes(term))
+                    || norm.keywords.some((keyword) => keyword.includes(term))
+                    || norm.links.includes(term)
+                    || norm.content.includes(term)) {
+                    covered.add(term)
+                }
+            }
+            return {
+                ...candidate,
+                id: candidate.document.id,
+                type: candidate.document.type,
+                updated: candidate.document.updated,
+                pinned: candidate.directScore >= EXPLICIT_EVENT_SCORE,
+                featureTokens: norm.featureTokens,
+                coveredQueryTerms: covered,
+            }
+        }))
     const tokenBudget = normalizeRisuBardInquiryTokenBudget(
         input.tokenBudget?.target,
         input.tokenBudget?.maximum,
         input.tokenBudget?.events,
         input.tokenBudget?.perSource,
     )
-    const pageTokenCap = wikiPageTokenCap(tokenBudget)
-    let ledgers: Map<string, LedgerEntry[]> | undefined
-    const characterLedgers = () => ledgers ??= buildCharacterLedgers(eligibleDocuments, sequences, storyOrders)
+    const optionalCanonCount = automatic.filter((candidate) => candidate.document.type !== 'event').length
+    const pageTokenCap = wikiPageTokenCap(tokenBudget, optionalCanonCount > 0 ? optionalCanonCount : undefined)
+    let ledgers: Map<string, LedgerEntryWithHistory[]> | undefined
+    const canonicalLedgers = () => ledgers ??= buildCanonicalLedgers(eligibleDocuments, sequences, storyOrders)
     const prepared = [
         ...(input.contextSelection === 'auto' ? [] : requiredDocuments).map((document) => ({
             document,
@@ -1058,11 +1240,11 @@ export function inquireMarkdownDocuments(
         // keep every other named character out; events and pinned pages keep the per-source cap.
         const sourceBudget = candidate.document.type === 'event' || requiredIds.has(candidate.document.id)
             ? tokenBudget.perSource : pageTokenCap
-        // A character's change ledger leads its card and takes at most a quarter of its share.
-        const ledgerEntries = candidate.document.type === 'character'
-            ? characterLedgers().get(candidate.document.id) : undefined
+        // A canon page's change ledger leads its card and takes at most a quarter of its share.
+        const ledgerEntries = candidate.document.type !== 'event' && candidate.document.type !== 'scene'
+            ? canonicalLedgers().get(candidate.document.id) : undefined
         const ledgerBlock = ledgerEntries?.length
-            ? truncateToTokenBudget(formatCharacterLedger(ledgerEntries, eventTimes, presentTime),
+            ? truncateToTokenBudget(formatCharacterLedger(ledgerEntries, eventTimes, presentTime, candidate.document.content),
                 Math.min(MAX_LEDGER_TOKENS, Math.floor(sourceBudget / 4)))
             : ''
         const perSource = ledgerBlock
@@ -1102,21 +1284,22 @@ export function inquireMarkdownDocuments(
                 }
             }
         }
-        // A canon line's (#N) names the event that set it; its story day says when.
-        if (candidate.document.type !== 'event' && eventTimes.size > 0) {
-            content = content.replace(/\(#(\d{1,6})\)/gu, (match, value: string) => {
-                const stamp = storyTimeStamp(eventTimes.get(Number(value)), presentTime)
-                return stamp ? `(#${value}, ${stamp})` : match
-            })
+        // A canon line's (#N) names the event that set it; verify active provenance and stamp its story day.
+        if (candidate.document.type !== 'event') {
+            content = annotateProvenanceReferences(content, eventTimes, presentTime, inactiveSequences)
         }
         if (ledgerBlock) content = `${ledgerBlock}\n\n${content}`
         const sequence = sequences.get(candidate.document.id)
+        const perspectiveLabel = candidate.document.type === 'event'
+            ? formatEventPerspectiveBoundary(candidate.document, characterIdentities, activePerspectiveIds)
+            : undefined
         const labels = candidate.document.type === 'event'
             ? [
                 timeline.sourceLabel(candidate.document),
                 sequence === undefined ? undefined
                     : `[Story order: event #${sequence} of ${latestSequence}${sequence === latestSequence ? ', the latest' : ''}]`,
                 describeStoryTimeForModel(candidate.document.retrievalMetadata?.storyTime, presentTime),
+                perspectiveLabel,
             ].filter((label): label is string => label !== undefined)
             : []
         const boundedContent = truncateToTokenBudget(
@@ -1129,6 +1312,7 @@ export function inquireMarkdownDocuments(
             : undefined
         return {
             ...candidate,
+            ledgerEntries,
             content: boundedContent,
             tokens: countInquiryTokens(boundedContent),
             ...(heading ? { heading, headingTokens: countInquiryTokens(heading) } : {}),
@@ -1142,7 +1326,39 @@ export function inquireMarkdownDocuments(
         ? timeline.recentFlow(eligibleDocuments, countInquiryTokens, Math.floor(tokenBudget.maximum / 4), presentTime)
         : undefined
     let selectedTokens = recentFlow?.tokens ?? 0
+    // Reserve a dedicated secret/epistemic boundary slot before optional general memory
+    // competes for budget, so unresolved secrets and character ignorance are never crowded out.
+    const epistemicBudget = Math.min(
+        MAX_EPISTEMIC_TOKENS,
+        Math.floor(tokenBudget.maximum * 0.15),
+        Math.max(0, tokenBudget.maximum - selectedTokens),
+    )
+    const epistemicLedger: EpistemicLedger = buildEpistemicLedger(eligibleDocuments, sequences, storyOrders)
+    const activeCharacterNames = characterIdentities
+        .filter((character) => activePerspectiveIds.has(character.id))
+        .flatMap((character) => [character.title, ...character.exactNames])
+    const activeEpistemicEntries = epistemicBudget >= 64
+        ? selectActiveEpistemicEntries({
+            ledger: epistemicLedger,
+            activeCharacterIds: activePerspectiveIds,
+            activeCharacterNames,
+            queryTerms: terms,
+        })
+        : []
+    const epistemicBlockText = activeEpistemicEntries.length > 0
+        ? truncateToTokenBudget(
+            formatEpistemicLedgerBlock(activeEpistemicEntries, eventTimes, presentTime),
+            epistemicBudget,
+        )
+        : ''
+    const epistemicBlockTokens = epistemicBlockText ? countInquiryTokens(epistemicBlockText) : 0
+    const includeEpistemicBlock = epistemicBlockText.length > 0
+        && selectedTokens + epistemicBlockTokens <= tokenBudget.maximum
+    if (includeEpistemicBlock) {
+        selectedTokens += epistemicBlockTokens
+    }
     let selectedMapTokens = 0
+    let selectedMapCount = 0
     let selectedEventLaneTokens = 0
     let selectedEventTokens = 0
     for (const candidate of prepared.filter((item) =>
@@ -1160,7 +1376,43 @@ export function inquireMarkdownDocuments(
         }
         else {
             selectedMapTokens += candidate.tokens
+            selectedMapCount += 1
         }
+    }
+    const buildCompactCanonCard = (
+        candidate: (typeof prepared)[number],
+        budget: number,
+    ): string | undefined => {
+        const capped = Math.min(COMPACT_CANON_MAX_TOKENS, budget)
+        if (capped < COMPACT_CANON_MIN_TOKENS) return undefined
+        const header = `${COMPACT_CANON_MARKER}\n## ${candidate.document.title}`
+        const parts: string[] = [header]
+        const ledgerLines = (candidate.ledgerEntries ?? []).slice(0, 4).map((entry) => {
+            const stamp = storyTimeStamp(eventTimes.get(entry.sequence), presentTime)
+            return `- ${entry.item}: ${entry.after} (#${entry.sequence}${stamp ? `, ${stamp}` : ''})`
+        })
+        if (ledgerLines.length > 0) {
+            parts.push(ledgerLines.join('\n'))
+        }
+        const epistemicLines = (epistemicLedger.byCharacterId.get(candidate.document.id) ?? [])
+            .slice(0, 2)
+            .map((entry) => `- [${entry.stance}, #${entry.sequence}] ${entry.topic ? `${entry.topic}: ` : ''}${entry.detail}`)
+        if (epistemicLines.length > 0) {
+            parts.push(epistemicLines.join('\n'))
+        }
+        const used = countInquiryTokens(parts.join('\n'))
+        const remaining = capped - used - 2
+        if (remaining >= 32) {
+            const brief = selectTokenBoundedExcerpt({
+                content: candidate.document.content,
+                documentType: candidate.document.type,
+                query: retrievalInput,
+                chronologyIntent: false,
+            }, remaining)
+            if (brief.trim()) parts.push(brief.trim())
+        }
+        const compactText = truncateToTokenBudget(parts.join('\n'), capped)
+        return compactText.trim().length > header.length ? compactText : undefined
     }
     const addOptionalIfFits = (
         candidate: (typeof prepared)[number],
@@ -1181,28 +1433,46 @@ export function inquireMarkdownDocuments(
         let entry = candidate
         if (selectedTokens + candidate.tokens > tokenBudget.maximum
             || laneTokens + candidate.tokens > laneBudget) {
-            // Only the final pass trims, so whole documents and raw evidence are packed first.
+            // Only the final pass trims or compacts, so whole documents and raw evidence are packed first.
             if (!allowTrim || lane !== 'map' || isEvent) return false
             const room = Math.min(tokenBudget.maximum - selectedTokens, laneBudget - laneTokens)
-            if (room < MIN_TRIMMED_CANON_TOKENS) return false
-            const excerpt = selectTokenBoundedExcerpt({
-                content: candidate.document.content,
-                documentType: candidate.document.type,
-                query: retrievalInput,
-                chronologyIntent,
-            }, room - countInquiryTokens(`${TRIMMED_CANON_MARKER}\n`))
-            if (!excerpt.trim()) return false
-            const content = `${TRIMMED_CANON_MARKER}\n${excerpt}`
-            const tokens = countInquiryTokens(content)
-            if (tokens > room) return false
-            entry = { ...candidate, content, tokens }
+            const hasStructuredSignals = (candidate.ledgerEntries?.length ?? 0) > 0
+                || (epistemicLedger.byCharacterId.get(candidate.document.id)?.length ?? 0) > 0
+            // Prefer compact identity cards in crowded scenes (4+ pages already packed)
+            // or when tight room (< 256 tokens) can still carry structured ledger/secret signals.
+            const preferCompact = room >= COMPACT_CANON_MIN_TOKENS
+                && (selectedMapCount >= 4 || (room < MIN_TRIMMED_CANON_TOKENS && hasStructuredSignals))
+            if (preferCompact) {
+                const compact = buildCompactCanonCard(candidate, room)
+                if (!compact) return false
+                const tokens = countInquiryTokens(compact)
+                if (tokens > room) return false
+                entry = { ...candidate, content: compact, tokens }
+            }
+            else {
+                if (room < MIN_TRIMMED_CANON_TOKENS) return false
+                const excerpt = selectTokenBoundedExcerpt({
+                    content: candidate.document.content,
+                    documentType: candidate.document.type,
+                    query: retrievalInput,
+                    chronologyIntent,
+                }, room - countInquiryTokens(`${TRIMMED_CANON_MARKER}\n`))
+                if (!excerpt.trim()) return false
+                const content = `${TRIMMED_CANON_MARKER}\n${excerpt}`
+                const tokens = countInquiryTokens(content)
+                if (tokens > room) return false
+                entry = { ...candidate, content, tokens }
+            }
         }
         selected.push(entry)
         selectedIds.add(candidate.document.id)
         selectedTokens += entry.tokens
         if (isEvent) selectedEventTokens += entry.tokens
         if (lane === 'event') selectedEventLaneTokens += entry.tokens
-        else selectedMapTokens += entry.tokens
+        else {
+            selectedMapTokens += entry.tokens
+            selectedMapCount += 1
+        }
         return true
     }
     // Events in the order they should be read: the strongest match first.
@@ -1336,12 +1606,25 @@ export function inquireMarkdownDocuments(
         }
         for (const source of originals) addSource(source)
     }
-    const evidenceRequests = [...selectedEventSources]
+    const baseEvidenceRequests = [...selectedEventSources]
         .slice(0, sourceLimit)
         .map(([messageId, eventTitle]) => ({ messageId, eventTitle,
             ...(semanticEventSourceDocuments.has(messageId)
                 ? { documentId: semanticEventSourceDocuments.get(messageId)! } : {}),
         }))
+    const reverseProvenanceRequests = collectReverseProvenanceRequests({
+        selectedCanonDocuments: selected
+            .filter((item) => item.document.type !== 'event')
+            .map((item) => ({
+                document: item.document,
+                content: item.document.content,
+                ledgerEntries: item.ledgerEntries,
+            })),
+        eventsBySequence,
+        alreadyRequestedMessageIds: new Set(baseEvidenceRequests.map((request) => request.messageId)),
+        remainingSlots: Math.max(0, sourceLimit - baseEvidenceRequests.length),
+    })
+    const evidenceRequests = [...baseEvidenceRequests, ...reverseProvenanceRequests]
     const strongLexicalSourceIds = new Set([...suppliedSources.values()]
         .filter((match) => match.retrieval !== 'semantic'
             && !selectedEventSources.has(match.messageId)
@@ -1407,6 +1690,15 @@ export function inquireMarkdownDocuments(
                 tokens: recentFlow.tokens,
                 priority: 190,
                 displayName: '직전 흐름',
+            }] : []),
+            ...(includeEpistemicBlock ? [{
+                id: 'narrative-memory:epistemic-ledger',
+                kind: 'memory' as const,
+                role: 'system' as const,
+                content: epistemicBlockText,
+                tokens: epistemicBlockTokens,
+                priority: 195,
+                displayName: '지식 경계 및 비밀 원장',
             }] : []),
             ...(includeOpenThreadHint ? [{
                 id: 'narrative-memory:open-thread-hint',

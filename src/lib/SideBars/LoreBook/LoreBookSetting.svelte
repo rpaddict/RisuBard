@@ -658,7 +658,7 @@
         : undefined}
     onChange={activeBinding.onChange}
     onImport={bardView ? importBardLoreOverlay : () => importLoreBook(submenu === 0 ? 'global' : 'local')}
-    onExport={bardView ? exportBardLoreOverlay : () => exportLoreBook(submenu === 0 ? 'global' : 'local')}
+    onExport={bardView ? exportBardLoreOverlay : (selectedEntries) => exportLoreBook(submenu === 0 ? 'global' : 'local', selectedEntries)}
 />
 </div>
 

@@ -2568,6 +2568,8 @@ export function createMarkdownNarrativeWiki(
             rankedSourceIds?: readonly string[]
             rankedDocumentIds?: readonly string[]
             preferredOpenThread?: string
+            perspectiveCharacterIds?: readonly string[]
+            perspectiveMode?: 'tag' | 'strict'
             timeline?: { messages: readonly { chatId: string; role: 'user' | 'char' }[] }
             tokenBudget?: {
                 target: number
@@ -2602,6 +2604,8 @@ export function createMarkdownNarrativeWiki(
                 ...(input.rankedSourceIds ? { rankedSourceIds: input.rankedSourceIds } : {}),
                 ...(input.rankedDocumentIds ? { rankedDocumentIds: input.rankedDocumentIds } : {}),
                 ...(input.preferredOpenThread ? { preferredOpenThread: input.preferredOpenThread } : {}),
+                ...(input.perspectiveCharacterIds ? { perspectiveCharacterIds: input.perspectiveCharacterIds } : {}),
+                ...(input.perspectiveMode ? { perspectiveMode: input.perspectiveMode } : {}),
                 ...(input.tokenBudget
                     ? { tokenBudget: input.tokenBudget }
                     : {}),

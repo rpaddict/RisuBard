@@ -57,32 +57,8 @@ let applyLiveSnapshotImpl: ((snapshot: LiveFileSnapshot, etag: string | null | u
 // Keep recovery available even when browser storage is full or unavailable.
 export const liveFileConflictRecovery: { time: string, conflicts: LiveFileConflict[] }[] = []
 
-export async function downloadFile(name: string, dat: Uint8Array | ArrayBuffer | string) {
-    if (typeof (dat) === 'string') {
-        // The browser Buffer polyfill collects UTF-8 bytes in a JS array, which
-        // throws "Invalid array length" past ~100 MB (large chat exports on phones).
-        dat = new TextEncoder().encode(dat)
-    }
-    const data = new Uint8Array(dat)
-    const downloadURL = (data: string, fileName: string) => {
-        const a = document.createElement('a')
-        a.href = data
-        a.download = fileName
-        document.body.appendChild(a)
-        a.style.display = 'none'
-        a.click()
-        a.remove()
-    }
-
-    const blob = new Blob([data], { type: 'application/octet-stream' })
-    const url = URL.createObjectURL(blob)
-
-    downloadURL(url, name)
-
-    setTimeout(() => {
-        URL.revokeObjectURL(url)
-    }, 10000)
-}
+import { downloadFile } from './downloadFile'
+export { downloadFile }
 
 let fileCache: {
     origin: string[], res: (Uint8Array | 'loading' | 'done')[]

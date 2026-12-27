@@ -86,7 +86,7 @@ export function createLiveFileSignalRefresh(options: {
 }
 
 const runtimeFields = new Set(['chats', 'chatPage', 'chaId'])
-const arrayDefaults = new Set(['globalLore', 'additionalAssets', 'emotionImages', 'customscript', 'triggerscript', 'alternateGreetings', 'tags', 'bias', 'chatFolders'])
+const arrayDefaults = new Set(['globalLore', 'additionalAssets', 'emotionImages', 'customscript', 'triggerscript', 'alternateGreetings', 'tags', 'bias', 'chatFolders', 'personaFolders'])
 const stringDefaults = new Set(['name', 'desc', 'firstMessage', 'notes', 'exampleMessage', 'creatorNotes', 'systemPrompt', 'postHistoryInstructions', 'additionalText', 'creator', 'characterVersion', 'personality', 'scenario', 'backgroundHTML', 'backgroundCSS'])
 const clone = <T>(value: T): T => value === undefined ? value : JSON.parse(JSON.stringify(value))
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)

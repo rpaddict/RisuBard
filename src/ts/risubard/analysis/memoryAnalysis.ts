@@ -1740,10 +1740,13 @@ export function createMemoryAnalysisRunner(
                         ...draft,
                         title: turn.title,
                         establishedEvents: turn.establishedEvents,
-                        // Batch-level changes are recorded once, on the batch's last turn.
+                        // Batch-level changes and knowledge boundaries are recorded once, on the batch's last turn.
                         stateChanges: index === analyzedDraft.rebootDraft!.turns
                             .findLastIndex((item) => item.establishedEvents.length > 0)
                             ? draft.stateChanges : [],
+                        characterKnowledge: index === analyzedDraft.rebootDraft!.turns
+                            .findLastIndex((item) => item.establishedEvents.length > 0)
+                            ? draft.characterKnowledge : [],
                         keywords: turn.keywords,
                         temporalHint: turn.temporalHint,
                         canonicalUpdateCandidates: [],
@@ -2179,6 +2182,7 @@ export function createMemoryAnalysisRunner(
                                 'Remove superseded facts from current-state sections. Events and the change ledger keep the old state; do not move it into Major Transitions.',
                                 'Major Transitions is a short synopsis of this character\'s own plot points, like chapter summaries of their journey. Each entry names one turning point in a few words, then what happened to this character and what it changed, with links to its first and decisive events. While the story stays within the latest stretch, rewrite that entry; add one only when this character\'s story turns, such as leaving home, taking on a task, joining or losing companions, or a defining loss or betrayal. As the story grows, merge older adjacent entries so the list still reads at a glance.',
                                 'Apply the stateChanges.after values and relevant persistentFacts and openContinuity to the correct subject document. characterKnowledge lists only knowledge gaps, each with gap naming who lacks the fact or why the belief may be wrong. Record a gap in Knowledge and Secrets by revising the existing entry on the same topic, never as one entry per occasion. Remove or rewrite an entry once confirmedMessages close its gap: the secret comes out, the belief is corrected or the question is answered. Never add an entry that only says this character saw, heard, was told, confirmed or learned something; the event document records that. Do not copy another character\'s facts into this target.',
+                                'In Relationships and Trust, preserve established speech register and forms of address toward each counterpart (such as formal vs. informal speech, honorifics, or nicknames) whenever confirmed text establishes or shifts them. When a character\'s appraisal of a counterpart shifts significantly over time, keep one short phrase noting the initial impression alongside the current relationship so the character arc is not erased.',
                                 'Apply only changes supported by the confirmed messages and event.',
                                 'Never write relative time words that go stale in canonical entries (such as "recently", "just now", "earlier today", "yesterday", "today", or their equivalents in the output language); omit relative timing or anchor it to the specific event or in-story date.',
                                 'Never fill a section from external canon, source-work knowledge, or assumptions, including for a new document. The story may differ from a known source work in gender, age, role, ability, or relationships; follow the story. Omit a detail rather than guess it.',
@@ -2188,7 +2192,7 @@ export function createMemoryAnalysisRunner(
                                 cardUpkeep.size > 0
                                     ? [
                                         'A target marked overBudget is over its size budget. Besides this turn\'s changes, make it clearly shorter in the same patch.',
-                                        'Judge every unit by whether it still binds the present, never by how old it is: an open promise or obligation, a secret still hidden from someone, the current relationship with a counterpart, an injury, possession or lasting constraint, a belief still mistaken, a question not yet answered. Keep those.',
+                                        'Judge every unit by whether it still binds the present, never by how old it is: an open promise or obligation, a secret still hidden from someone, the current relationship with a counterpart (including established speech register, forms of address, and a brief initial-impression anchor when the relationship shifted substantially), an injury, possession or lasting constraint, a belief still mistaken, a question not yet answered. Keep those.',
                                         'A unit tagged [open] belongs to a thread the story has not resolved: keep it, however old.',
                                         'A unit that only tells how or when a finished matter happened: remove it as covered when an event in coverEvents records it. What still holds after that matter goes into one short line, such as the counterpart\'s entry in Relationships. Merge units about the same topic, source or counterpart (replace the kept unit, remove the others as merged into it).',
                                         'When unsure whether a matter is finished, keep the unit. Keep attribution, conditions and every person and place [[link]] the card still needs.',

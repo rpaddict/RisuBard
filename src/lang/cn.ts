@@ -1288,6 +1288,7 @@ export const languageChinese = {
     "newMessageButtonRightCenter": "右中",
     "mainDomAccessConsent": "插件 {} 正在请求访问主文档，这可能会泄露敏感信息。是否允许？",
     "getFullDatabaseConsent": "插件 {} 正在请求访问完整数据库，这可能会泄露敏感信息。是否允许？",
+    "dbWriteConsent": "插件 {} 正在请求修改数据库的权限，包括角色、聊天、世界书、模块和设置。是否允许？",
     "fetchLogConsent": "插件 {} 正在请求获取日志，这可能会泄露敏感信息。是否允许？",
     "replacerPermissionConsent": "插件 {} 正在请求替换聊天内容的权限，这可能被用于操纵对话。是否允许？",
     "inlayPermissionConsent": "插件 {} 正在请求读取和创建聊天消息所附内嵌资源的权限。是否允许？",

@@ -38,7 +38,7 @@ describe('dynamic memory budgets', () => {
         expect(resolveRisuBardChatSettings({}).risuBardDynamicMemoryMode).toBe('economy')
         expect(resolveRisuBardChatSettings({ risuBardDynamicMemoryMode: 'off' }).risuBardDynamicMemoryMode).toBe('off')
         const settings = resolveRisuBardChatSettings({ risuBardDynamicMemoryMode: 'off' })
-        expect(resolveDynamicMemoryBudget(settings, 10000)).toMatchObject({ target: 4000, events: 3000, perSource: 2000, maximum: 7500, sourceLimit: 8, candidateLimit: 64, directSeedLimit: 32 })
+        expect(resolveDynamicMemoryBudget(settings, 10000)).toMatchObject({ target: 4000, events: 3000, perSource: 2000, maximum: 7500, sourceLimit: 8, candidateLimit: 128, directSeedLimit: 48 })
         const grown = resolveDynamicMemoryBudget({ ...settings, risuBardDynamicMemoryMode: 'balanced' }, 700_000)
         expect(grown.maximum).toBe(11250)
         expect(grown.target).toBe(6000)
@@ -75,7 +75,7 @@ describe('dynamic memory budgets', () => {
             risuBardAnalysisTokenLimit: 49152,
         })
         expect(settings.risuBardAnalysisTokenLimit).toBe(32768)
-        expect(resolveDynamicMemoryBudget(settings, 50_000)).toMatchObject({ analysis: 35881, sourceLimit: 8, candidateLimit: 64, directSeedLimit: 32 })
+        expect(resolveDynamicMemoryBudget(settings, 50_000)).toMatchObject({ analysis: 35881, sourceLimit: 8, candidateLimit: 128, directSeedLimit: 48 })
         expect(resolveDynamicMemoryBudget(settings, 5_000_000)).toMatchObject({ target: 6000, events: 4500, maximum: 11250, analysis: 49152 })
     })
     test('effective settings skip the transcript when disabled and honor OOC exclusions when enabled', () => {

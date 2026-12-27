@@ -12,6 +12,7 @@ import {
 } from 'src/ts/status/requestStatus'
 import type { Message } from 'src/ts/storage/database.svelte'
 import { formatWikiInquiryDiagnostic, type WikiInquiryDiagnostic } from './wikiInquiryDiagnostics'
+import { diagnoseMeasuredCacheOutcome } from './promptCacheDiagnostic'
 
 export interface ChatRequestEvidenceEntry {
     id: number
@@ -545,10 +546,33 @@ export function formatChatRequestEvidenceMarkdown(evidence: ChatRequestEvidence)
         '> 이 보고서는 요청 메타데이터만 포함합니다. 프롬프트, 응답 본문, 헤더와 인증 정보는 제외됩니다.',
     ]
 
+    let previousMainRequest: ChatRequestEvidenceEntry | undefined
     for (const request of evidence.requests) {
         const requestHeading = request.id >= 0
             ? `요청 #${request.id}`
             : `레거시 요청 ${Math.abs(request.id)}`
+        const measuredCacheLine = request.source === 'main'
+            ? diagnoseMeasuredCacheOutcome(
+                previousMainRequest
+                    ? {
+                        timestamp: previousMainRequest.timestamp,
+                        model: previousMainRequest.model,
+                        inputTokens: previousMainRequest.inputTokens,
+                        cachedTokens: previousMainRequest.cachedTokens,
+                        injectionManifest: previousMainRequest.injectionManifest,
+                    }
+                    : undefined,
+                {
+                    timestamp: request.timestamp,
+                    model: request.model,
+                    inputTokens: request.inputTokens,
+                    cachedTokens: request.cachedTokens,
+                    injectionManifest: request.injectionManifest,
+                    wikiCacheDiagnostic: request.wikiInquiry?.cacheDiagnostic,
+                },
+            )
+            : undefined
+        if (request.source === 'main') previousMainRequest = request
         lines.push(
             '',
             `## ${requestHeading} · ${requestPurposeLabel(request.purpose, request.source)}`,
@@ -576,6 +600,9 @@ export function formatChatRequestEvidenceMarkdown(evidence: ChatRequestEvidence)
             `| 출력 토큰 | ${number(request.outputTokens)} |`,
             `| 추론 토큰 | ${number(request.reasoningTokens)} |`,
             `| 캐시 토큰 | ${number(request.cachedTokens)} |`,
+            ...(measuredCacheLine ? [
+                `| 캐시 진단 | ${escapeTable(measuredCacheLine)} |`,
+            ] : []),
             ...(request.selectedHistoryMessageCount === undefined ? [] : [
                 `| 선택된 채팅 메시지 | ${number(request.selectedHistoryMessageCount)} |`,
             ]),

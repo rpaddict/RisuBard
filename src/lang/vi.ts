@@ -1288,6 +1288,7 @@ export const languageVietnamese = {
     "pluginDevelopMode": "Chế độ phát triển Plugin",
     "mainDomAccessConsent": "Plugin {} đang yêu cầu truy cập vào Tài liệu chính, điều này có thể làm lộ thông tin nhạy cảm. Bạn có muốn cho phép không?",
     "getFullDatabaseConsent": "Plugin {} đang yêu cầu truy cập vào toàn bộ cơ sở dữ liệu, điều này có thể làm lộ thông tin nhạy cảm. Bạn có muốn cho phép điều này không?",
+    "dbWriteConsent": "Plugin {} đang yêu cầu quyền chỉnh sửa cơ sở dữ liệu của bạn, bao gồm nhân vật, đoạn chat, mô-đun và cài đặt. Bạn có muốn cho phép điều này không?",
     "replacerPermissionConsent": "Plugin {} đang yêu cầu quyền thay thế nội dung trong cuộc trò chuyện, điều này có thể được sử dụng để thao túng cuộc đối thoại. Bạn có muốn cho phép không?",
     "inlayPermissionConsent": "Plugin {} đang yêu cầu quyền đọc và tạo tài nguyên đính kèm trong tin nhắn trò chuyện. Bạn có muốn cho phép không?",
     "providerPermissionConsent": "Plugin {} đang yêu cầu quyền truy cập Provider, điều này có thể cho phép nó thực hiện các lệnh gọi API trái phép. Bạn có muốn cho phép không?",

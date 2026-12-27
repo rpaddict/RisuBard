@@ -8,6 +8,7 @@ export function tooltip(node:HTMLElement, tip:string) {
         animation: 'fade',
         arrow: true,
         theme: 'risubard',
+        touch: false,
     })
     return {
         update(newTip: string) {
@@ -26,6 +27,7 @@ export function tooltipRight(node:HTMLElement, tip:string) {
         arrow: true,
         placement: 'right',
         theme: 'risubard',
+        touch: false,
     })
     return {
         update(newTip: string) {
@@ -44,6 +46,7 @@ export function tooltipLeft(node:HTMLElement, tip:string) {
         arrow: true,
         placement: 'left',
         theme: 'risubard',
+        touch: false,
     })
     return {
         update(newTip: string) {

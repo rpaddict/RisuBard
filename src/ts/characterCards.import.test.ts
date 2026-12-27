@@ -158,7 +158,7 @@ describe('CHARX install routing', () => {
         expect(state.db.characters).toHaveLength(choice === 1 ? 1 : 0)
     })
     test('cancels at classification without extracting or saving anything', async () => {
-        vi.mocked(inspectCharx).mockResolvedValue({ bytes: 150_000_000, assets: 1 })
+        vi.mocked(inspectCharx).mockResolvedValue({ bytes: 300_000_000, assets: 1 })
         vi.mocked(alertConfirmMulti).mockResolvedValueOnce(-1)
         await importCharacterProcess({ name: 'pack.charx', data: new Uint8Array() })
         expect(state.doneCalls).toBe(0)
@@ -174,7 +174,7 @@ describe('Realm installation results', () => {
         state.db.characters = [{ chaId: 'existing', name: 'Existing character' }] as any
         state.db.modules = []
         state.cardPayload = cardFixture('chara_card_v3', undefined)
-        vi.mocked(inspectCharx).mockResolvedValue({ bytes: 150_000_000, assets: 1 })
+        vi.mocked(inspectCharx).mockResolvedValue({ bytes: 300_000_000, assets: 1 })
         vi.mocked(selectedCharID.set).mockClear()
         vi.mocked(alertError).mockClear()
         globalThis.fetch = vi.fn(async () => new Response(new Uint8Array(), {

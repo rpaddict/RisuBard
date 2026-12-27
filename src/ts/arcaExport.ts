@@ -219,9 +219,10 @@ export function findDetachedArcaPanels(
         if (element instanceof HTMLImageElement || getSingleImageChild(element) !== null) return false;
         if (positionOf(element) !== 'absolute' || !isLargeLayer(element)) return false;
         if (selected.some(layer => layer === element || layer.contains(element) || element.contains(layer))) return false;
+        if (!hasDetachedPanelContent(element)) return false;
         const style = readStyle(element);
-        const parentStyle = element.parentElement ? readStyle(element.parentElement) : null;
-        return hasDetachedPanelSurface(style) && hasDetachedLayerState(style, parentStyle);
+        if (isCompositedSceneLayer(style)) return false;
+        return hasDetachedPanelSurface(style) && hasDetachedLayerState(style);
     });
     selected.push(...absoluteLayers);
     return selected.filter((candidate, index) =>
@@ -259,17 +260,31 @@ function hasDetachedPanelSurface(style: CSSStyleDeclaration): boolean {
         || overflow.some(value => value === 'auto' || value === 'scroll' || value === 'hidden');
 }
 
-function hasDetachedLayerState(style: CSSStyleDeclaration, parentStyle: CSSStyleDeclaration | null): boolean {
+// Decorative visual layers (lighting, weather, shade/tint/blur overlays, or a single
+// sprite wrapped with empty effect divs) carry no panel content of their own and must
+// stay composited inside their scene.
+function hasDetachedPanelContent(element: HTMLElement): boolean {
+    const visibleText = (element.textContent ?? '')
+        .replace(/[\u180E\u200B-\u200D\u2060\uFEFF]/g, '')
+        .trim();
+    if (visibleText.length > 0) return true;
+    if (element.querySelector('svg, canvas, table')) return true;
+    return element.querySelectorAll('img, picture, video').length >= 2;
+}
+
+function isCompositedSceneLayer(style: CSSStyleDeclaration): boolean {
+    const blendMode = getStyleValue(style, 'mix-blend-mode');
+    return blendMode !== '' && blendMode !== 'normal';
+}
+
+function hasDetachedLayerState(style: CSSStyleDeclaration): boolean {
     const zIndex = Number.parseInt(getStyleValue(style, 'z-index'), 10);
     const opacity = Number.parseFloat(getStyleValue(style, 'opacity'));
+    const visibility = getStyleValue(style, 'visibility');
     const transform = getStyleValue(style, 'transform');
-    // pointer-events is inherited: a background layer inside a non-interactive picture
-    // is not a hidden panel unless it disables pointer events on its own.
-    const ownPointerEventsNone = getStyleValue(style, 'pointer-events') === 'none'
-        && (!parentStyle || getStyleValue(parentStyle, 'pointer-events') !== 'none');
     return (Number.isFinite(zIndex) && zIndex >= 10)
-        || (Number.isFinite(opacity) && opacity < 1)
-        || ownPointerEventsNone
+        || (Number.isFinite(opacity) && opacity <= 0.05)
+        || visibility === 'hidden'
         || (transform !== '' && transform !== 'none');
 }
 

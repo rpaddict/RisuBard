@@ -82,7 +82,7 @@
         localActivation?: LorebookLocalActivation
         onChange: (entries: loreBook[]) => void
         onImport?: () => void | Promise<void>
-        onExport?: () => void | Promise<void>
+        onExport?: (selectedEntries?: loreBook[]) => void | Promise<void>
         resolveChildLabel?: (id: string) => string | undefined
     }
 
@@ -113,6 +113,9 @@
     let searchTarget = $state<'name' | 'keys' | 'all'>('name')
     let enabledFilter = $state<'all' | 'enabled' | 'disabled'>('all')
     let mobileView = $state<'list' | 'editor'>('list')
+    let selectionMode = $state(false)
+    let hasExplicitSelection = $state(false)
+    let exportDialogOpen = $state(false)
     let conditionView = $state(false)
     let linksDialogOpen = $state(false)
     let loreBuilderOpen = $state(false)
@@ -188,6 +191,15 @@
     let visibleRowIds = $derived(new Set(
         visibleEntries.filter(rowIsVisible).map((item) => item.id).filter((id): id is string => Boolean(id)),
     ))
+    let selectedEntries = $derived(
+        normalizedEntries.filter((entry) => Boolean(entry.id && selectedIds.has(entry.id) && isBatchEditable(entry))),
+    )
+    let visibleSelectableIds = $derived(
+        visibleEntries
+            .filter((entry) => rowIsVisible(entry) && Boolean(entry.id) && isBatchEditable(entry))
+            .map((entry) => entry.id!),
+    )
+    let showSelectionBar = $derived(selectionMode || hasExplicitSelection || selectedIds.size > 1)
     let canMoveUp = $derived(
         stepLorebookEntries(normalizedEntries, movableIds(), -1, isEntryVisibleInList) !== normalizedEntries,
     )
@@ -304,6 +316,9 @@
             activeId = session?.activeId ?? null
             selectionAnchorId = session?.selectionAnchorId ?? null
             expandedFolderIds = new Set(session?.expandedFolderIds ?? [])
+            selectionMode = false
+            exportDialogOpen = false
+            hasExplicitSelection = selectedIds.size > 1
             mobileView = activeId ? 'editor' : 'list'
             if (session) {
                 lastFocus = session
@@ -555,9 +570,15 @@
 
     function openEntry(id: string, event?: MouseEvent) {
         const entry = normalizedEntries.find((item) => item.id === id)
+        if (selectionMode && entry && isBatchEditable(entry)) {
+            selectEntry(id, event, true)
+            hasExplicitSelection = selectedIds.size > 0
+            return
+        }
         if (activeId !== id && dirtyDraftFields.size > 0) emit(commitAllDirty())
         if (entry && isBatchEditable(entry)) {
             selectEntry(id, event)
+            hasExplicitSelection = Boolean(event?.shiftKey || event?.ctrlKey || event?.metaKey) || selectedIds.size > 1
         }
         else if (!event?.shiftKey && !event?.ctrlKey && !event?.metaKey) {
             clearSelection()
@@ -566,14 +587,52 @@
         mobileView = 'editor'
     }
 
-    function selectFromCheckbox(id: string, event: MouseEvent) {
-        event.preventDefault()
+    function stopDragStart(node: HTMLElement) {
+        const stop = (event: Event) => event.stopPropagation()
+        node.addEventListener('pointerdown', stop)
+        node.addEventListener('touchstart', stop, { passive: true })
+        return {
+            destroy() {
+                node.removeEventListener('pointerdown', stop)
+                node.removeEventListener('touchstart', stop)
+            },
+        }
+    }
+
+    function selectFromCheckbox(id: string, event: MouseEvent & { currentTarget: HTMLInputElement }) {
+        event.stopPropagation()
         selectEntry(id, event, true)
+        hasExplicitSelection = selectedIds.size > 0
+        if (event.currentTarget.checked !== selectedIds.has(id)) {
+            event.preventDefault()
+        }
+    }
+
+    function selectAllVisible() {
+        if (visibleSelectableIds.length === 0) return
+        selectedIds = new Set(visibleSelectableIds)
+        selectionAnchorId = visibleSelectableIds[0] ?? null
+        hasExplicitSelection = selectedIds.size > 0
     }
 
     function clearSelection() {
         selectedIds = new Set()
         selectionAnchorId = null
+        hasExplicitSelection = false
+    }
+
+    function handleExportClick() {
+        if (!onExport) return
+        if (bardMode || selectedEntries.length === 0) {
+            void onExport()
+            return
+        }
+        exportDialogOpen = true
+    }
+
+    function triggerExport(entriesToExport?: loreBook[]) {
+        exportDialogOpen = false
+        void onExport?.(entriesToExport)
     }
 
     function batchPatch(patch: Partial<loreBook>) {
@@ -1010,7 +1069,7 @@
 
     $effect(() => {
         const element = listElement
-        const enabled = dragEnabled && !(mobileViewport && DBState.db.disableMobileDragDrop)
+        const enabled = dragEnabled && !selectionMode && !(mobileViewport && DBState.db.disableMobileDragDrop)
         if (!element || !enabled) {
             sortable?.destroy()
             sortable = undefined
@@ -1034,7 +1093,7 @@
     bind:this={workspaceElement}
     class="lore-workspace"
     data-lorebook-drag-count={draggingIds.size || undefined}
-    data-drag-enabled={dragEnabled && !(mobileViewport && DBState.db.disableMobileDragDrop)}
+    data-drag-enabled={dragEnabled && !selectionMode && !(mobileViewport && DBState.db.disableMobileDragDrop)}
     aria-label={language.lorebookWorkspace.workspaceLabel(scopeLabel)}
     onfocusin={(event) => rememberFocus(event.target)}
     onfocusout={(event) => rememberFocus(event.target)}
@@ -1065,6 +1124,16 @@
                 <option value="enabled">{language.lorebookWorkspace.showEnabled}</option>
                 <option value="disabled">{language.lorebookWorkspace.showDisabled}</option>
             </select>
+            <button
+                type="button"
+                class="selection-mode-toggle"
+                class:active={selectionMode}
+                data-lorebook-selection-mode
+                aria-pressed={selectionMode}
+                onclick={() => { selectionMode = !selectionMode }}
+            >
+                <span>{selectionMode ? language.lorebookWorkspace.selectionModeDone : language.lorebookWorkspace.selectionMode}</span>
+            </button>
             {#if restorableCount > 0}
                 <button type="button" class="restore" data-lorebook-import-loremaster onclick={restoreLoremaster}>
                     <SolarIcon src={folderOpenIcon} name="folder-open-bold" size="1.15rem" />
@@ -1107,11 +1176,31 @@
             <button type="button" class="toolbar-action" data-lorebook-import aria-label={language.lorebookWorkspace.import} use:tooltip={language.lorebookWorkspace.import} disabled={!onImport} onclick={() => void onImport?.()}>
                 <SolarIcon src={fileDownloadIcon} name="file-download-bold" size="1.15rem" />
             </button>
-            <button type="button" class="toolbar-action" data-lorebook-export aria-label={language.lorebookWorkspace.export} use:tooltip={language.lorebookWorkspace.export} disabled={!onExport} onclick={() => void onExport?.()}>
+            <button type="button" class="toolbar-action" data-lorebook-export aria-label={language.lorebookWorkspace.export} use:tooltip={language.lorebookWorkspace.export} disabled={!onExport} onclick={handleExportClick}>
                 <SolarIcon src={fileSendIcon} name="file-send-bold" size="1.15rem" />
             </button>
         </div>
-        <div class="lore-rows" bind:this={listElement}>
+        <div class="lore-list-main">
+            {#if showSelectionBar}
+                <div class="lore-selection-bar" data-lorebook-selection-bar>
+                    <span class="selection-count" data-lorebook-selection-count>{language.lorebookWorkspace.selectedCount(selectedEntries.length)}</span>
+                    <div class="selection-actions">
+                        {#if visibleSelectableIds.length > 0}
+                            <button type="button" data-lorebook-select-all onclick={selectAllVisible}>{language.lorebookWorkspace.selectAllVisible}</button>
+                        {/if}
+                        {#if selectedEntries.length > 0}
+                            {#if onExport && !bardMode}
+                                <button type="button" class="primary" data-lorebook-selection-export onclick={() => triggerExport(selectedEntries)}>{language.lorebookWorkspace.exportSelected}</button>
+                            {/if}
+                            {#if mobileViewport && selectedEntries.length > 1}
+                                <button type="button" data-lorebook-mobile-batch onclick={() => mobileView = 'editor'}>{language.lorebookWorkspace.batchEdit}</button>
+                            {/if}
+                            <button type="button" data-lorebook-selection-clear onclick={clearSelection}>{language.lorebookWorkspace.clearSelection}</button>
+                        {/if}
+                    </div>
+                </div>
+            {/if}
+            <div class="lore-rows" bind:this={listElement}>
             {#each visibleEntries as item (item.id)}
                 {#if rowIsVisible(item)}
                     {@const visualStatus = loreBookVisualStatus(item)}
@@ -1128,7 +1217,12 @@
                         data-drop-position={dropIntent?.targetId === item.id ? dropIntent.position : undefined}
                     >
                         {#if item.mode !== 'folder' && item.mode !== 'child'}
-                            <label class="row-select-hit-area" data-lorebook-no-drag>
+                            <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                            <label
+                                class="row-select-hit-area"
+                                data-lorebook-no-drag
+                                use:stopDragStart
+                            >
                                 <input
                                     type="checkbox"
                                     data-lorebook-select={item.id}
@@ -1195,6 +1289,7 @@
             {#if visibleEntries.length === 0}
                 <p class="empty">{language.lorebookWorkspace.noMatches}</p>
             {/if}
+            </div>
         </div>
 
     </aside>
@@ -1220,10 +1315,18 @@
                         <span class="batch-kicker">{language.lorebookWorkspace.batchEdit}</span>
                         <strong>{language.lorebookWorkspace.selectedCount(selectedIds.size)}</strong>
                     </div>
-                    <button type="button" data-lorebook-clear-selection onclick={clearSelection}>
-                        <SolarIcon src={clearIcon} name="close-circle-bold" size="1.05rem" />
-                        <span>{language.lorebookWorkspace.clearSelection}</span>
-                    </button>
+                    <div class="batch-heading-actions">
+                        {#if onExport && !bardMode}
+                            <button type="button" class="primary" data-lorebook-batch-export onclick={() => triggerExport(selectedEntries)}>
+                                <SolarIcon src={fileSendIcon} name="file-send-bold" size="1.05rem" />
+                                <span>{language.lorebookWorkspace.exportSelected}</span>
+                            </button>
+                        {/if}
+                        <button type="button" data-lorebook-clear-selection onclick={clearSelection}>
+                            <SolarIcon src={clearIcon} name="close-circle-bold" size="1.05rem" />
+                            <span>{language.lorebookWorkspace.clearSelection}</span>
+                        </button>
+                    </div>
                 </header>
                 <p class="batch-notice">{bardMode ? language.lorebookWorkspace.bardBatchSelectionHelp : language.lorebookWorkspace.batchSelectionHelp}</p>
                 <div class="batch-toggle-grid">
@@ -1573,6 +1676,39 @@
     </main>
 </section>
 
+{#if onExport && !bardMode}
+    <ShDialog
+        bind:open={exportDialogOpen}
+        closeOnEscape
+        closeOnOutsideClick
+        tier="top"
+        size="sm"
+        ariaLabel={language.lorebookWorkspace.exportScopeTitle}
+        closeAriaLabel={language.lorebookWorkspace.close}
+    >
+        {#snippet title()}{language.lorebookWorkspace.exportScopeTitle}{/snippet}
+        {#snippet description()}{language.lorebookWorkspace.exportScopeDescription(selectedEntries.length, normalizedEntries.length)}{/snippet}
+        <div class="export-scope-actions" data-lorebook-export-dialog>
+            <button
+                type="button"
+                class="export-scope-button primary"
+                data-lorebook-export-selected
+                onclick={() => triggerExport(selectedEntries)}
+            >
+                {language.lorebookWorkspace.exportSelectedAction(selectedEntries.length)}
+            </button>
+            <button
+                type="button"
+                class="export-scope-button"
+                data-lorebook-export-all
+                onclick={() => triggerExport()}
+            >
+                {language.lorebookWorkspace.exportAllAction(normalizedEntries.length)}
+            </button>
+        </div>
+    </ShDialog>
+{/if}
+
 {#if loreBuilderTarget}
     <LoreBuilder
         bind:open={loreBuilderOpen}
@@ -1675,6 +1811,18 @@
     button:hover { background: color-mix(in srgb, var(--color-selected) 72%, var(--color-darkbg)); }
     .toolbar-action, .restore, .action-with-icon, .batch-heading button { display: inline-flex; align-items: center; justify-content: center; gap: .38rem; }
     .restore { background: color-mix(in srgb, var(--color-borderc) 28%, var(--color-darkbg)); }
+    .selection-mode-toggle { border: 1px solid var(--color-darkborderc); background: color-mix(in srgb, var(--color-selected) 18%, var(--color-darkbg)); }
+    .selection-mode-toggle.active { border-color: var(--color-info); background: var(--color-info); color: var(--color-on-info); }
+    .lore-list-main { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; }
+    .lore-selection-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .45rem; padding: .5rem .65rem; border-bottom: 1px solid var(--color-darkborderc); background: color-mix(in srgb, var(--color-selected) 32%, var(--color-darkbg)); }
+    .selection-count { color: var(--color-textcolor); font-size: .78rem; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .selection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+    .selection-actions button { min-height: 2rem; padding: .28rem .58rem; border: 1px solid var(--color-darkborderc); font-size: .74rem; white-space: nowrap; }
+    .selection-actions button.primary, .batch-heading-actions button.primary, .export-scope-button.primary { border-color: var(--color-info); background: var(--color-info); color: var(--color-on-info); }
+    .selection-actions button.primary:hover, .batch-heading-actions button.primary:hover, .export-scope-button.primary:hover { background: color-mix(in srgb, var(--color-info) 85%, var(--color-darkbg)); }
+    .batch-heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+    .export-scope-actions { display: grid; gap: .55rem; padding-top: .25rem; }
+    .export-scope-button { display: flex; width: 100%; min-height: 2.75rem; align-items: center; justify-content: center; padding: .6rem .9rem; border: 1px solid var(--color-darkborderc); text-align: center; }
     .lore-rows { min-width: 0; min-height: 0; flex: 1; overflow-y: auto; padding: .6rem; }
     [data-lorebook-row] { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; content-visibility: auto; contain-intrinsic-size: auto 3.05rem; gap: .48rem; min-height: 3.05rem; margin-bottom: .32rem; padding: .42rem .55rem; border: 1px solid transparent; border-radius: calc(var(--risu-radius-lg) * 1.24); background: var(--lore-surface-root); cursor: default; transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease, opacity 160ms ease; }
     .lore-workspace[data-drag-enabled='true'] [data-lorebook-row] { cursor: grab; }
@@ -1691,7 +1839,8 @@
     [data-lorebook-row][data-drop-position='before'] { box-shadow: inset 0 .22rem 0 var(--lore-drop-target); }
     [data-lorebook-row][data-drop-position='after'] { box-shadow: inset 0 -.22rem 0 var(--lore-drop-target); }
     [data-lorebook-row][data-drop-position='inside'] { border-color: var(--lore-drop-target); background: color-mix(in srgb, var(--lore-drop-target) 12%, var(--lore-surface-folder)); box-shadow: inset 0 0 0 .16rem var(--lore-drop-target), 0 0 0 .12rem color-mix(in srgb, var(--lore-drop-target) 24%, transparent); }
-    .row-select-hit-area { display: contents; }
+    .row-select-hit-area { display: grid; min-width: 1.75rem; min-height: 1.75rem; place-items: center; border-radius: calc(var(--risu-radius-lg) * 0.75); cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    .row-select-hit-area:active { background: color-mix(in srgb, var(--color-selected) 55%, transparent); }
     .child-glyph { color: var(--color-textcolor2); font-size: .85rem; }
     .row-main { display: grid; min-width: 0; gap: .12rem; padding: .12rem .2rem; border: 0; background: transparent; text-align: left; }
     .row-main:hover { background: transparent; }
@@ -1845,6 +1994,10 @@
         .batch-toggle-grid, .batch-key-actions { grid-template-columns: 1fr; }
         button, input, select { min-height: 3rem; touch-action: manipulation; }
         .row-select-hit-area { display: grid; min-width: 3rem; min-height: 3rem; place-items: center; }
+        .row-select-hit-area { border: 1px solid color-mix(in srgb, var(--color-darkborderc) 65%, transparent); background: color-mix(in srgb, var(--color-selected) 12%, transparent); }
+        [data-lorebook-row].selected .row-select-hit-area { border-color: var(--color-info); background: color-mix(in srgb, var(--color-info) 18%, transparent); }
+        .selection-actions button { min-height: 2.5rem; padding: .4rem .7rem; }
+        .lore-selection-bar { padding: .55rem .6rem; }
         [data-lorebook-row] { min-height: 3.35rem; padding: .46rem .35rem; }
         [data-lorebook-row][data-folder-key]:not([data-folder-key='']) { margin-left: 1.4rem; }
         .toolbar-action { flex: 1 1 auto; }

@@ -60,6 +60,6 @@
         scopeLabel={activeBinding.scopeLabel}
         onChange={activeBinding.onChange}
         onImport={() => importLoreBook('sglobal')}
-        onExport={() => exportLoreBook('sglobal')}
+        onExport={(selectedEntries) => exportLoreBook('sglobal', selectedEntries)}
     />
 </SettingPage>

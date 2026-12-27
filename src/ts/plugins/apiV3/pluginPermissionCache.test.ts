@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
     createPluginPermissionGate,
     createPluginScriptHashGetter,
+    pluginPermissions,
+    runWithPluginPermission,
     type PluginPermission,
     type PluginPermissionDecision,
     type PluginPermissionState,
@@ -350,5 +352,39 @@ describe('plugin permission gate', () => {
         await afterRestart.resetScript('v2-hash', 'JevCache')
         expect(await afterRestart.isPluginTrusted('JevCache')).toBe(false)
         expect(await afterRestart.getScriptPermissions('v2-hash')).toEqual({})
+    })
+
+    it('supports dbWrite permission in the registry, inheritance, trust, and runWithPluginPermission', async () => {
+        expect(pluginPermissions).toContain('dbWrite')
+
+        const h = makeHarness()
+        const gate = h.restart()
+        expect(await gate.request('LorePlugin', 'v1', 'dbWrite', 'periodically')).toBe(true)
+        expect(await gate.inheritScriptPermissions('v1', 'v2')).toEqual(['dbWrite'])
+        expect(await h.restart().request('LorePlugin', 'v2', 'dbWrite', 'periodically')).toBe(true)
+        expect(h.asks()).toEqual(['ask LorePlugin dbWrite'])
+
+        let executed = false
+        const denied = await runWithPluginPermission(
+            async () => false,
+            async () => {
+                executed = true
+                return 'written'
+            },
+            'denied',
+        )
+        expect(denied).toBe('denied')
+        expect(executed).toBe(false)
+
+        const allowed = await runWithPluginPermission(
+            async () => true,
+            async () => {
+                executed = true
+                return 'written'
+            },
+            'denied',
+        )
+        expect(allowed).toBe('written')
+        expect(executed).toBe(true)
     })
 })

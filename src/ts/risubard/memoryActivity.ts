@@ -1,4 +1,5 @@
 import type { WikiInquiryDiagnostic } from './wikiInquiryDiagnostics'
+import type { WikiPromptPlacement } from './narrativeContext'
 
 export const RISUBARD_MEMORY_ACTIVITY_EVENT = 'risubard-memory-activity'
 
@@ -8,6 +9,8 @@ export interface RisuBardContextTrace {
     wikiPaths: string[]
     selectedTokens: number
     inquiryDurationMs: number
+    wikiPlacement?: WikiPromptPlacement
+    cachePrefixRisk?: boolean
     wikiInquiry?: WikiInquiryDiagnostic
 }
 
@@ -52,6 +55,8 @@ export function createRisuBardContextTrace(input: {
     selectedSourceIds: string[]
     selectedTokens: number
     inquiryDurationMs: number
+    wikiPlacement?: WikiPromptPlacement
+    cachePrefixRisk?: boolean
     wikiInquiry?: WikiInquiryDiagnostic
 }): RisuBardContextTrace {
     return {
@@ -62,9 +67,11 @@ export function createRisuBardContextTrace(input: {
         })),
         wikiPaths: [...new Set(input.selectedSourceIds
             .map(sourceIdToWikiPath)
-            .filter((path): path is string => path !== null))].slice(0, 16),
+            .filter((path): path is string => path !== null))].slice(0, 24),
         selectedTokens: Math.max(0, Math.round(input.selectedTokens)),
         inquiryDurationMs: Math.max(0, Math.round(input.inquiryDurationMs)),
+        ...(input.wikiPlacement ? { wikiPlacement: input.wikiPlacement } : {}),
+        ...(input.cachePrefixRisk !== undefined ? { cachePrefixRisk: input.cachePrefixRisk } : {}),
         ...(input.wikiInquiry ? { wikiInquiry: input.wikiInquiry } : {}),
     }
 }

@@ -3,8 +3,9 @@ import { emitGenerationOutputStart } from "./generationEvents";
 import { isOocAssistantTurn, isOocToggleActive } from '../risubard/oocTurns'
 import { captureChatContext } from '../risubard/chatContextCapture'
 import { selectAnalysisLoreReference } from '../risubard/analysisLoreReference'
-import { createRequiredWikiMessage, reserveRequiredWikiBudget } from '../risubard/requiredWikiContext'
+import { createRequiredWikiMessage, partitionRequiredWikiSources, reserveRequiredWikiBudget } from '../risubard/requiredWikiContext'
 import { createWikiInquiryDiagnostic, formatWikiInquiryDiagnostic, wikiInquiryFailure, type WikiInquiryFailure } from '../risubard/wikiInquiryDiagnostics'
+import { observeAndDiagnosePromptCache } from '../risubard/promptCacheDiagnostic'
 import { get } from "svelte/store";
 import { type Database, type character, type MessageGenerationInfo, type Chat, type MessagePresetInfo, changeToPreset, getActivePromptOverlayToggleTemplate, getChatToggleScope, type Message, normalizeChat, type StreamingDisplayOptimizationMode } from "../storage/database.svelte";
 import { DBState } from '../stores.svelte';
@@ -61,7 +62,8 @@ import {
     isNarrativeContextOptedIn,
     loadNarrativeInquiry,
     mergeNarrativeContextWithStaticPrompt,
-    insertBeforeLatestUserMessage,
+    resolveCacheSafeWikiPlacement,
+    type WikiPromptPlacement,
     ensureNarrativeSessionChatId,
     normalizeNarrativeWorkingMessageLimit,
     selectPromptedNarrativeSources,
@@ -2574,7 +2576,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
         selectedSourceIds: [],
         inquiryDurationMs: 0,
     }
-    const cacheFriendlyContext = DBState.db.risuBardCacheFriendlyContext === true
+    const cacheFriendlyContext = DBState.db.risuBardCacheFriendlyContext !== false
     let cacheFriendlyNarrativeMessage: OpenAIChat | null = null
     if (isNarrativeContextOptedIn()) {
         narrativeContextObservation.mode = 'legacy'
@@ -2662,6 +2664,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                             )
                         ),
                         entityHints: lorepmt.bardWikiEntityHints,
+                        perspectiveMode: inquirySettings.risuBardPerspectiveMode,
                         tokenBudget: optionalWikiBudget!,
                         sourceMatches: ranked?.sourceMatches ?? historicalMatches,
                         sourceLimit:
@@ -3072,11 +3075,26 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     //await tokenize currernt
     let currentTokens = maxResponseTokens
     let keptReplyOverflowTokens = 0
-    const requiredWikiMessage = createRequiredWikiMessage(requiredWikiSources, responseWikiPromptGuide)
-    if (requiredWikiMessage) currentTokens += await tokenizer.tokenizeChat(requiredWikiMessage)
+    const {
+        staticSources: staticRequiredWikiSources,
+        volatileSources: volatileRequiredWikiSources,
+    } = cacheFriendlyContext
+        ? partitionRequiredWikiSources(requiredWikiSources)
+        : { staticSources: requiredWikiSources, volatileSources: [] }
+    const staticRequiredWikiMessage = createRequiredWikiMessage(
+        staticRequiredWikiSources,
+        staticRequiredWikiSources.length ? responseWikiPromptGuide : '',
+    )
+    const volatileRequiredWikiMessage = createRequiredWikiMessage(
+        volatileRequiredWikiSources,
+        !staticRequiredWikiSources.length && volatileRequiredWikiSources.length ? responseWikiPromptGuide : '',
+    )
+    const hasRequiredWikiMessage = Boolean(staticRequiredWikiMessage || volatileRequiredWikiMessage)
+    if (staticRequiredWikiMessage) currentTokens += await tokenizer.tokenizeChat(staticRequiredWikiMessage)
+    if (volatileRequiredWikiMessage) currentTokens += await tokenizer.tokenizeChat(volatileRequiredWikiMessage)
     if (cacheFriendlyNarrativeMessage) currentTokens += await tokenizer.tokenizeChat(cacheFriendlyNarrativeMessage)
     const cacheFriendlyWikiMessages = cacheFriendlyContext
-        ? [requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null)
+        ? [volatileRequiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null)
         : []
     let supaMemoryCardUsed = false
     
@@ -3966,11 +3984,23 @@ export async function sendChat(chatProcessIndex = -1,arg:{
 
     // Inject after preset/script assembly, before the model's token check. This
     // survives optional retrieval failure and presets without a description block.
-    if (cacheFriendlyWikiMessages.length) {
-        formated = insertBeforeLatestUserMessage(formated, cacheFriendlyWikiMessages)
+    let wikiPlacement: WikiPromptPlacement | undefined = undefined
+    let cachePrefixRisk: boolean | undefined = undefined
+    if (staticRequiredWikiMessage) {
+        formated.unshift(staticRequiredWikiMessage)
+        wikiPlacement = 'static-prefix'
     }
-    else if (requiredWikiMessage) formated.unshift(requiredWikiMessage)
-    if (requiredWikiMessage) {
+    if (cacheFriendlyWikiMessages.length) {
+        const placed = resolveCacheSafeWikiPlacement(formated, cacheFriendlyWikiMessages)
+        formated = placed.messages
+        wikiPlacement = placed.placement
+        cachePrefixRisk = placed.cachePrefixRisk
+    }
+    else if (!cacheFriendlyContext && narrativeContextObservation.mode === 'current') {
+        wikiPlacement = 'static-prefix'
+        cachePrefixRisk = true
+    }
+    if (hasRequiredWikiMessage) {
         if (narrativeContextObservation.mode !== 'current') narrativeContextObservation.reason = 'required-wiki-injected'
         narrativeContextObservation.mode = 'current'
         narrativeContextObservation.promptMode = 'v2-current'
@@ -3983,10 +4013,10 @@ export async function sendChat(chatProcessIndex = -1,arg:{
 
     if(requestSettings.promptInfoInsideChat && requestSettings.promptTextInfoInsideChat){
         promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore)
+        if (staticRequiredWikiMessage) promptBodyformatedForChatStore.unshift(staticRequiredWikiMessage)
         if (cacheFriendlyWikiMessages.length) {
-            promptBodyformatedForChatStore = insertBeforeLatestUserMessage(promptBodyformatedForChatStore, cacheFriendlyWikiMessages)
+            promptBodyformatedForChatStore = resolveCacheSafeWikiPlacement(promptBodyformatedForChatStore, cacheFriendlyWikiMessages).messages
         }
-        else if (requiredWikiMessage) promptBodyformatedForChatStore.unshift(requiredWikiMessage)
         promptInfo.promptText = promptBodyformatedForChatStore
     }
 
@@ -4001,7 +4031,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     }
 
     // The latest reply kept over budget above must not be blanked here again.
-    const inputTokenLimit = (requiredWikiMessage ? maxContextTokens - maxResponseTokens : maxContextTokens)
+    const inputTokenLimit = (hasRequiredWikiMessage ? maxContextTokens - maxResponseTokens : maxContextTokens)
         + keptReplyOverflowTokens
     if(inputTokens > inputTokenLimit){
         let pointer = 0
@@ -4043,6 +4073,14 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     // generationId minted at the top of sendChat (registered in the
     // generation-state map alongside the real chat id).
     const generationModel = getGenerationModelString()
+    const cachePrefixDiagnosis = !arg.preview && !arg.previewPrompt
+        ? observeAndDiagnosePromptCache(narrativeSessionChatId, {
+            messages: formated,
+            model: generationModel,
+            wikiPlacement,
+            cachePrefixRisk,
+        })
+        : undefined
 
     generationInfo = {
         model: generationModel,
@@ -4056,6 +4094,8 @@ export async function sendChat(chatProcessIndex = -1,arg:{
             selectedSourceIds: narrativeContextObservation.selectedSourceIds,
             selectedTokens: narrativeContextObservation.selectedTokens,
             inquiryDurationMs: narrativeContextObservation.inquiryDurationMs,
+            ...(wikiPlacement ? { wikiPlacement } : {}),
+            ...(cachePrefixRisk !== undefined ? { cachePrefixRisk } : {}),
             wikiInquiry: createWikiInquiryDiagnostic({
                 attempted: wikiInquiryAttempted,
                 ...(wikiInquiryAttempted && !wikiInquiryError ? {
@@ -4066,6 +4106,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                 ...(wikiSemanticSkip ? { semanticSkip: wikiSemanticSkip } : {}),
                 sources: wikiInquirySources,
                 messages: formated,
+                ...(cachePrefixDiagnosis ? { cacheDiagnostic: cachePrefixDiagnosis.summary } : {}),
             }),
         }),
         stageTiming: {

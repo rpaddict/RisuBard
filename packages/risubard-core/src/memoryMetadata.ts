@@ -1,5 +1,7 @@
 export type StoryTimeUnit = 'day' | 'month' | 'year'
 
+export type CharacterKnowledgeStance = 'knows' | 'believes' | 'suspects' | 'unaware' | 'hidden_from'
+
 export interface MemoryStoryTime {
     /** Day on the present timeline counted from the first event (day 0); a lower bound when precision is after. */
     day: number | null

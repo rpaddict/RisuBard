@@ -13,6 +13,24 @@ export function reserveRequiredWikiBudget(budget: WikiBudget, sources: readonly 
         perSource: Math.min(budget.perSource, maximum), maximum }
 }
 
+export function isVolatileRequiredWikiSource(source: Pick<ContextSource, 'id'>): boolean {
+    const normalized = source.id.replace(/\\/g, '/')
+    return normalized.endsWith('/current-scene.md') || normalized.endsWith(':current-scene.md')
+}
+
+export function partitionRequiredWikiSources(sources: readonly ContextSource[]): {
+    staticSources: ContextSource[]
+    volatileSources: ContextSource[]
+} {
+    const staticSources: ContextSource[] = []
+    const volatileSources: ContextSource[] = []
+    for (const source of sources) {
+        if (isVolatileRequiredWikiSource(source)) volatileSources.push(source)
+        else staticSources.push(source)
+    }
+    return { staticSources, volatileSources }
+}
+
 export function createRequiredWikiMessage(sources: readonly ContextSource[], responseGuide = ''): OpenAIChat | null {
     if (!sources.length) return null
     return {

@@ -44,6 +44,8 @@ export interface WikiInquiryDiagnostic {
     selectedWikiCount?: number
     injectedWikiCount: number
     failure?: WikiInquiryFailure
+    /** One-line plain-language prompt cache prefix diagnosis for this request. */
+    cacheDiagnostic?: string
 }
 
 /** Counts only evidence preserved in the final assembled prompt, not stale source metadata. */
@@ -55,6 +57,7 @@ export function createWikiInquiryDiagnostic(input: {
     semanticSkip?: WikiInquiryDiagnostic['semanticSkip']
     sources: readonly { id: string; content: string }[]
     messages: readonly { content: string }[]
+    cacheDiagnostic?: string
 }): WikiInquiryDiagnostic {
     const wiki = input.sources.filter(source => source.id.startsWith('narrative-memory:wiki:'))
     const injected = wiki.filter(source => input.messages.some(message =>
@@ -70,6 +73,7 @@ export function createWikiInquiryDiagnostic(input: {
         injectedWikiCount: injected.length,
         ...(input.failure ? { failure: input.failure } : {}),
         ...(input.semanticSkip && Object.hasOwn(semanticSkipLabels, input.semanticSkip) ? { semanticSkip: input.semanticSkip } : {}),
+        ...(input.cacheDiagnostic?.trim() ? { cacheDiagnostic: input.cacheDiagnostic.trim().slice(0, 240) } : {}),
     }
 }
 
@@ -85,5 +89,6 @@ export function formatWikiInquiryDiagnostic(value: WikiInquiryDiagnostic): strin
         `선택 위키 ${count(value.selectedWikiCount)}`, `최종 포함 ${count(value.injectedWikiCount)}`,
         ...(value.failure ? [`${failureLabels[value.failure.code]}${value.failure.httpStatus ? ` (HTTP ${value.failure.httpStatus})` : ''}`] : []),
         ...(value.semanticSkip && Object.hasOwn(semanticSkipLabels, value.semanticSkip) ? [semanticSkipLabels[value.semanticSkip]] : []),
+        ...(value.cacheDiagnostic ? [`캐시: ${value.cacheDiagnostic}`] : []),
     ].join(' / ')
 }

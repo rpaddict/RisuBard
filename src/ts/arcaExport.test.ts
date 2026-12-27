@@ -219,6 +219,101 @@ describe('findDetachedArcaPanels', () => {
             element => rects.get(element) ?? domRect(0, 0),
         )).toEqual([]);
     });
+
+    it('keeps translucent mask, blur, blend-mode, and weather effect overlays inside a composite scene', () => {
+        const root = document.createElement('div');
+        root.className = 'asset-container asset-scene';
+        root.innerHTML = `
+            <div class="char-wrap">
+                <div class="ku-aura">
+                    <div class="ku-spirit">
+                        <img class="asset-character" src="/api/asset/char.webp">
+                        <div class="ku-mist"></div>
+                        <div class="asset-shade"></div>
+                        <div class="ku-tint"></div>
+                    </div>
+                </div>
+            </div>
+            <div class="asset-fx fx-Night"><div class="night-sky"></div></div>
+        `;
+        const charWrap = root.querySelector('.char-wrap') as HTMLElement;
+        const kuAura = root.querySelector('.ku-aura') as HTMLElement;
+        const kuSpirit = root.querySelector('.ku-spirit') as HTMLElement;
+        const sprite = root.querySelector('.asset-character') as HTMLElement;
+        const kuMist = root.querySelector('.ku-mist') as HTMLElement;
+        const assetShade = root.querySelector('.asset-shade') as HTMLElement;
+        const kuTint = root.querySelector('.ku-tint') as HTMLElement;
+        const assetFx = root.querySelector('.asset-fx') as HTMLElement;
+        const nightSky = root.querySelector('.night-sky') as HTMLElement;
+
+        const styles = new Map<Element, CSSStyleDeclaration>([
+            [root, cssStyle('position: relative; overflow: hidden; background-image: url(/api/asset/bg.webp); pointer-events: auto;')],
+            [charWrap, cssStyle('position: absolute; inset: 0; pointer-events: none;')],
+            [kuAura, cssStyle('position: absolute; inset: 0; pointer-events: none;')],
+            [kuSpirit, cssStyle('position: absolute; inset: 0; pointer-events: none; overflow: hidden;')],
+            [sprite, cssStyle('position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); pointer-events: none;')],
+            [kuMist, cssStyle('position: absolute; inset: 0; pointer-events: none; background-image: url(/api/asset/char.webp); opacity: 0.972; filter: blur(4px);')],
+            [assetShade, computedStyle({
+                position: 'absolute',
+                inset: '0',
+                'pointer-events': 'none',
+                'background-image': 'linear-gradient(to bottom, rgba(70, 85, 150, 0.45), rgba(60, 70, 125, 0.45))',
+                'mix-blend-mode': 'multiply',
+                opacity: '0.58',
+            })],
+            [kuTint, cssStyle('position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(transparent 46%, #36beff 80%, #385fff 100%); opacity: 0.72;')],
+            [assetFx, cssStyle('position: absolute; inset: 0; pointer-events: none; overflow: hidden;')],
+            [nightSky, cssStyle('position: absolute; inset: 0; pointer-events: none; background-image: radial-gradient(ellipse at center, transparent 45%, rgba(5, 8, 25, 0.6) 100%);')],
+        ]);
+        const rects = new Map<Element, DOMRect>([
+            [root, domRect(712, 534)],
+            [charWrap, domRect(712, 614)],
+            [kuAura, domRect(712, 614)],
+            [kuSpirit, domRect(712, 614)],
+            [sprite, domRect(420, 614)],
+            [kuMist, domRect(712, 614)],
+            [assetShade, domRect(712, 614)],
+            [kuTint, domRect(712, 614)],
+            [assetFx, domRect(712, 534)],
+            [nightSky, domRect(712, 534)],
+        ]);
+
+        const plan = planArcaComplexSnapshots(
+            root,
+            element => styles.get(element) ?? cssStyle(''),
+            element => rects.get(element) ?? domRect(0, 0),
+        );
+
+        expect(plan).toHaveLength(1);
+        expect(plan[0]).toEqual({ kind: 'main', element: root, excludeElements: [] });
+    });
+
+    it('keeps a visible translucent click-through overlay with text or blend mode inside its scene', () => {
+        const root = document.createElement('div');
+        root.innerHTML = '<div class="caption">Morgenfeld</div><div class="blend-badge">NIGHT</div>';
+        const [caption, blendBadge] = Array.from(root.children) as HTMLElement[];
+        const styles = new Map<Element, CSSStyleDeclaration>([
+            [root, cssStyle('position: relative; pointer-events: auto;')],
+            [caption, cssStyle('position: absolute; pointer-events: none; opacity: 0.85; background-image: linear-gradient(transparent, rgba(0, 0, 0, 0.8));')],
+            [blendBadge, computedStyle({
+                position: 'absolute',
+                'z-index': '12',
+                'mix-blend-mode': 'multiply',
+                'background-color': 'rgb(20, 30, 60)',
+            })],
+        ]);
+        const rects = new Map<Element, DOMRect>([
+            [root, domRect(712, 534)],
+            [caption, domRect(712, 140)],
+            [blendBadge, domRect(300, 140)],
+        ]);
+
+        expect(findDetachedArcaPanels(
+            root,
+            element => styles.get(element) ?? cssStyle(''),
+            element => rects.get(element) ?? domRect(0, 0),
+        )).toEqual([]);
+    });
 });
 
 describe('exportArcaHtml', () => {

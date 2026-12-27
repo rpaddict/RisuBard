@@ -1603,7 +1603,7 @@ describe('Markdown narrative wiki', () => {
             expectedContentHash: original.contentHash,
         })).rejects.toThrow('Wiki document changed since the draft was created')
 
-        for (let index = 0; index < 13; index += 1) {
+        for (let index = 0; index < 25; index += 1) {
             const page = await wiki.saveManualDocument({
                 characterId: 'character', chatId: 'required', type: 'concept',
                 title: `필수 ${index}`, markdown: `# 필수 ${index}\n\n설명.`,
@@ -1618,11 +1618,11 @@ describe('Markdown narrative wiki', () => {
         const inquiry = await wiki.inquire({
             characterId: 'character', chatId: 'required', currentInput: '무관',
         })
-        expect(inquiry.sources.length).toBeLessThanOrEqual(12)
+        expect(inquiry.sources.length).toBeLessThanOrEqual(24)
         const required = await wiki.inquire({
             characterId: 'character', chatId: 'required', currentInput: '', contextSelection: 'required',
         })
-        expect(required.sources).toHaveLength(13)
+        expect(required.sources).toHaveLength(25)
     })
 
     test('keeps one review baseline across automatic canonical revisions', async () => {

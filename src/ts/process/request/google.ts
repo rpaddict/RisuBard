@@ -121,7 +121,9 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
             });        }
         else if(chat.role === 'system'){
             if(prevChat?.role === 'user'){
-                reformatedChat[reformatedChat.length-1].parts[0].text += '\nsystem:' + chat.content
+                reformatedChat[reformatedChat.length-1].parts.push({
+                    text: '\nsystem:' + chat.content
+                })
             }
             else{
                 reformatedChat.push({

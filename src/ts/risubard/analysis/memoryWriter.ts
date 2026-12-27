@@ -5,7 +5,13 @@ import {
 import englishContract from '../skills/bardwiki-memory-writer/references/english-contract.md?raw'
 import { normalizeWikiWritingLanguage, wikiWritingHeadings, type WikiWritingLanguage } from '../wikiWritingLanguage'
 import { normalizeCanonicalSectionHeading } from './markdownSectionPatch'
-import { normalizeMemoryRetrievalKeywords, STORY_TIME_UNITS, type SemanticTemporalHint, type StoryTimeUnit } from '../../../../packages/risubard-core/src/memoryMetadata'
+import {
+    normalizeMemoryRetrievalKeywords,
+    STORY_TIME_UNITS,
+    type CharacterKnowledgeStance,
+    type SemanticTemporalHint,
+    type StoryTimeUnit,
+} from '../../../../packages/risubard-core/src/memoryMetadata'
 
 const itemString = { type: 'string', minLength: 1, maxLength: 500 }
 const canonicalTypes = [
@@ -74,12 +80,13 @@ export const memoryWriterDraftSchema = JSON.stringify({
             items: {
                 type: 'object',
                 additionalProperties: false,
-                required: ['character', 'fact', 'stance', 'gap'],
+                required: ['character', 'topic', 'fact', 'stance', 'gap'],
                 properties: {
                     character: itemString,
+                    topic: { type: ['string', 'null'], minLength: 1, maxLength: 80 },
                     fact: itemString,
                     stance: {
-                        type: 'string', enum: ['knows', 'believes'],
+                        type: 'string', enum: ['knows', 'believes', 'suspects', 'unaware', 'hidden_from'],
                     },
                     gap: { ...itemString, type: ['string', 'null'] },
                 },
@@ -281,6 +288,16 @@ export function buildMemoryWriterSystemPrompt(_language: WikiWritingLanguage): s
     return memoryWriterSystemPrompt
 }
 
+export type { CharacterKnowledgeStance }
+
+const KNOWLEDGE_STANCES = new Set<CharacterKnowledgeStance>([
+    'knows',
+    'believes',
+    'suspects',
+    'unaware',
+    'hidden_from',
+])
+
 export interface MemoryWriterDraft {
     schemaVersion: 1
     title: string
@@ -296,8 +313,10 @@ export interface MemoryWriterDraft {
     }>
     characterKnowledge: Array<{
         character: string
+        /** Short stable topic label reused when a secret or belief changes later. Older drafts lack it. */
+        topic?: string | null
         fact: string
-        stance: 'knows' | 'believes'
+        stance: CharacterKnowledgeStance
         /** Who lacks this or why the belief may be wrong; null when nobody relevant lacks it. Older drafts lack it. */
         gap?: string | null
     }>
@@ -482,18 +501,29 @@ export function parseMemoryWriterDraftObject(raw: unknown): MemoryWriterDraft {
         12
     ).map((item, index) => {
         if (!isRecord(item)) throw new Error(`characterKnowledge[${index}] must be an object`)
-        // gap arrived later; drafts without it stay valid.
+        // gap and topic arrived later; drafts without them stay valid.
         const hasGap = Object.prototype.hasOwnProperty.call(item, 'gap')
-        exactKeys(item, hasGap ? ['character', 'fact', 'stance', 'gap'] : ['character', 'fact', 'stance'],
-            `characterKnowledge[${index}]`)
-        if (item.stance !== 'knows' && item.stance !== 'believes') {
+        const hasTopic = Object.prototype.hasOwnProperty.call(item, 'topic')
+        const allowedKeys = [
+            'character',
+            ...(hasTopic ? ['topic'] : []),
+            'fact',
+            'stance',
+            ...(hasGap ? ['gap'] : []),
+        ]
+        exactKeys(item, allowedKeys, `characterKnowledge[${index}]`)
+        if (typeof item.stance !== 'string' || !KNOWLEDGE_STANCES.has(item.stance as CharacterKnowledgeStance)) {
             throw new Error(`characterKnowledge[${index}].stance is invalid`)
         }
+        const topic = typeof item.topic === 'string'
+            ? item.topic.replace(/\s+/gu, ' ').trim().slice(0, 80)
+            : null
         const gap = typeof item.gap === 'string' ? item.gap.trim().slice(0, 500) : null
         return {
             character: text(item.character, `characterKnowledge[${index}].character`),
+            ...(hasTopic ? { topic: topic || null } : {}),
             fact: text(item.fact, `characterKnowledge[${index}].fact`),
-            stance: item.stance as 'knows' | 'believes',
+            stance: item.stance as CharacterKnowledgeStance,
             ...(hasGap ? { gap: gap || null } : {}),
         }
     })
@@ -897,7 +927,11 @@ export function parseCanonicalSingle(output: string): CanonicalBatch['documents'
  * witnessed is already in the event document, and copying it into canon grew a diary every turn.
  */
 export function knowledgeGaps(draft: Pick<MemoryWriterDraft, 'characterKnowledge'>): MemoryWriterDraft['characterKnowledge'] {
-    return draft.characterKnowledge.filter((item) => typeof item.gap === 'string' && item.gap.length > 0)
+    return draft.characterKnowledge.filter((item) =>
+        item.stance === 'hidden_from'
+        || item.stance === 'unaware'
+        || item.stance === 'suspects'
+        || (typeof item.gap === 'string' && item.gap.length > 0))
 }
 
 export function hasMemoryWriterContent(draft: MemoryWriterDraft): boolean {
@@ -907,7 +941,8 @@ export function hasMemoryWriterContent(draft: MemoryWriterDraft): boolean {
 }
 
 export function serializeMemoryWriterDraft(draft: MemoryWriterDraft, language: WikiWritingLanguage = 'ko'): string {
-    const headings = wikiWritingHeadings[normalizeWikiWritingLanguage(language)]
+    const normalizedLanguage = normalizeWikiWritingLanguage(language)
+    const headings = wikiWritingHeadings[normalizedLanguage]
     const lines = [`## ${draft.title}`]
     if (draft.establishedEvents.length > 0) {
         lines.push('', `### ${headings.summary}`, '')
@@ -921,11 +956,53 @@ export function serializeMemoryWriterDraft(draft: MemoryWriterDraft, language: W
     if (changes.length > 0 && draft.establishedEvents.length > 0) {
         lines.push('', `### ${headings.changes}`, '', ...changes)
     }
+    // The epistemic ledger folds only asymmetric boundaries, secrets, beliefs,
+    // suspicions, or explicit topic revelations back at recall time.
+    const boundaries = draft.characterKnowledge
+        .map((entry) => formatKnowledgeBoundaryLine(entry, normalizedLanguage))
+        .filter((line): line is string => line !== undefined)
+    if (boundaries.length > 0 && draft.establishedEvents.length > 0) {
+        lines.push('', `### ${headings.knowledge}`, '', ...boundaries)
+    }
     return lines.join('\n')
 }
 
 function ledgerText(value: string): string {
     return value.replace(/\s+/gu, ' ').trim()
+}
+
+const KNOWLEDGE_STANCE_LABELS: Record<WikiWritingLanguage, Record<CharacterKnowledgeStance, string>> = {
+    ko: { hidden_from: '은폐', unaware: '모름', suspects: '추측', believes: '오해', knows: '인지' },
+    en: { hidden_from: 'hidden', unaware: 'unaware', suspects: 'suspects', believes: 'believes', knows: 'knows' },
+    ja: { hidden_from: '隠蔽', unaware: '不知', suspects: '推測', believes: '誤認', knows: '認知' },
+    'zh-Hans': { hidden_from: '隐瞒', unaware: '不知', suspects: '怀疑', believes: '误信', knows: '知晓' },
+    'zh-Hant': { hidden_from: '隱瞞', unaware: '不知', suspects: '懷疑', believes: '誤信', knows: '知曉' },
+}
+
+/**
+ * `- character / topic [stance]: detail` or `- character [stance]: detail`.
+ * Plain `knows` entries with neither topic nor gap are omitted so routine
+ * events stay uncluttered.
+ */
+export function formatKnowledgeBoundaryLine(
+    entry: MemoryWriterDraft['characterKnowledge'][number],
+    language: WikiWritingLanguage = 'ko',
+): string | undefined {
+    const hasTopic = typeof entry.topic === 'string' && ledgerText(entry.topic).length > 0
+    const hasGap = typeof entry.gap === 'string' && ledgerText(entry.gap).length > 0
+    if ((entry.stance === 'knows' || entry.stance === 'believes') && !hasTopic && !hasGap) return undefined
+    const character = ledgerText(entry.character).replace(/[/:[\]]/gu, ' ').replace(/\s+/gu, ' ').trim()
+    const fact = ledgerText(entry.fact)
+    if (!character || !fact) return undefined
+    const topic = hasTopic
+        ? ledgerText(entry.topic!).replace(/[:[\]]/gu, ' ').replace(/\s+/gu, ' ').trim()
+        : ''
+    const gap = hasGap ? ledgerText(entry.gap!) : ''
+    const detail = gap && !fact.includes(gap) ? `${fact} (${gap})` : fact
+    const label = KNOWLEDGE_STANCE_LABELS[normalizeWikiWritingLanguage(language)][entry.stance]
+    return topic
+        ? `- ${character} / ${topic} [${label}]: ${detail}`
+        : `- ${character} [${label}]: ${detail}`
 }
 
 /** `- subject / attribute: after`, or `- subject: after` without an attribute. */

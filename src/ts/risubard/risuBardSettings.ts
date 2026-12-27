@@ -44,6 +44,7 @@ export interface RisuBardChatSettings {
     risuBardInquiryTimeoutMs?: number
     risuBardHistoricalSourceMatchLimit?: number
     risuBardSourceRerank?: boolean
+    risuBardPerspectiveMode?: 'tag' | 'strict'
     risuBardAnalysisTokenLimit?: number
     risuBardAdditionalSearchLimit?: number
     risuBardCanonicalTargetLimit?: number
@@ -79,6 +80,7 @@ export interface ResolvedRisuBardChatSettings {
     risuBardInquiryTimeoutMs: number
     risuBardHistoricalSourceMatchLimit: number
     risuBardSourceRerank: boolean
+    risuBardPerspectiveMode: 'tag' | 'strict'
     risuBardAnalysisTokenLimit: number
     risuBardAdditionalSearchLimit: number
     risuBardCanonicalTargetLimit: number
@@ -206,6 +208,7 @@ export function resolveRisuBardChatSettings(
                 value('risuBardHistoricalSourceMatchLimit')
             ),
         risuBardSourceRerank: value('risuBardSourceRerank') === true,
+        risuBardPerspectiveMode: value('risuBardPerspectiveMode') === 'strict' ? 'strict' : 'tag',
         risuBardAnalysisTokenLimit: normalizeRisuBardAnalysisTokenLimit(
             value('risuBardAnalysisTokenLimit')
         ),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createRequiredWikiMessage, reserveRequiredWikiBudget } from './requiredWikiContext'
+import { createRequiredWikiMessage, partitionRequiredWikiSources, reserveRequiredWikiBudget } from './requiredWikiContext'
 
 const sources = [{ id: 'narrative-memory:wiki:notes/plan.md', kind: 'memory' as const,
     role: 'system' as const, content: '## 흑막의 계획\n열 번째 턴에 정체를 밝힌다.', tokens: 300, priority: 200 }]
@@ -21,5 +21,12 @@ describe('required wiki context', () => {
         expect(message.content).toContain(`[source ${JSON.stringify(sources[0].id)}]`)
         expect(message.requestStatusSources).toEqual([expect.objectContaining({ kind: 'wiki', content: sources[0].content })])
         expect(createRequiredWikiMessage([])).toBeNull()
+    })
+    it('separates volatile current-scene.md from stable always-on wiki documents', () => {
+        const scene = { id: 'narrative-memory:wiki:current-scene.md', kind: 'memory' as const,
+            role: 'system' as const, content: '## Current Scene', tokens: 100, priority: 200 }
+        const partitioned = partitionRequiredWikiSources([...sources, scene])
+        expect(partitioned.staticSources).toEqual(sources)
+        expect(partitioned.volatileSources).toEqual([scene])
     })
 })

@@ -11,7 +11,9 @@
 
     const PERSONA_MANAGER_WIDTH_KEY = 'risubard-persona-manager-width'
     const MIN_MANAGER_WIDTH = 520
-    let managerWidth = $state(672)
+    const DEFAULT_DESKTOP_WIDTH = 1080
+    const DEFAULT_COMPACT_WIDTH = 672
+    let managerWidth = $state(DEFAULT_COMPACT_WIDTH)
     let stopManagerResize: (() => void) | null = null
     let pointerStartedOnBackdrop = false
     const currentSelection = $derived.by(() => {
@@ -51,9 +53,13 @@
         chat.bindedPersona = selection.persona.id
     }
 
+    function defaultManagerWidth(): number {
+        return window.innerWidth >= 1024 ? DEFAULT_DESKTOP_WIDTH : DEFAULT_COMPACT_WIDTH
+    }
+
     function normalizeManagerWidth(value: number): number {
         const viewportMaximum = Math.max(0, window.innerWidth - 32)
-        return Math.min(viewportMaximum, Math.max(MIN_MANAGER_WIDTH, Math.round(Number.isFinite(value) ? value : 672)))
+        return Math.min(viewportMaximum, Math.max(MIN_MANAGER_WIDTH, Math.round(Number.isFinite(value) ? value : defaultManagerWidth())))
     }
 
     function persistManagerWidth(): void {
@@ -96,7 +102,7 @@
 
     onMount(() => {
         const storedWidth = Number(localStorage.getItem(PERSONA_MANAGER_WIDTH_KEY))
-        managerWidth = normalizeManagerWidth(storedWidth || managerWidth)
+        managerWidth = normalizeManagerWidth(storedWidth || defaultManagerWidth())
         const fitViewport = () => { managerWidth = normalizeManagerWidth(managerWidth) }
         window.addEventListener('resize', fitViewport)
         return () => window.removeEventListener('resize', fitViewport)
@@ -163,6 +169,8 @@
     }
 
     .persona-manager {
+        container-type: inline-size;
+        container-name: persona-manager;
         position: relative;
         margin: 0;
         width: min(var(--persona-manager-width), calc(100vw - 32px));
@@ -225,9 +233,27 @@
     }
 
     .persona-manager-content {
+        display: flex;
+        flex-direction: column;
         flex: 1;
+        min-height: 0;
         overflow-y: auto;
-        padding: 1.5rem;
+        padding: 1.25rem 1.5rem;
+    }
+
+    .persona-manager-content > :global(.settings-standard-page),
+    .persona-manager-content > :global(.settings-standard-page > .settings-standard-page__body) {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-height: 0;
+    }
+
+    @container persona-manager (min-width: 840px) {
+        .persona-manager-content {
+            overflow: hidden;
+            padding: 1.15rem 1.35rem;
+        }
     }
 
     .persona-manager-notice {

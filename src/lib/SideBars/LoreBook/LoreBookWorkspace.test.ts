@@ -98,6 +98,7 @@ async function render(
         bardMode: boolean
         legacyDisabledBackups: Record<string, loreBook & { disabled?: boolean }>
         onChange: (next: loreBook[]) => void
+        onExport: (selectedEntries?: loreBook[]) => void | Promise<void>
         resolveChildLabel: (id: string) => string | undefined
         localActivation: {
             visible: boolean
@@ -2273,5 +2274,95 @@ describe('LoreBookWorkspace lore builder connection', () => {
         expect(workspace).toContain('font-weight: 650')
         expect(workspace).toContain('.content-heading .lore-builder-launch')
         expect(workspace).toContain('background: var(--color-selected)')
+    })
+})
+
+describe('LoreBookWorkspace selected export and mobile selection ergonomics', () => {
+    it('exports all entries immediately when nothing is selected, and lets the user export selected or all when entries are checked', async () => {
+        const entries = [
+            entry('one', { comment: 'Alpha' }),
+            entry('two', { comment: 'Beta' }),
+            entry('three', { comment: 'Gamma' }),
+        ]
+        const onExport = vi.fn()
+        await render(entries, { onExport })
+
+        click('[data-lorebook-export]')
+        await tick()
+        expect(onExport).toHaveBeenCalledTimes(1)
+        expect(onExport).toHaveBeenLastCalledWith()
+
+        click('[data-lorebook-select="one"]')
+        click('[data-lorebook-select="three"]')
+        await tick()
+
+        // Direct one-tap export from the selection bar exports only the checked entries
+        click('[data-lorebook-selection-export]')
+        await tick()
+        expect(onExport).toHaveBeenCalledTimes(2)
+        expect((onExport.mock.calls[1][0] as loreBook[]).map((item) => item.id)).toEqual(['one', 'three'])
+
+        // Clicking the toolbar export button while entries are checked opens a synchronous scope choice dialog
+        click('[data-lorebook-export]')
+        await tick()
+        await vi.waitFor(() => expect(document.body.querySelector('[data-lorebook-export-dialog]')).not.toBeNull())
+
+        click('[data-lorebook-export-selected]')
+        await tick()
+        expect(onExport).toHaveBeenCalledTimes(3)
+        expect((onExport.mock.calls[2][0] as loreBook[]).map((item) => item.id)).toEqual(['one', 'three'])
+
+        // Repeated exports keep working cleanly
+        click('[data-lorebook-export]')
+        await tick()
+        await vi.waitFor(() => expect(document.body.querySelector('[data-lorebook-export-dialog]')).not.toBeNull())
+
+        click('[data-lorebook-export-all]')
+        await tick()
+        expect(onExport).toHaveBeenCalledTimes(4)
+        expect(onExport.mock.calls[3]).toEqual([undefined])
+    })
+
+    it('supports selection mode on mobile so tapping rows toggles checks without jumping to the editor or wiping selection', async () => {
+        setMobileViewport(true)
+        const entries = [
+            entry('one', { comment: 'Alpha' }),
+            entry('two', { comment: 'Beta' }),
+        ]
+        const onExport = vi.fn()
+        await render(entries, { onExport })
+
+        const workspace = document.body.querySelector<HTMLElement>('.lore-workspace')!
+        expect(workspace.dataset.dragEnabled).toBe('true')
+
+        click('[data-lorebook-selection-mode]')
+        await tick()
+        expect(workspace.dataset.dragEnabled).toBe('false')
+
+        click('[data-lorebook-row="one"] [data-lorebook-open]')
+        click('[data-lorebook-row="two"] [data-lorebook-open]')
+        await tick()
+
+        const listPane = document.body.querySelector<HTMLElement>('[data-lorebook-list]')!
+        expect(listPane.dataset.mobileHidden).toBe('false')
+        expect(document.body.querySelector<HTMLInputElement>('[data-lorebook-select="one"]')!.checked).toBe(true)
+        expect(document.body.querySelector<HTMLInputElement>('[data-lorebook-select="two"]')!.checked).toBe(true)
+
+        // Selection bar exposes batch edit on mobile when multiple entries are checked
+        click('[data-lorebook-mobile-batch]')
+        await tick()
+        expect(listPane.dataset.mobileHidden).toBe('true')
+        expect(document.body.querySelector('[data-lorebook-batch]')).not.toBeNull()
+    })
+
+    it('stops pointerdown propagation on the checkbox hit area so Sortable does not hijack taps', async () => {
+        await render([entry('one', { comment: 'Alpha' })])
+        const row = document.body.querySelector<HTMLElement>('[data-lorebook-row="one"]')!
+        const hitArea = row.querySelector<HTMLLabelElement>('.row-select-hit-area')!
+        const rowPointerDown = vi.fn()
+        row.addEventListener('pointerdown', rowPointerDown)
+
+        hitArea.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+        expect(rowPointerDown).not.toHaveBeenCalled()
     })
 })

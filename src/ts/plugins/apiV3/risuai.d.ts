@@ -1585,6 +1585,7 @@ interface RisuaiPluginAPI {
     /**
      * Gets the database with limited access
      * @param includeOnly - Array of keys to include or 'all' for all allowed keys. defaults to 'all'.
+     * @param options - Optional field filter (`include` / `exclude`) for selected database keys.
      * @returns DatabaseSubset object (limited to allowed keys) or null if consent not given
      *
      * Allowed keys: characters, modules, enabledModules, moduleIntergration,
@@ -1594,7 +1595,7 @@ interface RisuaiPluginAPI {
      * customCSS, guiHTML, colorSchemeName, characterOrder, selectedPersona
      *
      * Use includeOnly to limit which keys to retrieve for better performance.
-     * 
+     *
      * @example
      * ```typescript
      * const db = await risuai.getDatabase();
@@ -1603,17 +1604,34 @@ interface RisuaiPluginAPI {
      * }
      * ```
      */
-    getDatabase(includeOnly:string[]|'all' = 'all'): Promise<DatabaseSubset|null>;
+    getDatabase(includeOnly?: string[]|'all', options?: {
+        include?: Record<string, string[]>;
+        exclude?: Record<string, string[]>;
+    }): Promise<DatabaseSubset|null>;
+
+    /**
+     * Applies partial database updates atomically with optional pre-write value tests.
+     * Requires the `dbWrite` permission (and `db` when any operation uses `op: 'test'`).
+     * @param operations - Patch operations (`test` or `replace`)
+     * @returns True if applied, false if a required permission was declined
+     */
+    patchDatabase(operations: Array<
+        | { op: 'replace'; path: (string | number)[]; value: any }
+        | { op: 'test'; path: (string | number)[]; value?: any }
+    >): Promise<boolean>;
 
     /**
      * Sets the database (lightweight save)
-     * The `plugins` property is ignored. Use setDatabase() to update plugins.
+     * The `plugins` property is ignored. Keys read with getDatabase field filtering are ignored.
+     * Requires the `dbWrite` permission; the write is skipped if the user declines.
      * @param db - DatabaseSubset object to save, excluding `plugins`
      */
     setDatabaseLite(db: Omit<DatabaseSubset, 'plugins'>): Promise<void>;
 
     /**
      * Sets the database (full save with sync)
+     * Keys read with getDatabase field filtering are ignored.
+     * Requires the `dbWrite` permission; the write is skipped if the user declines.
      * @param db - DatabaseSubset object to save
      */
     setDatabase(db: DatabaseSubset): Promise<void>;
@@ -2166,7 +2184,7 @@ interface RisuaiPluginAPI {
 
     /**
      * Requests permission for a specific action
-     * @param permission - Permission string (e.g. 'fetchLogs'|'db'|'mainDom')
+     * @param permission - Permission string (e.g. 'fetchLogs'|'db'|'dbWrite'|'mainDom'|'replacer'|'provider'|'sendChat'|'inlay'|'bardWikiWrite')
      * @returns True if permission granted, false otherwise
      */
     requestPluginPermission(permission: string): Promise<boolean>;

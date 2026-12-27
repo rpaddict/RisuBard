@@ -1009,7 +1009,7 @@ export function setDatabase(data:Database){
             ? data.risuBardResponseExcludeUserMessages
             : data.risuBardResponseIncludeUserMessages === false
     data.risuBardHideOocTurns = data.risuBardHideOocTurns === true
-    data.risuBardCacheFriendlyContext = data.risuBardCacheFriendlyContext === true
+    data.risuBardCacheFriendlyContext = data.risuBardCacheFriendlyContext !== false
     data.risuBardOocMarkdown = data.risuBardOocMarkdown !== false
     data.risuBardOocFontSize = typeof data.risuBardOocFontSize === 'number' && Number.isFinite(data.risuBardOocFontSize)
         ? Math.min(48, Math.max(8, data.risuBardOocFontSize)) : 14
@@ -1612,6 +1612,12 @@ export interface DynamicOutput {
     dynamicRequest: boolean
 }
 
+export interface PersonaFolder {
+    id: string
+    name?: string
+    color?: string
+}
+
 export interface RisuPersona {
     personaPrompt:string
     name:string
@@ -1619,6 +1625,7 @@ export interface RisuPersona {
     largePortrait?:boolean
     id?:string
     note?:string
+    folderId?:string | null
     customModuleToggle?:string
     embeddedModule?:RisuModule
     portraitPrompt?:import('../bardPainter/personaPortrait').PersonaPortraitPrompt
@@ -1891,6 +1898,7 @@ export interface Database{
     openrouterFallback:boolean
     selectedPersona:number
     personas:RisuPersona[]
+    personaFolders?:PersonaFolder[]
     assetWidth:number
     animationSpeed:number
     botSettingAtStart:false
@@ -2495,6 +2503,7 @@ export interface character{
     notes:string
     chats:Chat[]
     personas?:RisuPersona[]
+    personaFolders?:PersonaFolder[]
     chatFolders: ChatFolder[]
     chatPage: number
     viewScreen: 'emotion'|'none'|'imggen',

@@ -48,12 +48,13 @@ describe('persona scope UI connections', () => {
         expect(manager).toContain('language.settingsWorkspace.personaManager.noCharacter')
     })
 
-    test('clears a destroyed Sortable instance before remounting the global grid', () => {
+    test('supports native drag reordering and folder drops across the thumbnail explorer', () => {
         const manager = source('src/lib/Setting/Pages/PersonaSettings.svelte')
 
-        expect(manager).toContain('function destroySortable')
-        expect(manager).toMatch(/sortable\?\.destroy\(\)\s*sortable = null/)
-        expect(manager.match(/destroySortable\(\)/g)?.length).toBeGreaterThanOrEqual(3)
+        expect(manager).toContain('onTileDragStart')
+        expect(manager).toContain('dropDraggedPersonaOntoTile')
+        expect(manager).toContain('dropDraggedPersonaToFolder')
+        expect(manager).toContain('reorderPersonaByDrop')
     })
 
     test('offers note-numbered duplication and cloning in both directions', () => {
@@ -68,14 +69,19 @@ describe('persona scope UI connections', () => {
         expect(manager).toContain('language.settingsWorkspace.personaManager.cloneToGlobal')
     })
 
-    test('renders compact icon scope tabs without folder controls', () => {
+    test('renders compact icon scope tabs alongside desktop split and thumbnail folder controls', () => {
         const manager = source('src/lib/Setting/Pages/PersonaSettings.svelte')
         const icons = source('src/lib/UI/Icons/SolarBoldIcon.svelte')
 
-        expect(manager).not.toContain('data-persona-folder-create')
-        expect(manager).not.toContain('ensurePersonaFolders')
-        expect(manager).not.toContain('renamePersonaFolder')
-        expect(manager).not.toContain('removePersonaFolder')
+        expect(manager).toContain('data-persona-workspace')
+        expect(manager).toContain('data-persona-explorer-pane')
+        expect(manager).toContain('data-persona-editor-pane')
+        expect(manager).toContain('data-persona-split-resizer')
+        expect(manager).toContain('data-persona-folder-create')
+        expect(manager).toContain('data-persona-folder-bar')
+        expect(manager).toContain('data-persona-folder-tile=')
+        expect(manager).toContain('data-persona-move-to-folder')
+        expect(manager).toContain('@container persona-workspace (min-width: 780px)')
         for (const name of ['earth', 'people-nearby']) {
             expect(manager).toContain(`name="${name}"`)
             expect(icons).toContain(`'${name}'`)

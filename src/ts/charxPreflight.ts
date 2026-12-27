@@ -2,7 +2,7 @@ import { yieldImportTask } from './importTaskYield'
 
 export function classifyCharx(name: string, bytes: number, assets: number): 'module' | 'character' | 'ask' {
     if (name.toLowerCase().endsWith('.module.charx')) return 'module'
-    return bytes >= 150_000_000 || assets >= 5000 ? 'ask' : 'character'
+    return bytes >= 300_000_000 || assets >= 5000 ? 'ask' : 'character'
 }
 
 // Read the central directory only. No decompression and no asset writes.

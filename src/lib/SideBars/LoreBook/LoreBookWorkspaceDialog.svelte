@@ -28,7 +28,7 @@
         localActivation?: LorebookLocalActivation
         onChange: (entries: loreBook[]) => void
         onImport?: () => void | Promise<void>
-        onExport?: () => void | Promise<void>
+        onExport?: (selectedEntries?: loreBook[]) => void | Promise<void>
         resolveChildLabel?: (id: string) => string | undefined
     }
 

@@ -17,8 +17,8 @@ describe('CHARX installation type', () => {
         expect(classifyCharx('module.charx', 1, 0)).toBe('character')
     })
     test('either inclusive threshold prompts, never forces conversion', () => {
-        expect(classifyCharx('bot.charx', 149_999_999, 4999)).toBe('character')
-        expect(classifyCharx('bot.charx', 150_000_000, 0)).toBe('ask')
+        expect(classifyCharx('bot.charx', 299_999_999, 4999)).toBe('character')
+        expect(classifyCharx('bot.charx', 300_000_000, 0)).toBe('ask')
         expect(classifyCharx('bot.charx', 1, 5000)).toBe('ask')
     })
     test('counts asset entries without expanding their payloads', async () => {

@@ -3,6 +3,7 @@ import {
     createNarrativeSourcesPrompt,
     mergeNarrativeContextWithStaticPrompt,
     insertBeforeLatestUserMessage,
+    resolveCacheSafeWikiPlacement,
     isNarrativeContextOptedIn,
     loadNarrativeInquiry,
     ensureNarrativeSessionChatId,
@@ -36,6 +37,27 @@ describe('cache-friendly narrative placement', () => {
         ]
         expect(insertBeforeLatestUserMessage(messages, [memory]).map((message) => message.content))
             .toEqual(['preset', 'chat as system', 'memory', 'prefill'])
+    })
+    it('never inserts dynamic memory ahead of an explicit cachePoint marker', () => {
+        const messages = [
+            { role: 'system', content: 'preset' },
+            { role: 'user', content: 'latest input', cachePoint: true },
+            { role: 'system', content: 'post history' },
+        ]
+        const placed = resolveCacheSafeWikiPlacement(messages, [memory])
+        expect(placed.placement).toBe('after-last-cache-point')
+        expect(placed.cachePrefixRisk).toBe(false)
+        expect(placed.messages.map((message) => message.content))
+            .toEqual(['preset', 'latest input', 'memory', 'post history'])
+    })
+    it('flags prefix risk when dynamic memory lands before any conversation turn', () => {
+        const messages = [
+            { role: 'system', content: 'preset' },
+            { role: 'user', content: 'first input' },
+        ]
+        const placed = resolveCacheSafeWikiPlacement(messages, [memory])
+        expect(placed.placement).toBe('before-latest-user')
+        expect(placed.cachePrefixRisk).toBe(true)
     })
 })
 

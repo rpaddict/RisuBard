@@ -1368,6 +1368,7 @@ export const languageChineseTraditional = {
     "pluginDevelopMode": "外掛開發模式",
     "fetchLogConsent": "外掛 {} 正在請求存取記錄，此操作可能暴露敏感資訊。是否允許？",
     "getFullDatabaseConsent": "外掛 {} 正在請求存取完整資料庫，此操作可能暴露敏感資訊。是否允許？",
+    "dbWriteConsent": "外掛 {} 正在請求修改資料庫的權限，包含角色、對話、世界書、模組與設定。是否允許？",
     "mainDomAccessConsent": "外掛 {} 正在請求存取主文件，此操作可能暴露敏感資訊。是否允許？",
     "replacerPermissionConsent": "外掛 {} 正在請求替換對話內容的權限，此操作可能被用於操縱對話。是否允許？",
     "inlayPermissionConsent": "外掛 {} 正在請求讀取與建立附加於對話訊息的內嵌資源。是否允許？",

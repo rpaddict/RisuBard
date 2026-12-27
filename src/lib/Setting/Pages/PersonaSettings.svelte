@@ -1,14 +1,18 @@
 <script lang="ts">
     import { onDestroy, onMount, tick, untrack } from 'svelte'
-    import Sortable from 'sortablejs/modular/sortable.core.esm.js'
     import { v4 } from 'uuid'
-    import { BracesIcon, BrushIcon, CheckIcon, HandIcon, Maximize2Icon, PlusIcon, SparklesIcon, Trash2Icon, XIcon } from '@lucide/svelte'
+    import { ArrowLeftIcon, BracesIcon, BrushIcon, CheckIcon, FolderIcon, FolderInputIcon, FolderMinusIcon, FolderOpenIcon, FolderPlusIcon, HandIcon, Maximize2Icon, PaletteIcon, PencilIcon, PlusIcon, SparklesIcon, Trash2Icon, TrashIcon, XIcon } from '@lucide/svelte'
     import { language } from 'src/lang'
     import SettingPage from 'src/lib/UI/GUI/SettingPage.svelte'
     import Help from 'src/lib/Others/Help.svelte'
     import TextInput from 'src/lib/UI/GUI/TextInput.svelte'
     import CbsConditionView from 'src/lib/UI/GUI/CbsConditionView.svelte'
     import ShDialog from 'src/lib/UI/GUI/ShDialog.svelte'
+    import ShDropdownMenu from 'src/lib/UI/GUI/ShDropdownMenu.svelte'
+    import ShDropdownMenuTrigger from 'src/lib/UI/GUI/ShDropdownMenuTrigger.svelte'
+    import ShDropdownMenuContent from 'src/lib/UI/GUI/ShDropdownMenuContent.svelte'
+    import ShDropdownMenuItem from 'src/lib/UI/GUI/ShDropdownMenuItem.svelte'
+    import ShDropdownMenuSeparator from 'src/lib/UI/GUI/ShDropdownMenuSeparator.svelte'
     import SolarBoldIcon from 'src/lib/UI/Icons/SolarBoldIcon.svelte'
     import ShButton from 'src/lib/UI/GUI/ShButton.svelte'
     import PersonaBuilder from '../../Others/PersonaBuilder.svelte'
@@ -33,6 +37,19 @@
         type PersonaScope,
         type PersonaSelection,
     } from 'src/ts/personaScopes'
+    import {
+        PERSONA_FOLDER_COLORS,
+        ensureCharacterPersonaFolders,
+        ensureGlobalPersonaFolders,
+        getCharacterPersonaFolders,
+        getGlobalPersonaFolders,
+        groupPersonasByFolder,
+        movePersonasToFolder,
+        personaFolderColorClass,
+        personaSection,
+        removePersonaFolderFromStore,
+        reorderPersonaByDrop,
+    } from 'src/ts/personaFolders'
     import { buildPersonaToggleEditorMeta } from 'src/ts/personaToggleDesigner'
     import {
         createPromptV2BodyPreviewSegments,
@@ -42,16 +59,19 @@
         type PromptV2Join,
         type PromptV2Operator,
     } from 'src/ts/promptV2'
-    import { saveImage, type RisuPersona } from 'src/ts/storage/database.svelte'
-    import { sortableOptions } from 'src/ts/util'
+    import { saveImage, type PersonaFolder, type RisuPersona } from 'src/ts/storage/database.svelte'
 
     type PersonaManagerScope = 'global' | 'character'
     type PersonaDescriptionEditorMode = 'source' | 'visual'
     const PERSONA_GRID_HEIGHT_KEY = 'risubard-persona-grid-height'
+    const PERSONA_EXPLORER_WIDTH_KEY = 'risubard-persona-explorer-width'
     const PERSONA_DESCRIPTION_HEIGHT_KEY = 'risubard-persona-description-height'
     const PERSONA_DESCRIPTION_MODE_KEY = 'risubard-persona-description-mode'
     const MIN_PERSONA_GRID_HEIGHT = 112
     const MAX_PERSONA_GRID_HEIGHT = 520
+    const MIN_EXPLORER_WIDTH = 240
+    const MAX_EXPLORER_WIDTH = 520
+    const DEFAULT_EXPLORER_WIDTH = 328
     const MIN_DESCRIPTION_HEIGHT = 160
     const MAX_DESCRIPTION_HEIGHT = 720
 
@@ -73,16 +93,22 @@
     ))
     let editingPersona = $state<RisuPersona | null>(null)
     let gridElement = $state<HTMLDivElement>()
-    let sortable: Sortable | null = null
     let personaGridHeight = $state(204)
+    let explorerWidth = $state(DEFAULT_EXPLORER_WIDTH)
     let descriptionHeight = $state(240)
     let popupEditorTimer: ReturnType<typeof setInterval> | null = null
     let stopPersonaGridResize: (() => void) | null = null
+    let stopExplorerResize: (() => void) | null = null
     let stopDescriptionResize: (() => void) | null = null
     let personaBuilderOpen = $state(false)
     let personaBuilderTarget = $state<RisuPersona | null>(null)
     let portraitOpen = $state(false)
     let portraitTarget = $state<RisuPersona | null>(null)
+    let activeFolderId = $state<string | null>(null)
+    let renamingFolderId = $state<string | null>(null)
+    let draggedPersonaIndex = $state<number | null>(null)
+    let dropTarget = $state<string | null>(null)
+    let explorerRevision = $state(0)
     let selectionMode = $state(false)
     let multiSelectedIndices = $state<Set<number>>(new Set())
     let lastMultiSelectIndex = $state<number | null>(null)
@@ -101,7 +127,27 @@
     let conditionItems = $state<PromptV2Condition[]>([])
 
     const currentCharacter = $derived(DBState.db.characters[$selectedCharID])
-    const currentStore = $derived(activeStore())
+    const currentStore = $derived.by(() => {
+        explorerRevision
+        return [...activeStore()]
+    })
+    const currentFolders = $derived.by(() => {
+        explorerRevision
+        return [...activeFolders()]
+    })
+    const validFolderIds = $derived(new Set(currentFolders.map((folder) => folder.id).filter(Boolean)))
+    const personaGroups = $derived.by(() => {
+        explorerRevision
+        return groupPersonasByFolder(currentStore, validFolderIds)
+    })
+    const activeFolderIndex = $derived(
+        activeFolderId ? currentFolders.findIndex((folder) => folder.id === activeFolderId) : -1,
+    )
+    const activeFolder = $derived(activeFolderIndex >= 0 ? currentFolders[activeFolderIndex] : null)
+    const activePersonaFolderId = $derived(personaSection(editingPersona, validFolderIds))
+    const visibleEntries = $derived(
+        activeFolder ? (personaGroups.get(activeFolder.id) ?? []) : (personaGroups.get(null) ?? []),
+    )
     const toggleLabels = $derived(language.settingsWorkspace.personaManager.toggles)
     const toggleMeta = $derived(buildPersonaToggleEditorMeta(editingPersona?.customModuleToggle ?? ''))
     const effectivePreviewValues = $derived({
@@ -118,9 +164,11 @@
     )
     const selectedCount = $derived(multiSelectedIndices.size)
     const canEnterSelectionMode = $derived(
-        currentStore.length > 0 && (activeScope === 'character' || currentStore.length > 1),
+        visibleEntries.length > 0 && (activeScope === 'character' || currentStore.length > 1 || currentFolders.length > 0),
     )
-    const allSelected = $derived(currentStore.length > 0 && selectedCount === currentStore.length)
+    const allSelected = $derived(
+        visibleEntries.length > 0 && visibleEntries.every((entry) => multiSelectedIndices.has(entry.index)),
+    )
     const globalWouldBeEmpty = $derived(
         activeScope === 'global' && selectedCount >= currentStore.length && currentStore.length > 0,
     )
@@ -134,6 +182,16 @@
     function editableStore(): RisuPersona[] {
         if (activeScope === 'global') return DBState.db.personas
         return currentCharacter ? ensureCharacterPersonas(currentCharacter) : []
+    }
+
+    function activeFolders(scope: PersonaScope = activeScope): PersonaFolder[] {
+        if (scope === 'global') return getGlobalPersonaFolders(DBState.db)
+        return currentCharacter ? getCharacterPersonaFolders(currentCharacter) : []
+    }
+
+    function editableFolders(): PersonaFolder[] {
+        if (activeScope === 'global') return ensureGlobalPersonaFolders(DBState.db)
+        return currentCharacter ? ensureCharacterPersonaFolders(currentCharacter) : []
     }
 
     function selectedIndex(): number {
@@ -207,29 +265,27 @@
         if (!selectionMode && !canEnterSelectionMode) return
         selectionMode = !selectionMode
         resetMultiSelectState()
-        if (selectionMode) {
-            destroySortable()
-        } else {
-            void resetSortable()
-        }
     }
 
     function exitSelectionMode(): void {
         if (!selectionMode) return
         selectionMode = false
         resetMultiSelectState()
-        void resetSortable()
     }
 
     function toggleTileSelection(index: number, event?: MouseEvent): void {
         const store = activeStore()
         if (index < 0 || index >= store.length) return
         const next = new Set(multiSelectedIndices)
-        if (event?.shiftKey && lastMultiSelectIndex !== null && lastMultiSelectIndex < store.length) {
-            const start = Math.min(lastMultiSelectIndex, index)
-            const end = Math.max(lastMultiSelectIndex, index)
+        const visibleIndices = visibleEntries.map((entry) => entry.index)
+        const visibleAnchor = lastMultiSelectIndex !== null ? visibleIndices.indexOf(lastMultiSelectIndex) : -1
+        const visibleTarget = visibleIndices.indexOf(index)
+        if (event?.shiftKey && visibleAnchor >= 0 && visibleTarget >= 0) {
+            const start = Math.min(visibleAnchor, visibleTarget)
+            const end = Math.max(visibleAnchor, visibleTarget)
             const shouldSelect = !next.has(index)
-            for (let idx = start; idx <= end; idx++) {
+            for (let pos = start; pos <= end; pos++) {
+                const idx = visibleIndices[pos]
                 if (shouldSelect) next.add(idx)
                 else next.delete(idx)
             }
@@ -243,20 +299,159 @@
     }
 
     function toggleSelectAll(): void {
-        const store = activeStore()
-        if (store.length === 0) return
-        if (multiSelectedIndices.size === store.length) {
+        if (visibleEntries.length === 0) return
+        if (allSelected) {
             multiSelectedIndices = new Set()
             lastMultiSelectIndex = null
         } else {
-            multiSelectedIndices = new Set(store.map((_, idx) => idx))
-            lastMultiSelectIndex = store.length - 1
+            multiSelectedIndices = new Set(visibleEntries.map((entry) => entry.index))
+            lastMultiSelectIndex = visibleEntries[visibleEntries.length - 1].index
         }
     }
 
     function clearMultiSelection(): void {
         multiSelectedIndices = new Set()
         lastMultiSelectIndex = null
+    }
+
+    function openFolder(folderId: string | null): void {
+        renamingFolderId = null
+        activeFolderId = folderId
+        if (selectionMode) {
+            clearMultiSelection()
+        }
+    }
+
+    function focusAndSelect(node: HTMLInputElement): void {
+        node.focus()
+        node.select()
+    }
+
+    function createFolder(): string {
+        if (activeScope === 'character' && !currentCharacter) return ''
+        const folders = editableFolders()
+        const id = v4()
+        const nextFolders: PersonaFolder[] = [
+            {
+                id,
+                name: language.settingsWorkspace.personaManager.defaultFolderName(folders.length + 1),
+            },
+            ...folders,
+        ]
+        if (activeScope === 'global') DBState.db.personaFolders = nextFolders
+        else if (currentCharacter) currentCharacter.personaFolders = nextFolders
+        explorerRevision++
+        activeFolderId = id
+        renamingFolderId = id
+        void requestImmediateSave()
+        return id
+    }
+
+    function updateFolder(folder: PersonaFolder, patch: Partial<PersonaFolder>): void {
+        const nextFolders = editableFolders().map((entry) =>
+            entry.id === folder.id ? { ...entry, ...patch } : entry,
+        )
+        if (activeScope === 'global') DBState.db.personaFolders = nextFolders
+        else if (currentCharacter) currentCharacter.personaFolders = nextFolders
+        explorerRevision++
+        void requestImmediateSave()
+    }
+
+    function commitFolderName(folder: PersonaFolder, value: string): void {
+        const name = value.trim()
+        if (name) {
+            updateFolder(folder, { name })
+        }
+        renamingFolderId = null
+    }
+
+    async function pickFolderColor(folder: PersonaFolder): Promise<void> {
+        const choice = parseInt(await alertSelect([...PERSONA_FOLDER_COLORS.map(([, label]) => label), language.cancel]))
+        if (choice >= 0 && choice < PERSONA_FOLDER_COLORS.length) {
+            updateFolder(folder, { color: PERSONA_FOLDER_COLORS[choice][0] })
+        }
+    }
+
+    async function deleteFolder(folder: PersonaFolder): Promise<void> {
+        const count = personaGroups.get(folder.id)?.length ?? 0
+        const note = count > 0 ? language.settingsWorkspace.personaManager.folderDeleteKeepNote(count) : ''
+        if (!await alertConfirm(`${language.removeConfirm}${folder.name ?? ''}${note}`)) return
+        const folders = [...editableFolders()]
+        const store = editableStore()
+        removePersonaFolderFromStore(folders, store, folder.id)
+        if (activeScope === 'global') DBState.db.personaFolders = folders
+        else if (currentCharacter) currentCharacter.personaFolders = folders
+        if (activeFolderId === folder.id) activeFolderId = null
+        renamingFolderId = null
+        explorerRevision++
+        void requestImmediateSave()
+    }
+
+    function moveIndicesToFolder(indices: Iterable<number>, targetFolderId: string | null): void {
+        const targetFolder = targetFolderId ? currentFolders.find((f) => f.id === targetFolderId) : null
+        if (targetFolderId && !targetFolder) return
+        const store = editableStore()
+        const moved = movePersonasToFolder(store, indices, targetFolderId)
+        if (moved === 0) return
+        explorerRevision++
+        void requestImmediateSave()
+        notifySuccess(targetFolder
+            ? language.settingsWorkspace.personaManager.movedToFolderToast(moved, targetFolder.name ?? '')
+            : language.settingsWorkspace.personaManager.movedOutOfFolderToast(moved))
+    }
+
+    function moveSelectedToFolder(targetFolderId: string | null): void {
+        if (targetFolderId === '') return
+        moveIndicesToFolder(multiSelectedIndices, targetFolderId)
+        clearMultiSelection()
+    }
+
+    function onTileDragStart(event: DragEvent, index: number): void {
+        if (selectionMode) {
+            event.preventDefault()
+            return
+        }
+        draggedPersonaIndex = index
+        if (event.dataTransfer) {
+            event.dataTransfer.effectAllowed = 'move'
+            event.dataTransfer.setData('text/plain', String(index))
+        }
+    }
+
+    function onTileDragEnd(): void {
+        draggedPersonaIndex = null
+        dropTarget = null
+    }
+
+    function dropDraggedPersonaToFolder(targetFolderId: string | null): void {
+        const draggedIdx = draggedPersonaIndex
+        onTileDragEnd()
+        if (draggedIdx === null) return
+        moveIndicesToFolder([draggedIdx], targetFolderId)
+    }
+
+    function dropDraggedPersonaOntoTile(targetIndex: number): void {
+        const draggedIdx = draggedPersonaIndex
+        onTileDragEnd()
+        if (draggedIdx === null || draggedIdx === targetIndex) return
+        const store = activeStore()
+        const result = reorderPersonaByDrop(store, draggedIdx, targetIndex, validFolderIds, selectedIndex())
+        if (!result) return
+        if (activeScope === 'global') {
+            DBState.db.personas = result.personas
+            if (onSelect) {
+                globalSelectedIndex = result.nextActiveIndex
+            } else {
+                changeUserPersona(result.nextActiveIndex, 'noSave')
+            }
+            editingPersona = result.personas[result.nextActiveIndex] ?? null
+        } else if (currentCharacter) {
+            currentCharacter.personas = result.personas
+            characterSelectedIndex = result.nextActiveIndex
+            editingPersona = result.personas[result.nextActiveIndex] ?? null
+        }
+        explorerRevision++
+        void requestImmediateSave()
     }
 
     function startGridMarquee(event: PointerEvent): void {
@@ -361,13 +556,22 @@
         syncGlobalLegacyFields()
         selectionMode = false
         resetMultiSelectState()
+        renamingFolderId = null
         activeScope = scope
         selectPersona(scope === 'global' ? (onSelect ? globalSelectedIndex : DBState.db.selectedPersona) : characterSelectedIndex, false)
-        void resetSortable()
+        const nextValidIds = new Set(activeFolders(scope).map((folder) => folder.id).filter(Boolean))
+        activeFolderId = personaSection(editingPersona, nextValidIds)
     }
 
     function createPersona(): RisuPersona {
-        return { name: 'New Persona', icon: '', personaPrompt: '', note: '', id: v4() }
+        return {
+            name: 'New Persona',
+            icon: '',
+            personaPrompt: '',
+            note: '',
+            id: v4(),
+            ...(activeFolder ? { folderId: activeFolder.id } : {}),
+        }
     }
 
     async function addPersona(): Promise<void> {
@@ -380,6 +584,7 @@
             store.push(persona)
         } else if (selection === 1) {
             persona = await importUserPersona(store)
+            if (persona && activeFolder) persona.folderId = activeFolder.id
         }
         if (!persona) return
         selectPersona(store.indexOf(persona))
@@ -389,7 +594,10 @@
         if (activeScope === 'character' && !currentCharacter) return
         const store = editableStore()
         const imported = await importUserPersona(store)
-        if (imported) selectPersona(store.indexOf(imported))
+        if (imported) {
+            if (activeFolder) imported.folderId = activeFolder.id
+            selectPersona(store.indexOf(imported))
+        }
     }
 
     function duplicateGlobalPersona(): void {
@@ -407,7 +615,10 @@
         saveUserPersona()
         const characterPersonas = ensureCharacterPersonas(currentCharacter)
         const clone = clonePersonaToStore(source, characterPersonas, v4)
+        clone.folderId = null
         activeScope = 'character'
+        activeFolderId = null
+        renamingFolderId = null
         characterSelectedIndex = characterPersonas.indexOf(clone)
         editingPersona = clone
         bindCharacterPersona(clone)
@@ -417,11 +628,13 @@
     function cloneCharacterPersonaToGlobal(): void {
         if (activeScope !== 'character' || !editingPersona) return
         const clone = clonePersonaToStore(editingPersona, DBState.db.personas, v4)
+        clone.folderId = null
         activeScope = 'global'
+        activeFolderId = null
+        renamingFolderId = null
         const index = DBState.db.personas.indexOf(clone)
         changeUserPersona(index, 'noSave')
         editingPersona = clone
-        void resetSortable()
         void requestImmediateSave()
     }
 
@@ -509,39 +722,45 @@
         void requestImmediateSave()
     }
 
-    function destroySortable(): void {
-        sortable?.destroy()
-        sortable = null
+    function normalizeExplorerWidth(value: number): number {
+        if (!Number.isFinite(value)) return DEFAULT_EXPLORER_WIDTH
+        return Math.min(MAX_EXPLORER_WIDTH, Math.max(MIN_EXPLORER_WIDTH, Math.round(value)))
     }
 
-    function initializeSortable(): void {
-        destroySortable()
-        if (!gridElement || selectionMode) return
-        sortable = Sortable.create(gridElement, {
-            onEnd: () => {
-                const store = activeStore()
-                const selected = editingPersona
-                const order = Array.from(gridElement.querySelectorAll<HTMLElement>('[data-risu-idx]'))
-                    .map((element) => Number(element.dataset.risuIdx))
-                const reordered = order.map((index) => store[index]).filter(Boolean)
-                if (activeScope === 'global') {
-                    DBState.db.personas = reordered
-                    const index = Math.max(0, reordered.indexOf(selected!))
-                    changeUserPersona(index, 'noSave')
-                } else if (currentCharacter) {
-                    currentCharacter.personas = reordered
-                    characterSelectedIndex = Math.max(0, reordered.indexOf(selected!))
-                }
-                editingPersona = selected
-                void requestImmediateSave()
-            },
-            ...sortableOptions,
-        })
+    function persistExplorerWidth(): void {
+        explorerWidth = normalizeExplorerWidth(explorerWidth)
+        localStorage.setItem(PERSONA_EXPLORER_WIDTH_KEY, String(explorerWidth))
     }
 
-    async function resetSortable(): Promise<void> {
-        await tick()
-        initializeSortable()
+    function startExplorerResize(event: PointerEvent): void {
+        event.preventDefault()
+        const startX = event.clientX
+        const startWidth = explorerWidth
+        stopExplorerResize?.()
+
+        const update = (moveEvent: PointerEvent) => {
+            explorerWidth = normalizeExplorerWidth(startWidth + moveEvent.clientX - startX)
+        }
+        const stop = () => {
+            window.removeEventListener('pointermove', update)
+            window.removeEventListener('pointerup', stop)
+            window.removeEventListener('pointercancel', stop)
+            persistExplorerWidth()
+            stopExplorerResize = null
+        }
+        stopExplorerResize = stop
+        window.addEventListener('pointermove', update)
+        window.addEventListener('pointerup', stop, { once: true })
+        window.addEventListener('pointercancel', stop, { once: true })
+    }
+
+    function resizeExplorerByKeyboard(event: KeyboardEvent): void {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+        event.preventDefault()
+        explorerWidth = normalizeExplorerWidth(
+            explorerWidth + (event.key === 'ArrowRight' ? 16 : -16),
+        )
+        persistExplorerWidth()
     }
 
     async function replacePersonaImage(): Promise<void> {
@@ -829,11 +1048,19 @@
         descriptionSelectionKnown = false
     })
 
+    $effect(() => {
+        if (activeFolderId && !validFolderIds.has(activeFolderId)) {
+            activeFolderId = null
+        }
+    })
+
     onMount(() => {
         const storedGridHeight = Number(localStorage.getItem(PERSONA_GRID_HEIGHT_KEY))
+        const storedExplorerWidth = Number(localStorage.getItem(PERSONA_EXPLORER_WIDTH_KEY))
         const storedHeight = Number(localStorage.getItem(PERSONA_DESCRIPTION_HEIGHT_KEY))
         const storedMode = localStorage.getItem(PERSONA_DESCRIPTION_MODE_KEY)
         if (storedGridHeight) personaGridHeight = normalizePersonaGridHeight(storedGridHeight)
+        if (storedExplorerWidth) explorerWidth = normalizeExplorerWidth(storedExplorerWidth)
         if (storedHeight) descriptionHeight = normalizeDescriptionHeight(storedHeight)
         if (storedMode === 'source' || storedMode === 'visual') descriptionEditorMode = storedMode
         selectPersona(
@@ -841,184 +1068,422 @@
             false,
             false,
         )
-        initializeSortable()
+        const initialValidIds = new Set(activeFolders(activeScope).map((folder) => folder.id).filter(Boolean))
+        activeFolderId = personaSection(editingPersona, initialValidIds)
     })
     onDestroy(() => {
         syncGlobalLegacyFields()
-        destroySortable()
         if (popupEditorTimer) clearInterval(popupEditorTimer)
         stopPersonaGridResize?.()
+        stopExplorerResize?.()
         stopDescriptionResize?.()
         stopMarqueeSelection?.()
     })
 </script>
 
 <SettingPage title={language.persona} showTitle={!embedded}>
-    <div data-persona-scope-tabs class="persona-scope-tabs" role="tablist" aria-label={language.persona}>
-        <button role="tab" aria-selected={activeScope === 'global'} class:active={activeScope === 'global'} onclick={() => switchScope('global')}>
-            <SolarBoldIcon name="earth" size={17} />
-            {language.settingsWorkspace.personaManager.globalTab}
-        </button>
-        <button role="tab" aria-selected={activeScope === 'character'} class:active={activeScope === 'character'} onclick={() => switchScope('character')}>
-            <SolarBoldIcon name="people-nearby" size={17} />
-            {language.settingsWorkspace.personaManager.characterTab}
-        </button>
-    </div>
-
-    {#if activeScope === 'character' && !currentCharacter}
-        <div class="persona-empty">{language.settingsWorkspace.personaManager.noCharacter}</div>
-    {:else}
-        <div class="persona-grid-shell">
-            <div class="persona-grid-toolbar" data-persona-selection-toolbar>
-                <div class="persona-toolbar-status">
-                    {#if selectionMode}
-                        {#if globalWouldBeEmpty}
-                            <span class="persona-toolbar-warning">{language.settingsWorkspace.personaManager.keepOneGlobal}</span>
-                        {:else if selectedCount > 0}
-                            <span class="persona-toolbar-count">{language.settingsWorkspace.personaManager.selectedCount(selectedCount)}</span>
-                        {:else}
-                            <span class="persona-toolbar-hint">{language.settingsWorkspace.personaManager.selectModeHint}</span>
-                        {/if}
-                    {/if}
-                </div>
-                <div class="persona-toolbar-actions">
-                    <ShButton
-                        data-persona-select-mode
-                        size="sm"
-                        variant={selectionMode ? 'primary' : 'outline'}
-                        disabled={!selectionMode && !canEnterSelectionMode}
-                        aria-pressed={selectionMode}
-                        aria-label={language.settingsWorkspace.personaManager.selectMode}
-                        title={language.settingsWorkspace.personaManager.selectModeTooltip}
-                        onclick={toggleSelectionMode}
-                    >
-                        <HandIcon size={15} />
-                        <span>{language.settingsWorkspace.personaManager.selectMode}</span>
-                    </ShButton>
-                    {#if selectionMode}
-                        <ShButton
-                            data-persona-select-all
-                            size="sm"
-                            variant="outline"
-                            disabled={currentStore.length === 0}
-                            aria-label={allSelected ? language.settingsWorkspace.personaManager.clearSelection : language.settingsWorkspace.personaManager.selectAll}
-                            title={allSelected ? language.settingsWorkspace.personaManager.clearSelection : language.settingsWorkspace.personaManager.selectAll}
-                            onclick={toggleSelectAll}
-                        >
-                            {#if allSelected}
-                                <XIcon size={15} />
-                                <span>{language.settingsWorkspace.personaManager.clearSelection}</span>
-                            {:else}
-                                <CheckIcon size={15} />
-                                <span>{language.settingsWorkspace.personaManager.selectAll}</span>
-                            {/if}
-                        </ShButton>
-                        {#if selectedCount > 0 && !allSelected}
-                            <ShButton
-                                data-persona-select-clear
-                                size="sm"
-                                variant="outline"
-                                aria-label={language.settingsWorkspace.personaManager.clearSelection}
-                                title={language.settingsWorkspace.personaManager.clearSelection}
-                                onclick={clearMultiSelection}
-                            >
-                                <XIcon size={15} />
-                            </ShButton>
-                        {/if}
-                        <ShButton
-                            data-persona-multi-delete
-                            size="sm"
-                            variant="destructive"
-                            disabled={!canBulkDelete}
-                            aria-label={language.settingsWorkspace.personaManager.deleteSelected}
-                            title={globalWouldBeEmpty ? language.settingsWorkspace.personaManager.keepOneGlobal : language.settingsWorkspace.personaManager.deleteSelected}
-                            onclick={() => void removeSelectedPersonas()}
-                        >
-                            <Trash2Icon size={15} />
-                            <span>{language.settingsWorkspace.personaManager.deleteSelected}{selectedCount > 0 ? ` (${selectedCount})` : ''}</span>
-                        </ShButton>
-                    {/if}
-                </div>
-            </div>
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div
-                data-persona-grid
-                class="persona-grid"
-                class:selecting={selectionMode}
-                style:height={`${personaGridHeight}px`}
-                bind:this={gridElement}
-                onpointerdown={startGridMarquee}
-            >
-                {#each currentStore as persona, i (persona.id ?? i)}
-                    {@const isMultiSelected = selectionMode && multiSelectedIndices.has(i)}
-                    <button
-                        data-risu-idx={i}
-                        data-persona-multi-selected={isMultiSelected ? 'true' : undefined}
-                        class="persona-tile"
-                        class:selected={selectionMode ? isMultiSelected : i === selectedIndex()}
-                        class:multi-selected={isMultiSelected}
-                        aria-label={persona.name}
-                        aria-pressed={selectionMode ? isMultiSelected : undefined}
-                        title={persona.name}
-                        use:tooltip={persona.name}
-                        onclick={(event) => choosePersona(i, event)}
-                    >
-                        <span class="persona-thumb">
-                            {#if persona.icon}
-                                {#await getCharImage(persona.icon, 'plain')}
-                                    <span class="persona-placeholder"></span>
-                                {:then image}
-                                    <img src={image} alt="" />
-                                {/await}
-                            {:else}
-                                <span class="persona-placeholder"></span>
-                            {/if}
-                            {#if selectionMode}
-                                <span class="persona-check-badge" class:checked={isMultiSelected} aria-hidden="true">
-                                    {#if isMultiSelected}
-                                        <CheckIcon size={12} strokeWidth={3} />
-                                    {/if}
-                                </span>
-                            {/if}
-                        </span>
-                        <span data-persona-tile-name class="persona-name">{persona.name || 'User'}</span>
+    <div class="persona-workspace-host" data-persona-workspace-host>
+        <div
+            class="persona-workspace"
+            data-persona-workspace
+            style={`--persona-explorer-width: ${explorerWidth}px`}
+        >
+            <div class="persona-explorer-pane" data-persona-explorer-pane>
+                <div data-persona-scope-tabs class="persona-scope-tabs" role="tablist" aria-label={language.persona}>
+                    <button role="tab" aria-selected={activeScope === 'global'} class:active={activeScope === 'global'} onclick={() => switchScope('global')}>
+                        <SolarBoldIcon name="earth" size={17} />
+                        {language.settingsWorkspace.personaManager.globalTab}
                     </button>
-                {/each}
-                {#if !selectionMode}
-                    <button
-                        data-persona-create
-                        class="persona-create"
-                        aria-label={language.settingsWorkspace.personaManager.create}
-                        title={language.settingsWorkspace.personaManager.create}
-                        use:tooltip={language.settingsWorkspace.personaManager.create}
-                        onclick={addPersona}
-                    ><PlusIcon size={22} /></button>
-                {/if}
-                {#if marqueeRect}
-                    <div
-                        data-persona-marquee
-                        class="persona-marquee-box"
-                        style={`left:${marqueeRect.left}px;top:${marqueeRect.top}px;width:${marqueeRect.width}px;height:${marqueeRect.height}px;`}
-                    ></div>
+                    <button role="tab" aria-selected={activeScope === 'character'} class:active={activeScope === 'character'} onclick={() => switchScope('character')}>
+                        <SolarBoldIcon name="people-nearby" size={17} />
+                        {language.settingsWorkspace.personaManager.characterTab}
+                    </button>
+                </div>
+
+                {#if !(activeScope === 'character' && !currentCharacter)}
+                    <div class="persona-grid-shell">
+                        <div class="persona-grid-toolbar" data-persona-selection-toolbar>
+                            <div class="persona-toolbar-status">
+                                {#if selectionMode}
+                                    {#if globalWouldBeEmpty}
+                                        <span class="persona-toolbar-warning">{language.settingsWorkspace.personaManager.keepOneGlobal}</span>
+                                    {:else if selectedCount > 0}
+                                        <span class="persona-toolbar-count">{language.settingsWorkspace.personaManager.selectedCount(selectedCount)}</span>
+                                    {:else}
+                                        <span class="persona-toolbar-hint">{language.settingsWorkspace.personaManager.selectModeHint}</span>
+                                    {/if}
+                                {/if}
+                            </div>
+                            <div class="persona-toolbar-actions">
+                                {#if !selectionMode}
+                                    <ShButton
+                                        data-persona-folder-create
+                                        size="sm"
+                                        variant="outline"
+                                        aria-label={language.settingsWorkspace.personaManager.newFolder}
+                                        title={language.settingsWorkspace.personaManager.newFolder}
+                                        onclick={() => { createFolder() }}
+                                    >
+                                        <FolderPlusIcon size={15} />
+                                        <span>{language.settingsWorkspace.personaManager.newFolder}</span>
+                                    </ShButton>
+                                {/if}
+                                <ShButton
+                                    data-persona-select-mode
+                                    size="sm"
+                                    variant={selectionMode ? 'primary' : 'outline'}
+                                    disabled={!selectionMode && !canEnterSelectionMode}
+                                    aria-pressed={selectionMode}
+                                    aria-label={language.settingsWorkspace.personaManager.selectMode}
+                                    title={language.settingsWorkspace.personaManager.selectModeTooltip}
+                                    onclick={toggleSelectionMode}
+                                >
+                                    <HandIcon size={15} />
+                                    <span>{language.settingsWorkspace.personaManager.selectMode}</span>
+                                </ShButton>
+                                {#if selectionMode}
+                                    <ShButton
+                                        data-persona-select-all
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={visibleEntries.length === 0}
+                                        aria-label={allSelected ? language.settingsWorkspace.personaManager.clearSelection : language.settingsWorkspace.personaManager.selectAll}
+                                        title={allSelected ? language.settingsWorkspace.personaManager.clearSelection : language.settingsWorkspace.personaManager.selectAll}
+                                        onclick={toggleSelectAll}
+                                    >
+                                        {#if allSelected}
+                                            <XIcon size={15} />
+                                            <span>{language.settingsWorkspace.personaManager.clearSelection}</span>
+                                        {:else}
+                                            <CheckIcon size={15} />
+                                            <span>{language.settingsWorkspace.personaManager.selectAll}</span>
+                                        {/if}
+                                    </ShButton>
+                                    {#if selectedCount > 0 && !allSelected}
+                                        <ShButton
+                                            data-persona-select-clear
+                                            size="sm"
+                                            variant="outline"
+                                            aria-label={language.settingsWorkspace.personaManager.clearSelection}
+                                            title={language.settingsWorkspace.personaManager.clearSelection}
+                                            onclick={clearMultiSelection}
+                                        >
+                                            <XIcon size={15} />
+                                        </ShButton>
+                                    {/if}
+                                    {#if selectedCount > 0}
+                                        <ShDropdownMenu>
+                                            <ShDropdownMenuTrigger
+                                                data-persona-move-to-folder
+                                                aria-label={language.settingsWorkspace.personaManager.moveToFolder}
+                                                title={language.settingsWorkspace.personaManager.moveToFolder}
+                                                class="risu-button-lift inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-md border border-darkborderc bg-darkbg/70 px-2.5 text-xs font-medium text-textcolor transition-colors hover:bg-selected/40 focus-visible:outline-2 focus-visible:outline-borderc cursor-pointer"
+                                            >
+                                                <FolderInputIcon size={15} />
+                                                <span>{language.settingsWorkspace.personaManager.moveToFolder}</span>
+                                            </ShDropdownMenuTrigger>
+                                            <ShDropdownMenuContent align="end">
+                                                {#each currentFolders as folder (folder.id)}
+                                                    <ShDropdownMenuItem onSelect={() => moveSelectedToFolder(folder.id)}>
+                                                        <FolderInputIcon size={15} />
+                                                        <span class="truncate">{folder.name}</span>
+                                                    </ShDropdownMenuItem>
+                                                {/each}
+                                                <ShDropdownMenuItem onSelect={() => moveSelectedToFolder(null)}>
+                                                    <FolderMinusIcon size={15} />
+                                                    <span>{language.settingsWorkspace.personaManager.moveOutOfFolder}</span>
+                                                </ShDropdownMenuItem>
+                                                <ShDropdownMenuSeparator />
+                                                <ShDropdownMenuItem onSelect={() => moveSelectedToFolder(createFolder())}>
+                                                    <FolderPlusIcon size={15} />
+                                                    <span>{language.settingsWorkspace.personaManager.moveToNewFolder}</span>
+                                                </ShDropdownMenuItem>
+                                            </ShDropdownMenuContent>
+                                        </ShDropdownMenu>
+                                    {/if}
+                                    <ShButton
+                                        data-persona-multi-delete
+                                        size="sm"
+                                        variant="destructive"
+                                        disabled={!canBulkDelete}
+                                        aria-label={language.settingsWorkspace.personaManager.deleteSelected}
+                                        title={globalWouldBeEmpty ? language.settingsWorkspace.personaManager.keepOneGlobal : language.settingsWorkspace.personaManager.deleteSelected}
+                                        onclick={() => void removeSelectedPersonas()}
+                                    >
+                                        <Trash2Icon size={15} />
+                                        <span>{language.settingsWorkspace.personaManager.deleteSelected}{selectedCount > 0 ? ` (${selectedCount})` : ''}</span>
+                                    </ShButton>
+                                {/if}
+                            </div>
+                        </div>
+
+                        {#if activeFolder}
+                            {@const openFolderPersonas = personaGroups.get(activeFolder.id) ?? []}
+                            {@const isRootDropOver = dropTarget === 'root'}
+                            <div
+                                role="group"
+                                data-persona-folder-bar
+                                data-folder-color={activeFolder.color ?? 'default'}
+                                ondragover={(e) => {
+                                    if (draggedPersonaIndex === null) return
+                                    e.preventDefault()
+                                    e.stopPropagation()
+                                    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+                                    dropTarget = 'root'
+                                }}
+                                ondragleave={(e) => {
+                                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+                                    if (dropTarget === 'root') dropTarget = null
+                                }}
+                                ondrop={(e) => {
+                                    e.preventDefault()
+                                    e.stopPropagation()
+                                    dropDraggedPersonaToFolder(null)
+                                }}
+                                class="persona-folder-bar {isRootDropOver ? 'drop-over' : personaFolderColorClass(activeFolder.color)}"
+                            >
+                                <button
+                                    type="button"
+                                    data-persona-folder-back
+                                    aria-label={language.settingsWorkspace.personaManager.folderBack}
+                                    title={language.settingsWorkspace.personaManager.folderBack}
+                                    class="persona-folder-bar-btn"
+                                    onclick={() => openFolder(null)}
+                                >
+                                    <ArrowLeftIcon size={16} />
+                                </button>
+                                {#if renamingFolderId === activeFolder.id}
+                                    <input
+                                        use:focusAndSelect
+                                        data-persona-folder-name-input
+                                        value={activeFolder.name ?? ''}
+                                        aria-label={language.settingsWorkspace.personaManager.folderNameLabel}
+                                        class="persona-folder-name-input"
+                                        onkeydown={(e) => {
+                                            if (e.key === 'Enter') commitFolderName(activeFolder, e.currentTarget.value)
+                                            else if (e.key === 'Escape') { e.stopPropagation(); renamingFolderId = null }
+                                        }}
+                                        onblur={(e) => {
+                                            if (renamingFolderId === activeFolder.id) commitFolderName(activeFolder, e.currentTarget.value)
+                                        }}
+                                    />
+                                {:else}
+                                    <button
+                                        type="button"
+                                        class="persona-folder-bar-title"
+                                        title={isRootDropOver ? language.settingsWorkspace.personaManager.folderDropToRoot : `${activeFolder.name ?? ''} (${language.settingsWorkspace.personaManager.folderBack})`}
+                                        onclick={() => openFolder(null)}
+                                    >
+                                        <span class="truncate">{isRootDropOver ? language.settingsWorkspace.personaManager.folderDropToRoot : (activeFolder.name ?? '')}</span>
+                                        {#if !isRootDropOver}
+                                            <span class="persona-folder-bar-count">{openFolderPersonas.length}</span>
+                                        {/if}
+                                    </button>
+                                {/if}
+                                <button
+                                    type="button"
+                                    data-persona-folder-color
+                                    class="persona-folder-bar-btn"
+                                    aria-label={`${activeFolder.name ?? ''} ${language.settingsWorkspace.personaManager.folderColor}`}
+                                    title={language.settingsWorkspace.personaManager.folderColor}
+                                    onclick={() => void pickFolderColor(activeFolder)}
+                                >
+                                    <PaletteIcon size={15} />
+                                </button>
+                                <button
+                                    type="button"
+                                    data-persona-folder-rename
+                                    class="persona-folder-bar-btn"
+                                    aria-label={`${activeFolder.name ?? ''} ${language.settingsWorkspace.personaManager.folderRename}`}
+                                    title={language.settingsWorkspace.personaManager.folderRename}
+                                    onclick={() => { renamingFolderId = activeFolder.id }}
+                                >
+                                    <PencilIcon size={15} />
+                                </button>
+                                <button
+                                    type="button"
+                                    data-persona-folder-delete
+                                    class="persona-folder-bar-btn danger"
+                                    aria-label={`${activeFolder.name ?? ''} ${language.settingsWorkspace.personaManager.folderDelete}`}
+                                    title={language.settingsWorkspace.personaManager.folderDelete}
+                                    onclick={() => void deleteFolder(activeFolder)}
+                                >
+                                    <TrashIcon size={15} />
+                                </button>
+                            </div>
+                        {/if}
+
+                        <!-- svelte-ignore a11y_no_static_element_interactions -->
+                        <div
+                            data-persona-grid
+                            class="persona-grid"
+                            class:selecting={selectionMode}
+                            style:height={`${personaGridHeight}px`}
+                            bind:this={gridElement}
+                            onpointerdown={startGridMarquee}
+                        >
+                            {#if !activeFolder}
+                                {#each currentFolders as folder (folder.id)}
+                                    {@const folderPersonas = personaGroups.get(folder.id) ?? []}
+                                    {@const containsActive = activePersonaFolderId === folder.id}
+                                    {@const isDropOver = dropTarget === `folder:${folder.id}`}
+                                    <button
+                                        type="button"
+                                        data-persona-folder-tile={folder.id}
+                                        class="persona-tile persona-folder-tile"
+                                        class:selected={containsActive}
+                                        class:drop-over={isDropOver}
+                                        aria-label={language.settingsWorkspace.personaManager.openFolderLabel(folder.name ?? '', folderPersonas.length)}
+                                        title={`${folder.name ?? ''} (${folderPersonas.length})`}
+                                        onclick={() => openFolder(folder.id)}
+                                        ondragover={(e) => {
+                                            if (draggedPersonaIndex === null) return
+                                            e.preventDefault()
+                                            e.stopPropagation()
+                                            if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+                                            dropTarget = `folder:${folder.id}`
+                                        }}
+                                        ondragleave={(e) => {
+                                            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+                                            if (dropTarget === `folder:${folder.id}`) dropTarget = null
+                                        }}
+                                        ondrop={(e) => {
+                                            e.preventDefault()
+                                            e.stopPropagation()
+                                            dropDraggedPersonaToFolder(folder.id)
+                                        }}
+                                    >
+                                        <span
+                                            class="persona-thumb persona-folder-thumb {personaFolderColorClass(folder.color, true)}"
+                                            data-folder-color={folder.color ?? 'default'}
+                                        >
+                                            {#if containsActive}
+                                                <FolderOpenIcon size={24} class="text-primary" />
+                                            {:else}
+                                                <FolderIcon size={24} class="text-textcolor" />
+                                            {/if}
+                                            <span class="persona-folder-count-badge">{folderPersonas.length}</span>
+                                        </span>
+                                        <span data-persona-folder-tile-name class="persona-name">{folder.name ?? ''}</span>
+                                    </button>
+                                {/each}
+                            {/if}
+
+                            {#each visibleEntries as { persona, index: i } (persona.id ?? i)}
+                                {@const isMultiSelected = selectionMode && multiSelectedIndices.has(i)}
+                                {@const isDropOver = dropTarget === `persona:${i}`}
+                                <button
+                                    data-risu-idx={i}
+                                    data-persona-multi-selected={isMultiSelected ? 'true' : undefined}
+                                    draggable={!selectionMode}
+                                    class="persona-tile"
+                                    class:selected={selectionMode ? isMultiSelected : i === selectedIndex()}
+                                    class:multi-selected={isMultiSelected}
+                                    class:drop-over={isDropOver}
+                                    aria-label={persona.name}
+                                    aria-pressed={selectionMode ? isMultiSelected : undefined}
+                                    title={persona.name}
+                                    use:tooltip={persona.name}
+                                    onclick={(event) => choosePersona(i, event)}
+                                    ondragstart={(e) => onTileDragStart(e, i)}
+                                    ondragend={onTileDragEnd}
+                                    ondragover={(e) => {
+                                        if (draggedPersonaIndex === null || draggedPersonaIndex === i) return
+                                        e.preventDefault()
+                                        e.stopPropagation()
+                                        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+                                        dropTarget = `persona:${i}`
+                                    }}
+                                    ondragleave={(e) => {
+                                        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+                                        if (dropTarget === `persona:${i}`) dropTarget = null
+                                    }}
+                                    ondrop={(e) => {
+                                        e.preventDefault()
+                                        e.stopPropagation()
+                                        dropDraggedPersonaOntoTile(i)
+                                    }}
+                                >
+                                    <span class="persona-thumb">
+                                        {#if persona.icon}
+                                            {#await getCharImage(persona.icon, 'plain')}
+                                                <span class="persona-placeholder"></span>
+                                            {:then image}
+                                                <img src={image} alt="" draggable="false" />
+                                            {/await}
+                                        {:else}
+                                            <span class="persona-placeholder"></span>
+                                        {/if}
+                                        {#if selectionMode}
+                                            <span class="persona-check-badge" class:checked={isMultiSelected} aria-hidden="true">
+                                                {#if isMultiSelected}
+                                                    <CheckIcon size={12} strokeWidth={3} />
+                                                {/if}
+                                            </span>
+                                        {/if}
+                                    </span>
+                                    <span data-persona-tile-name class="persona-name">{persona.name || 'User'}</span>
+                                </button>
+                            {/each}
+
+                            {#if activeFolder && visibleEntries.length === 0}
+                                <p data-persona-folder-empty class="persona-folder-empty">{language.settingsWorkspace.personaManager.folderEmpty}</p>
+                            {/if}
+
+                            {#if !selectionMode}
+                                <button
+                                    data-persona-create
+                                    class="persona-create"
+                                    aria-label={language.settingsWorkspace.personaManager.create}
+                                    title={language.settingsWorkspace.personaManager.create}
+                                    use:tooltip={language.settingsWorkspace.personaManager.create}
+                                    onclick={addPersona}
+                                ><PlusIcon size={22} /></button>
+                            {/if}
+                            {#if marqueeRect}
+                                <div
+                                    data-persona-marquee
+                                    class="persona-marquee-box"
+                                    style={`left:${marqueeRect.left}px;top:${marqueeRect.top}px;width:${marqueeRect.width}px;height:${marqueeRect.height}px;`}
+                                ></div>
+                            {/if}
+                        </div>
+                        <button
+                            data-persona-grid-resizer
+                            class="persona-grid-resizer"
+                            aria-label={language.settingsWorkspace.personaManager.resizeList}
+                            title={language.settingsWorkspace.personaManager.resizeList}
+                            use:tooltip={language.settingsWorkspace.personaManager.resizeList}
+                            onpointerdown={startPersonaGridResize}
+                            onkeydown={resizePersonaGridByKeyboard}
+                        ><span></span></button>
+                    </div>
                 {/if}
             </div>
-            <button
-                data-persona-grid-resizer
-                class="persona-grid-resizer"
-                aria-label={language.settingsWorkspace.personaManager.resizeList}
-                title={language.settingsWorkspace.personaManager.resizeList}
-                use:tooltip={language.settingsWorkspace.personaManager.resizeList}
-                onpointerdown={startPersonaGridResize}
-                onkeydown={resizePersonaGridByKeyboard}
-            ><span></span></button>
-        </div>
 
-        {#if activeScope === 'character' && activeStore().length === 0}
-            <div class="persona-empty compact">{language.settingsWorkspace.personaManager.noCharacterPersonas}</div>
-        {/if}
+            {#if !(activeScope === 'character' && !currentCharacter)}
+                <button
+                    type="button"
+                    data-persona-split-resizer
+                    class="persona-split-resizer"
+                    aria-label={language.settingsWorkspace.personaManager.resizeExplorer}
+                    title={language.settingsWorkspace.personaManager.resizeExplorer}
+                    use:tooltip={language.settingsWorkspace.personaManager.resizeExplorer}
+                    onpointerdown={startExplorerResize}
+                    onkeydown={resizeExplorerByKeyboard}
+                ><span></span></button>
+            {/if}
 
-        {#if editingPersona}
-            <div class="persona-editor">
+            <div class="persona-editor-pane" data-persona-editor-pane>
+                {#if activeScope === 'character' && !currentCharacter}
+                    <div class="persona-empty">{language.settingsWorkspace.personaManager.noCharacter}</div>
+                {:else}
+                    {#if activeScope === 'character' && activeStore().length === 0}
+                        <div class="persona-empty compact">{language.settingsWorkspace.personaManager.noCharacterPersonas}</div>
+                    {/if}
+
+                    {#if editingPersona}
+                        <div class="persona-editor">
                 <div class="portrait-column">
                     <div class="portrait-wrap">
                         <button
@@ -1241,8 +1706,11 @@
                     ><SolarBoldIcon name="trash-bin-trash" size={18} /></button>
                 </div>
             </div>
-        {/if}
-    {/if}
+                    {/if}
+                {/if}
+            </div>
+        </div>
+    </div>
 </SettingPage>
 
 {#if personaBuilderTarget}
@@ -1356,26 +1824,173 @@
 </ShDialog>
 
 <style>
-    .persona-scope-tabs { display: flex; gap: .25rem; min-width: 0; margin-bottom: .75rem; padding: .25rem; overflow-x: auto; border: 1px solid var(--color-darkborderc); border-radius: var(--risu-radius-xl); background: var(--color-surface-raised); }
+    .persona-workspace-host {
+        container-type: inline-size;
+        container-name: persona-workspace;
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        width: 100%;
+        min-width: 0;
+        min-height: 0;
+    }
+    .persona-workspace {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        width: 100%;
+        min-width: 0;
+        min-height: 0;
+    }
+    .persona-explorer-pane,
+    .persona-editor-pane {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+    }
+    .persona-split-resizer {
+        display: none;
+    }
+    .persona-scope-tabs { display: flex; gap: .25rem; min-width: 0; margin-bottom: .75rem; padding: .25rem; overflow-x: auto; border: 1px solid var(--color-darkborderc); border-radius: var(--risu-radius-xl); background: var(--color-surface-raised); flex-shrink: 0; }
     .persona-scope-tabs button { flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-width: 5.5rem; padding: .52rem .75rem; border-radius: calc(var(--risu-radius-lg) * 1.1); color: var(--color-textcolor2); font-size: .84rem; font-weight: 650; }
     .persona-scope-tabs button.active { color: var(--color-textcolor); background: var(--color-selected); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-borderc) 40%, transparent); }
-    .persona-grid-shell { width: 100%; }
-    .persona-grid-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .5rem; min-height: 2rem; }
+    .persona-grid-shell { display: flex; flex-direction: column; width: 100%; min-height: 0; }
+    .persona-grid-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .5rem; min-height: 2rem; flex-shrink: 0; }
     .persona-toolbar-status { display: flex; align-items: center; min-width: 0; font-size: .8rem; line-height: 1.35; }
     .persona-toolbar-hint { color: var(--color-textcolor2); }
     .persona-toolbar-count { color: var(--color-primary); font-weight: 650; font-variant-numeric: tabular-nums; }
     .persona-toolbar-warning { color: var(--color-draculared); font-weight: 600; }
     .persona-toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .375rem; margin-left: auto; }
-    .persona-grid { position: relative; display: flex; flex-wrap: wrap; align-content: flex-start; gap: .65rem; width: 100%; overflow-y: auto; padding: 1rem; border: 1px solid var(--color-darkborderc); border-radius: calc(var(--risu-radius-lg) * 1.3); background: var(--color-surface-raised); scrollbar-gutter: stable; }
+    .persona-folder-bar {
+        display: flex;
+        align-items: center;
+        gap: .25rem;
+        margin-bottom: .5rem;
+        padding: .25rem .35rem;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: var(--risu-radius-lg);
+        background: color-mix(in srgb, var(--color-darkbutton) 65%, var(--color-surface-raised));
+        color: var(--color-textcolor);
+        transition: border-color .15s ease, background .15s ease, box-shadow .15s ease;
+        flex-shrink: 0;
+    }
+    .persona-folder-bar[data-folder-color='red'] { background: rgb(127 29 29 / 0.9); }
+    .persona-folder-bar[data-folder-color='yellow'] { background: rgb(113 63 18 / 0.9); }
+    .persona-folder-bar[data-folder-color='green'] { background: rgb(20 83 45 / 0.9); }
+    .persona-folder-bar[data-folder-color='blue'] { background: rgb(30 58 138 / 0.9); }
+    .persona-folder-bar[data-folder-color='indigo'] { background: rgb(49 46 129 / 0.9); }
+    .persona-folder-bar[data-folder-color='purple'] { background: rgb(88 28 135 / 0.9); }
+    .persona-folder-bar[data-folder-color='pink'] { background: rgb(131 24 67 / 0.9); }
+    .persona-folder-bar.drop-over {
+        border-color: var(--color-primary);
+        background: color-mix(in srgb, var(--color-selected) 68%, transparent);
+        box-shadow: 0 0 0 1px var(--color-primary);
+    }
+    .persona-folder-bar-btn {
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+        width: 1.85rem;
+        height: 1.85rem;
+        border-radius: var(--risu-radius-md, .4rem);
+        color: var(--color-textcolor2);
+        cursor: pointer;
+        transition: color .14s ease, background .14s ease;
+    }
+    .persona-folder-bar-btn:hover {
+        color: var(--color-primary);
+        background: color-mix(in srgb, var(--color-selected) 45%, transparent);
+    }
+    .persona-folder-bar-btn.danger:hover {
+        color: var(--color-draculared);
+        background: color-mix(in srgb, var(--color-draculared) 14%, transparent);
+    }
+    .persona-folder-bar-title {
+        display: flex;
+        flex: 1 1 0;
+        min-width: 0;
+        align-items: center;
+        gap: .4rem;
+        padding: .2rem .35rem;
+        border-radius: var(--risu-radius-md, .4rem);
+        font-size: .84rem;
+        font-weight: 600;
+        text-align: left;
+        cursor: pointer;
+    }
+    .persona-folder-bar-count {
+        flex-shrink: 0;
+        font-size: .75rem;
+        font-variant-numeric: tabular-nums;
+        color: var(--color-textcolor2);
+    }
+    .persona-folder-name-input {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: .22rem .5rem;
+        border: 1px solid var(--color-borderc);
+        border-radius: var(--risu-radius-md, .4rem);
+        background: var(--color-bgcolor);
+        color: var(--color-textcolor);
+        font-size: .84rem;
+        outline: none;
+    }
+    .persona-grid {
+        position: relative;
+        display: flex;
+        flex-wrap: wrap;
+        align-content: flex-start;
+        gap: .65rem;
+        width: 100%;
+        overflow-y: auto;
+        padding: 1rem;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * 1.3);
+        background: var(--color-surface-raised);
+        scrollbar-gutter: stable;
+        scrollbar-width: thin;
+        scrollbar-color: color-mix(in srgb, var(--color-textcolor2) 40%, transparent) transparent;
+    }
     .persona-grid.selecting { user-select: none; cursor: crosshair; border-color: color-mix(in srgb, var(--color-primary) 42%, var(--color-darkborderc)); }
     .persona-marquee-box { position: absolute; z-index: 4; pointer-events: none; border: 1px solid var(--color-primary); border-radius: var(--risu-radius-sm, .25rem); background: color-mix(in srgb, var(--color-primary) 16%, transparent); }
     .persona-grid-resizer { width: 100%; height: .75rem; display: grid; place-items: center; cursor: row-resize; touch-action: none; }
     .persona-grid-resizer span { width: 2.75rem; height: .2rem; border-radius: 999px; background: var(--color-darkborderc); transition: width .15s ease, background .15s ease; }
     .persona-grid-resizer:hover span, .persona-grid-resizer:focus-visible span { width: 3.5rem; background: var(--color-borderc); }
     .persona-tile { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: .3rem; width: 5rem; min-width: 0; transition: transform .16s ease; }
-    .persona-thumb, .persona-create { position: relative; flex: 0 0 auto; width: 5rem; height: 5rem; overflow: hidden; border: 2px solid transparent; border-radius: calc(var(--risu-radius-lg) * 1.1); background: var(--color-textcolor2); box-shadow: var(--risu-shadow-floating, 0 .4rem 1rem color-mix(in srgb, var(--color-shadow) 12%, transparent)); transition: border-color .16s ease, transform .16s ease, background .16s ease; }
+    .persona-thumb, .persona-create { position: relative; flex: 0 0 auto; width: 5rem; height: 5rem; overflow: hidden; border: 2px solid transparent; border-radius: calc(var(--risu-radius-lg) * 1.1); background: var(--color-textcolor2); box-shadow: var(--risu-shadow-floating, 0 .4rem 1rem color-mix(in srgb, var(--color-shadow) 12%, transparent)); transition: border-color .16s ease, transform .16s ease, background .16s ease, box-shadow .16s ease; }
+    .persona-folder-thumb { display: grid; place-items: center; border-color: var(--color-darkborderc); background: var(--color-darkbutton); box-shadow: none; }
+    .persona-folder-thumb[data-folder-color='red'] { background: rgb(127 29 29 / 0.8); }
+    .persona-folder-thumb[data-folder-color='yellow'] { background: rgb(113 63 18 / 0.8); }
+    .persona-folder-thumb[data-folder-color='green'] { background: rgb(20 83 45 / 0.8); }
+    .persona-folder-thumb[data-folder-color='blue'] { background: rgb(30 58 138 / 0.8); }
+    .persona-folder-thumb[data-folder-color='indigo'] { background: rgb(49 46 129 / 0.8); }
+    .persona-folder-thumb[data-folder-color='purple'] { background: rgb(88 28 135 / 0.8); }
+    .persona-folder-thumb[data-folder-color='pink'] { background: rgb(131 24 67 / 0.8); }
+    .persona-folder-count-badge {
+        position: absolute;
+        top: .3rem;
+        right: .3rem;
+        padding: 0 .35rem;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--color-darkbg) 86%, transparent);
+        color: var(--color-textcolor);
+        font-size: .65rem;
+        font-weight: 650;
+        line-height: 1.05rem;
+        font-variant-numeric: tabular-nums;
+    }
+    .persona-folder-empty {
+        grid-column: 1 / -1;
+        width: 100%;
+        margin: .5rem 0;
+        color: var(--color-textcolor2);
+        font-size: .8rem;
+        text-align: center;
+    }
     .persona-tile:hover, .persona-create:hover { transform: translateY(-1px); }
     .persona-tile.selected .persona-thumb { border-color: var(--color-primary); }
+    .persona-tile.drop-over .persona-thumb { border-color: var(--color-primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 38%, transparent); transform: scale(1.04); }
     .persona-tile.multi-selected .persona-thumb { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 30%, transparent), var(--risu-shadow-floating, 0 .4rem 1rem color-mix(in srgb, var(--color-shadow) 12%, transparent)); }
     .persona-check-badge { position: absolute; top: .3rem; right: .3rem; width: 1.25rem; height: 1.25rem; display: grid; place-items: center; border: 1.5px solid color-mix(in srgb, var(--color-textcolor) 65%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--color-darkbg) 72%, transparent); color: var(--color-primary-foreground, var(--color-darkbg)); transition: background .14s ease, border-color .14s ease, transform .14s ease; }
     .persona-check-badge.checked { border-color: var(--color-primary); background: var(--color-primary); transform: scale(1.04); }
@@ -1440,6 +2055,86 @@
     .icon-button:disabled { cursor: not-allowed; opacity: .38; }
     .persona-empty { padding: 2.5rem 1rem; border: 1px dashed var(--color-darkborderc); border-radius: calc(var(--risu-radius-lg) * 1.3); color: var(--color-textcolor2); text-align: center; }
     .persona-empty.compact { margin-top: .75rem; padding: 1rem; }
+
+    @container persona-workspace (min-width: 780px) {
+        .persona-workspace {
+            flex-direction: row;
+            align-items: stretch;
+            overflow: hidden;
+        }
+        .persona-explorer-pane {
+            flex: 0 0 var(--persona-explorer-width, 328px);
+            width: var(--persona-explorer-width, 328px);
+            min-width: 240px;
+            max-width: min(520px, 50%);
+            min-height: 0;
+            overflow: hidden;
+        }
+        .persona-explorer-pane .persona-grid-shell {
+            flex: 1;
+            min-height: 0;
+        }
+        .persona-explorer-pane .persona-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr));
+            justify-items: center;
+            align-content: start;
+            flex: 1;
+            min-height: 0;
+            height: auto !important;
+            gap: .55rem;
+            padding: .75rem;
+        }
+        .persona-explorer-pane .persona-tile {
+            width: 100%;
+            max-width: 5rem;
+        }
+        .persona-explorer-pane .persona-thumb,
+        .persona-explorer-pane .persona-create {
+            width: 4.5rem;
+            height: 4.5rem;
+        }
+        .persona-explorer-pane .persona-grid-resizer {
+            display: none;
+        }
+        .persona-split-resizer {
+            display: grid;
+            place-items: center;
+            flex: 0 0 .9rem;
+            width: .9rem;
+            cursor: col-resize;
+            touch-action: none;
+        }
+        .persona-split-resizer span {
+            width: .2rem;
+            height: 3rem;
+            border-radius: 999px;
+            background: var(--color-darkborderc);
+            transition: height .15s ease, background .15s ease;
+        }
+        .persona-split-resizer:hover span,
+        .persona-split-resizer:focus-visible span {
+            height: 4.25rem;
+            background: var(--color-borderc);
+        }
+        .persona-editor-pane {
+            flex: 1 1 0;
+            min-width: 0;
+            min-height: 0;
+            overflow-y: auto;
+            padding-right: .15rem;
+            scrollbar-gutter: stable;
+            scrollbar-width: thin;
+            scrollbar-color: color-mix(in srgb, var(--color-textcolor2) 40%, transparent) transparent;
+        }
+        .persona-editor-pane .persona-editor {
+            margin-top: 0;
+        }
+        .persona-editor-pane .persona-empty.compact {
+            margin-top: 0;
+        }
+    }
+
     @media (max-width: 600px) {
         .persona-editor { grid-template-columns: 1fr; }
         .portrait-column { display: flex; justify-content: center; }

@@ -15,7 +15,7 @@ import { registerFullscreenPluginFrame, unregisterFullscreenPluginFrame, withPlu
 import { language } from "src/lang";
 import { checkCharOrder, forageStorage, getFetchLogs } from "src/ts/globalApi.svelte";
 import { fastSnapshot } from "src/ts/gui/fastSnapshot.svelte";
-import { invalidateCharacterSnapshotCache, snapshotDatabaseFieldForPlugin } from "./pluginSnapshotCache.svelte";
+import { invalidateCharacterSnapshotCache, invalidateModuleSnapshotCache, snapshotDatabaseFieldForPlugin } from "./pluginSnapshotCache.svelte";
 import { changeColorScheme, updateColorScheme, updateTextThemeAndCSS, type ColorScheme } from "src/ts/gui/colorscheme";
 import { get } from "svelte/store";
 import { registerMCPModule, unregisterMCPModule } from "src/ts/process/mcp/pluginmcp";
@@ -24,7 +24,8 @@ import { getLLMCache, searchLLMCache } from "src/ts/translator/translator";
 import { hasher, risuChatParser, type CbsConditions } from "src/ts/parser/parser.svelte";
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer, type LLMModel } from "src/ts/model/types";
 import { readPersistentJson, removePersistentKey, writePersistentJson } from "src/ts/storage/persistentKv";
-import { createPluginPermissionGate, createPluginScriptHashGetter, pluginPermissions, type PluginPermission, type PluginPermissionDecision, type PluginPermissionState } from "./pluginPermissionCache";
+import { createPluginPermissionGate, createPluginScriptHashGetter, pluginPermissions, runWithPluginPermission, type PluginPermission, type PluginPermissionDecision, type PluginPermissionState } from "./pluginPermissionCache";
+import { applyDatabasePatch, assertDbFieldFilter, dropFieldFilteredKeys, FIELD_FILTERED_KEYS_TAG, patchReadsDatabase, projectDbValue, type DbFieldFilter, type DbPath } from "./databaseFieldAccess";
 import { endAllGenerations } from "src/ts/process/generationState";
 import { sendChat as processSendChat, doingChat } from "src/ts/process/index.svelte";
 import { getModelInfo } from "src/ts/model/modellist";
@@ -594,6 +595,7 @@ const pluginPermissionConsent = (permission: PluginPermission): string => {
     const consent: Record<PluginPermission, string> = {
         fetchLogs: language.fetchLogConsent,
         db: language.getFullDatabaseConsent,
+        dbWrite: language.dbWriteConsent,
         mainDom: language.mainDomAccessConsent,
         replacer: language.replacerPermissionConsent,
         provider: language.providerPermissionConsent,
@@ -720,12 +722,51 @@ const authorizationHeaders = [
     'proxy-authorization',
 ]
 
+const patchReadOnlyPaths: DbPath[] = [
+    ['plugins'],
+]
+
+const sanitizePatchOperationsForRisuBard = (operations: unknown): unknown => {
+    if (!Array.isArray(operations)) return operations
+    return operations.map((operation) => {
+        if (!operation || typeof operation !== 'object' || (operation as any).op !== 'replace' || !Array.isArray((operation as any).path)) {
+            return operation
+        }
+        const path = (operation as any).path
+        const value = (operation as any).value
+        if (path[0] === 'characters' && path.length === 1 && Array.isArray(value)) {
+            return { ...operation, value: value.map((char) => stripBardWikiVirtualMemoryFromCharacter(char)) }
+        }
+        if (path[0] === 'characters' && path.length === 2 && value && typeof value === 'object') {
+            return { ...operation, value: stripBardWikiVirtualMemoryFromCharacter(value) }
+        }
+        if (path[0] === 'characters' && path.length === 4 && path[2] === 'chats' && value && typeof value === 'object') {
+            return { ...operation, value: normalizeChat(stripBardWikiVirtualMemory(value)) }
+        }
+        return operation
+    })
+}
+
 const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
 
     const oldApis = getV2PluginAPIs(plugin.name);
     const getPluginScriptHash = createPluginScriptHashGetter(plugin.script, hasher)
     const getPermission = async (permissionDesc: PluginPermission, reconfirm: boolean|'periodically' = false) => {
         return pluginPermissionGate.request(plugin.name, await getPluginScriptHash(), permissionDesc, reconfirm)
+    }
+    const withoutFieldFilteredKeys = (newDb: any, apiName: string) => {
+        const { db, dropped } = dropFieldFilteredKeys(newDb)
+        for (const key of dropped) {
+            console.warn(`Plugin "${plugin.name}" attempted to write field-filtered "${key}" using ${apiName}. The change was ignored. Use patchDatabase for partial updates.`);
+        }
+        return db
+    }
+    const withDbWrite = <A extends any[]>(write: (...args: A) => unknown) => {
+        return (...args: A) => runWithPluginPermission(
+            () => getPermission('dbWrite', 'periodically'),
+            async () => { await write(...args) },
+            undefined
+        )
     }
     const createBardWikiAuth = () => forageStorage.createAuth()
     const warnBardWikiCompatibilityFailure = (error: unknown) => {
@@ -756,8 +797,8 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
     }
     const getPluginCharacter = async () =>
         decoratePluginCharacter(oldApis.getChar())
-    const setPluginCharacter = (character: any) =>
-        oldApis.setChar(stripBardWikiVirtualMemoryFromCharacter(character))
+    const setPluginCharacter = withDbWrite((character: any) =>
+        oldApis.setChar(stripBardWikiVirtualMemoryFromCharacter(character)))
     const getCurrentBardWikiScope = () => {
         const selectedId = get(selectedCharID)
         const character = DBState.db.characters[selectedId]
@@ -882,7 +923,8 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
         removeRisuChatListener: (mode: 'output', func: Function) => {
             removeOwnedChatOutputListener(pluginV2.chatOutput, `v3:${plugin.name}`, mode, func as any);
         },
-        setDatabaseLite: (database: any) => {
+        setDatabaseLite: withDbWrite((database: any) => {
+            database = withoutFieldFilteredKeys(database, 'setDatabaseLite');
             // The plugin list is changed only through setDatabase(), which asks
             // before installing; a plugins array here is dropped.
             if(database && Object.hasOwn(database, 'plugins')){
@@ -891,9 +933,9 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
                 delete database.plugins;
             }
             return oldApis.setDatabaseLite(stripBardWikiVirtualMemoryFromDatabase(database));
-        },
-        setDatabase: (database: any) =>
-            oldApis.setDatabase(stripBardWikiVirtualMemoryFromDatabase(database)),
+        }),
+        setDatabase: withDbWrite((database: any) =>
+            oldApis.setDatabase(stripBardWikiVirtualMemoryFromDatabase(withoutFieldFilteredKeys(database, 'setDatabase')))),
         loadPlugins: oldApis.loadPlugins,
         readImage: oldApis.readImage,
         readInlay: async (id: string) => {
@@ -919,27 +961,66 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
         },
         saveAsset: oldApis.saveAsset,
         //Same functionality, but new implementation
-        getDatabase: async (includeOnly:string[]|'all' = 'all') => {
+        getDatabase: async (includeOnly:string[]|'all' = 'all', options?: DbFieldFilter) => {
+            // a malformed filter throws before the permission prompt, so the plugin author sees it
+            assertDbFieldFilter(options, allowedDbKeys);
             const conf = await getPermission('db', 'periodically');
             if(!conf){
                 return null;
             }
             const db = DBState.db
             let liteDB = {}
+            const fieldFilteredKeys: string[] = []
             for(const key of allowedDbKeys){
                 if(includeOnly !== 'all' && !includeOnly.includes(key)){
                     continue;
                 }
-                (liteDB as any)[key] = snapshotDatabaseFieldForPlugin(key, (db as any)[key]);
+                const projected = projectDbValue(key, (db as any)[key], options);
+                if(projected.filtered){
+                    fieldFilteredKeys.push(key);
+                }
+                (liteDB as any)[key] = projected.filtered
+                    ? fastSnapshot(projected.value)
+                    : snapshotDatabaseFieldForPlugin(key, projected.value);
+            }
+            if(fieldFilteredKeys.length > 0){
+                (liteDB as any)[FIELD_FILTERED_KEYS_TAG] = fieldFilteredKeys;
             }
             const characters = (liteDB as any).characters
             const selectedId = get(selectedCharID)
-            if (characters?.[selectedId]) {
+            if (characters?.[selectedId] && !fieldFilteredKeys.includes('characters')) {
                 characters[selectedId] = await decoratePluginCharacter(
                     characters[selectedId]
                 )
             }
             return liteDB;
+        },
+        patchDatabase: async (operations: any) => {
+            if(patchReadsDatabase(operations) && !(await getPermission('db', 'periodically'))){
+                return false;
+            }
+            return runWithPluginPermission(
+                () => getPermission('dbWrite', 'periodically'),
+                async () => {
+                    DBState.db.pluginCustomStorage ??= {};
+                    const sanitizedOperations = sanitizePatchOperationsForRisuBard(operations);
+                    const { characterIds } = applyDatabasePatch(DBState.db, sanitizedOperations, {
+                        allowedKeys: allowedDbKeys,
+                        readOnlyPaths: patchReadOnlyPaths,
+                    });
+                    if (
+                        characterIds.length > 0
+                        || (Array.isArray(operations) && operations.some((op) => op?.op === 'replace' && op?.path?.[0] === 'characters'))
+                    ) {
+                        invalidateCharacterSnapshotCache();
+                    }
+                    if (Array.isArray(operations) && operations.some((op) => op?.op === 'replace' && op?.path?.[0] === 'modules')) {
+                        invalidateModuleSnapshotCache();
+                    }
+                    return true;
+                },
+                false
+            );
         },
 
         installPlugin: handlePluginInstallViaPlugin,
@@ -1040,7 +1121,7 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
             }
             return null;
         },
-        setCharacterToIndex: (index:number, char:any) => {
+        setCharacterToIndex: withDbWrite((index:number, char:any) => {
             const db = DBState.db
             const charIds = Object.keys(db.characters);
             const charId = charIds[index];
@@ -1049,7 +1130,7 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
                 DBState.db.characters[charId] =
                     stripBardWikiVirtualMemoryFromCharacter(char)
             }
-        },
+        }),
         getChatFromIndex: async (characterIndex:number, chatIndex:number) => {
             const db = DBState.db
             const charIds = Object.keys(db.characters);
@@ -1107,7 +1188,7 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
             const { processScriptFull } = await import('src/ts/process/scripts');
             return (await processScriptFull(char, parsed, 'editprocess', chatID, cbsConditions)).data;
         },
-        setChatToIndex: (characterIndex:number, chatIndex:number, chat:any) => {
+        setChatToIndex: withDbWrite((characterIndex:number, chatIndex:number, chat:any) => {
             const db = DBState.db
             const charIds = Object.keys(db.characters);
             const charId = charIds[characterIndex];
@@ -1119,7 +1200,7 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
                     )
                 }
             }
-        },
+        }),
         getCurrentCharacterIndex: () => {
             return get(selectedCharID)
         },

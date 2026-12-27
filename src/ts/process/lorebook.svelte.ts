@@ -1010,24 +1010,72 @@ export function convertExternalLorebook(entries:{[key:string]:CCLorebook}){
     return lore
 }
 
-export async function exportLoreBook(mode:'global'|'local'|'sglobal'){
+let lastLorebookExportStamp = ''
+let lorebookExportSequence = 0
+
+export function buildLorebookExportFileName(options?: { partial?: boolean; now?: Date }): string {
+    const now = options?.now ?? new Date()
+    const pad = (value: number) => String(value).padStart(2, '0')
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+    if (stamp === lastLorebookExportStamp) {
+        lorebookExportSequence += 1
+    } else {
+        lastLorebookExportStamp = stamp
+        lorebookExportSequence = 0
+    }
+    const suffix = lorebookExportSequence > 0 ? `_${lorebookExportSequence}` : ''
+    const base = options?.partial ? 'lorebook_selected_export' : 'lorebook_export'
+    return `${base}_${stamp}${suffix}.json`
+}
+
+export function prepareLorebookExportEntries(entries: loreBook[], partial = false): loreBook[] {
+    if (!partial) return entries
+    const folderKeys = new Set(
+        entries
+            .filter((entry) => entry.mode === 'folder' && entry.key)
+            .map((entry) => entry.key),
+    )
+    return entries.map((entry) => {
+        if (entry.mode === 'folder' || !entry.folder || folderKeys.has(entry.folder)) {
+            return entry
+        }
+        const clone = { ...entry }
+        delete clone.folder
+        return clone
+    })
+}
+
+export async function exportLoreBookEntries(entries: loreBook[], options?: { partial?: boolean }){
     try {
+        const partial = Boolean(options?.partial)
+        const payload = new TextEncoder().encode(JSON.stringify({
+            type: 'risu',
+            ver: 1,
+            data: prepareLorebookExportEntries(entries, partial)
+        }))
+
+        await downloadFile(buildLorebookExportFileName({ partial }), payload)
+
+        notifySuccess(language.successExport)
+    } catch (error) {
+        alertError(error)
+    }
+}
+
+export async function exportLoreBook(mode:'global'|'local'|'sglobal', selectedEntries?: loreBook[]){
+    try {
+        if (selectedEntries) {
+            await exportLoreBookEntries(selectedEntries, { partial: true })
+            return
+        }
         const selectedID = get(selectedCharID)
         const globalPage = DBState.db.loreBookPage
         const page = mode === 'sglobal' ? -1 : DBState.db.characters[selectedID].chatPage
         const lore = 
             mode === 'sglobal' ? DBState.db.loreBook[globalPage].data :
             mode === 'global' ? DBState.db.characters[selectedID].globalLore :
-            DBState.db.characters[selectedID].chats[page].localLore        
-        const stringl = Buffer.from(JSON.stringify({
-            type: 'risu',
-            ver: 1,
-            data: lore
-        }), 'utf-8')
-
-        await downloadFile(`lorebook_export.json`, stringl)
-
-        notifySuccess(language.successExport)
+            DBState.db.characters[selectedID].chats[page].localLore
+        await exportLoreBookEntries(lore)
     } catch (error) {
         alertError(error)
     }

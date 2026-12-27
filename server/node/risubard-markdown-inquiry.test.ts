@@ -24,7 +24,7 @@ function document(
 
 describe('progressive Markdown inquiry', () => {
     test('reserves the existing document count limit for separately injected required pages', () => {
-        const pinned = Array.from({ length: 12 }, (_, index) => document({ id: `pin-${index}`,
+        const pinned = Array.from({ length: 24 }, (_, index) => document({ id: `pin-${index}`,
             title: '계획', type: 'other', relativePath: `notes/pin-${index}.md`, content: '계획', contextMode: 'always' }))
         const auto = document({ id: 'auto', title: '계획', type: 'other', relativePath: 'notes/auto.md', content: '계획' })
         const result = inquireMarkdownDocuments({ documents: [...pinned, auto], currentInput: '계획', contextSelection: 'auto' })
@@ -102,11 +102,11 @@ describe('progressive Markdown inquiry', () => {
         const input = { documents, currentInput: '북문 약속', tokenBudget: { target: 512, events: 512, perSource: 256, maximum: 1024 } }
         const baseline = inquireMarkdownDocuments(input)
         const expanded = inquireMarkdownDocuments({ ...input, retrievalLimits: { candidates: 256, directSeeds: 128 } })
-        expect(baseline.metrics.candidateCount).toBeLessThanOrEqual(64)
+        expect(baseline.metrics.candidateCount).toBeLessThanOrEqual(128)
         expect(expanded.metrics.candidateCount).toBeGreaterThan(baseline.metrics.candidateCount)
         expect(expanded.metrics.candidateCount).toBeLessThanOrEqual(256)
         expect(expanded.metrics.selectedTokens).toBeLessThanOrEqual(1024)
-        expect(expanded.sources.length).toBeLessThanOrEqual(12)
+        expect(expanded.sources.length).toBeLessThanOrEqual(24)
     })
 
     test('retains independent verified passages in the same long document', () => {
@@ -520,9 +520,9 @@ describe('progressive Markdown inquiry', () => {
             tokenBudget: { target: 2_000, events: 2_000, perSource: 2_000, maximum: 6_000 },
         })
 
-        expect(result.metrics.candidateCount).toBeLessThanOrEqual(64)
-        expect(result.metrics.inspectedEdgeCount).toBeLessThanOrEqual(256)
-        expect(result.sources.length).toBeLessThanOrEqual(12)
+        expect(result.metrics.candidateCount).toBeLessThanOrEqual(128)
+        expect(result.metrics.inspectedEdgeCount).toBeLessThanOrEqual(1_024)
+        expect(result.sources.length).toBeLessThanOrEqual(24)
         // The per-source token budget bounds an excerpt; a trimmed canon document may exceed 2,000 characters.
         expect(result.sources.every((source) =>
             source.tokens <= 2_000)).toBe(true)
@@ -1100,7 +1100,7 @@ describe('progressive Markdown inquiry', () => {
             'narrative-memory:wiki:events/black-gate.md'
         )
         expect(result.metrics.selectedEventTokens).toBeGreaterThan(0)
-        expect(result.sources.length).toBeLessThanOrEqual(12)
+        expect(result.sources.length).toBeLessThanOrEqual(24)
     })
 
     test('retrieves an indirectly recalled old puzzle beside a newer item', () => {
@@ -1165,7 +1165,7 @@ describe('progressive Markdown inquiry', () => {
                 'narrative-memory:wiki:events/skull-sphere.md',
             ])
         )
-        expect(result.sources.length).toBeLessThanOrEqual(12)
+        expect(result.sources.length).toBeLessThanOrEqual(24)
         expect(result.metrics.selectedTokens).toBeLessThanOrEqual(2_000)
         expect(result.metrics.auxiliaryModelCalls).toBe(0)
     })
@@ -1741,5 +1741,84 @@ describe('inquiry timeline', () => {
         const threadSource = secondPass.sources.find((source) => source.id === 'narrative-memory:open-thread-hint')
         expect(threadSource?.content).toContain('루시아가 숨긴 백작가 파산 통지서')
         expect(secondPass.documentCandidates).toBeUndefined()
+    })
+
+    test('packs crowded multi-character scenes with compact canon cards and supports more than 12 documents within budget', () => {
+        const names = ['세라', '카엘', '리나', '도현', '유진', '태오', '하윤', '지안', '민서', '현우', '수아', '재민', '다인', '시우']
+        const characters = names.map((name, index) => document({
+            id: `char-${index}`,
+            type: 'character',
+            title: name,
+            relativePath: `characters/${index}.md`,
+            content: [
+                `## ${name}`,
+                '### 현재 상태',
+                `- ${name}은 연회장 중앙 테이블에 앉아 거래 조건을 살피고 있다.`,
+                ...Array.from({ length: 45 }, (_, line) => `- ${name}의 상세 배경과 거래 기록 메모 ${line + 1}이 연회장 정세와 얽혀 길게 이어진다.`),
+            ].join('\n'),
+        }))
+        const crowded = inquireMarkdownDocuments({
+            documents: characters,
+            currentInput: `${names.slice(0, 6).join(', ')}가 한자리에 모여 대화를 나눈다.`,
+            tokenBudget: { target: 2_300, events: 500, perSource: 520, maximum: 2_800 },
+        })
+        expect(crowded.sources.length).toBeGreaterThanOrEqual(5)
+        expect(crowded.sources.some((source) => source.content.includes('[Compact canon card:'))).toBe(true)
+        expect(crowded.metrics.selectedTokens).toBeLessThanOrEqual(2_800)
+
+        const briefCharacters = names.map((name, index) => document({
+            id: `brief-${index}`,
+            type: 'character',
+            title: name,
+            relativePath: `characters/brief-${index}.md`,
+            content: `## ${name}\n### 현재 상태\n- ${name}은 대강당에 참석했다.`,
+        }))
+        const wide = inquireMarkdownDocuments({
+            documents: briefCharacters,
+            currentInput: `${names.join(', ')} 전원이 대강당에 모였다.`,
+            tokenBudget: { target: 6_000, events: 1_000, perSource: 1_000, maximum: 7_500 },
+        })
+        expect(wide.sources.length).toBeGreaterThan(12)
+        expect(wide.sources.length).toBeLessThanOrEqual(24)
+    })
+
+    test('boosts the last linked event of a returning entity absent from recent dialogue', () => {
+        const merchant = document({
+            id: 'char-merchant',
+            type: 'character',
+            title: '고르돈',
+            relativePath: 'characters/gordon.md',
+            links: ['항구의 맹세'],
+            content: '## 고르돈\n### 현재 상태\n- 북부 상단의 밀무역 상인이다.',
+        })
+        const oldEvent = document({
+            id: 'ev-old',
+            type: 'event',
+            title: '항구의 맹세',
+            relativePath: 'events/ev-old.md',
+            sourceMessageIds: ['msg-1'],
+            links: ['고르돈'],
+            content: '## 항구의 맹세\n### 이야기 요약\n- 고르돈이 은화 백 냥을 빌려주고 가을에 갚기로 약조했다.',
+        })
+        const recentEvents = Array.from({ length: 8 }, (_, index) => document({
+            id: `ev-recent-${index}`,
+            type: 'event',
+            title: `일상 사건 ${index + 1}`,
+            relativePath: `events/ev-recent-${index}.md`,
+            sourceMessageIds: [`msg-${index + 2}`],
+            content: `## 일상 사건 ${index + 1}\n### 이야기 요약\n- 마을 광장에서 평범한 하루를 보냈다.`,
+        }))
+        const result = inquireMarkdownDocuments({
+            documents: [merchant, oldEvent, ...recentEvents],
+            currentInput: '저기 골목 끝에서 고르돈이 걸어온다.',
+            fallbackInput: '최근에는 마을 광장에서 산책하고 빵을 샀다.',
+            timeline: {
+                messages: [
+                    { chatId: 'msg-1', role: 'char' },
+                    ...recentEvents.map((_, index) => ({ chatId: `msg-${index + 2}`, role: 'char' as const })),
+                ],
+            },
+        })
+        expect(result.sources.some((source) => source.id === 'narrative-memory:wiki:events/ev-old.md')).toBe(true)
     })
 })

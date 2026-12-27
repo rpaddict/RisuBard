@@ -11,6 +11,7 @@ interface WikiWritingLocaleDefinition {
         additional: string
         currentState: string
         changes: string
+        knowledge: string
     }
     characterSections: {
         identity: string
@@ -58,7 +59,7 @@ export function normalizeWikiWritingLanguage(value: unknown): WikiWritingLanguag
 
 function headingsByKey(): Record<WikiHeadingKey, string[]> {
     const result: Record<WikiHeadingKey, string[]> = {
-        summary: [], history: [], related: [], additional: [], currentState: [], changes: [],
+        summary: [], history: [], related: [], additional: [], currentState: [], changes: [], knowledge: [],
     }
     for (const locale of Object.values(wikiWritingLocales)) {
         const definition: WikiWritingLocaleDefinition = locale

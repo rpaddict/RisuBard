@@ -1287,6 +1287,7 @@ export const languageGerman = {
     "newMessageButtonTopBar": "Obere Leiste",
     "fetchLogConsent": "Plugin {} möchte Protokolle abrufen, was sensible Informationen offenlegen könnte. Möchten Sie dies zulassen?",
     "getFullDatabaseConsent": "Das Plugin {} möchte auf die gesamte Datenbank zugreifen, was zur Offenlegung sensibler Informationen führen kann. Möchten Sie dies zulassen?",
+    "dbWriteConsent": "Das Plugin {} fordert die Berechtigung an, Ihre Datenbank zu ändern, einschließlich Charakteren, Chats, Modulen und Einstellungen. Möchten Sie dies zulassen?",
     "mainDomAccessConsent": "Plugin {} möchte auf das Hauptdokument zugreifen, wodurch sensible Informationen offengelegt werden könnten. Möchten Sie dies zulassen?",
     "replacerPermissionConsent": "Plugin {} fordert die Berechtigung an, Inhalte im Chat zu ersetzen, was zur Manipulation der Konversation verwendet werden könnte. Möchten Sie dies zulassen?",
     "inlayPermissionConsent": "Plugin {} möchte eingebettete Assets, die Chat-Nachrichten beigefügt sind, lesen und erstellen. Möchten Sie dies zulassen?",

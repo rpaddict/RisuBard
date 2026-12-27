@@ -9,7 +9,7 @@
         createLorebookOwnerBinding,
         importLorebooksIntoModule,
     } from "src/lib/SideBars/LoreBook/loreBookWorkspaceConnections";
-    import { type CCLorebook, convertExternalLorebook } from "src/ts/process/lorebook.svelte";
+    import { type CCLorebook, convertExternalLorebook, exportLoreBookEntries } from "src/ts/process/lorebook.svelte";
     import type { RisuModule } from "src/ts/process/modules";
     import { DownloadIcon, HardDriveUploadIcon, ImageIcon, PlusIcon, TrashIcon } from "@lucide/svelte";
     import RegexList from "src/lib/SideBars/Scripts/RegexList.svelte";
@@ -17,8 +17,8 @@
     import Check from "src/lib/UI/GUI/CheckInput.svelte";
     import Help from "src/lib/Others/Help.svelte";
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
-    import { getFileSrc, saveAsset, downloadFile } from "src/ts/globalApi.svelte";
-    import { alertError, notifySuccess } from "src/ts/alert";
+    import { getFileSrc, saveAsset } from "src/ts/globalApi.svelte";
+    import { alertError } from "src/ts/alert";
     import { exportRegex, importRegex } from "src/ts/process/scripts";
     import { selectMultipleFile } from "src/ts/util";
     import { openAssetViewer, hasImageAssets } from "src/ts/assetViewer.svelte";
@@ -74,21 +74,9 @@
         }
     });
 
-    async function exportLoreBook(){
-        try {
-            const lore = currentModule.lorebook        
-            const stringl = Buffer.from(JSON.stringify({
-                type: 'risu',
-                ver: 1,
-                data: lore
-            }), 'utf-8')
-
-            await downloadFile(`lorebook_export.json`, stringl)
-
-            notifySuccess(language.successExport)
-        } catch (error) {
-            alertError(`${error}`)
-        }
+    async function exportLoreBook(selectedEntries?: loreBook[]){
+        const lore = selectedEntries ?? currentModule.lorebook ?? []
+        await exportLoreBookEntries(lore, { partial: Boolean(selectedEntries) })
     }
 
     async function importLoreBook(){

@@ -899,6 +899,40 @@ describe('Risu lorebook import compatibility', () => {
         expect(exported).toMatchObject({ type: 'risu', ver: 1 })
         expect(exported.data).toEqual(rawEntries)
     })
+
+    it('exports only selected entries, drops orphan folder keys, and uses unique filenames across repeated exports', async () => {
+        const folder = { ...lore('Places', '\uf000folder:places', ''), mode: 'folder' as const, id: 'folder-1' }
+        const child = { ...lore('Library', 'books', 'Quiet room'), id: 'child-1', folder: '\uf000folder:places' }
+        const root = { ...lore('Weather', 'rain', 'Storms'), id: 'root-1' }
+        mockDBState.db = {
+            characters: [{
+                chatPage: 0,
+                globalLore: [folder, child, root],
+                chats: [{ localLore: [] }],
+            }],
+        }
+        mockDownloadFile.mockReset()
+
+        await exportLoreBook('global', [child])
+        await exportLoreBook('global', [child, root])
+
+        expect(mockDownloadFile).toHaveBeenCalledTimes(2)
+        const [firstName, firstBytes] = mockDownloadFile.mock.calls[0]
+        const [secondName, secondBytes] = mockDownloadFile.mock.calls[1]
+        expect(firstName).toMatch(/^lorebook_selected_export_\d{8}_\d{6}(?:_\d+)?\.json$/)
+        expect(secondName).toMatch(/^lorebook_selected_export_\d{8}_\d{6}(?:_\d+)?\.json$/)
+        expect(secondName).not.toBe(firstName)
+
+        const firstPayload = JSON.parse(new TextDecoder().decode(firstBytes))
+        expect(firstPayload.data).toHaveLength(1)
+        expect(firstPayload.data[0]).toMatchObject({ id: 'child-1', comment: 'Library' })
+        expect(firstPayload.data[0].folder).toBeUndefined()
+        // Live entry must remain untouched
+        expect(child.folder).toBe('\uf000folder:places')
+
+        const secondPayload = JSON.parse(new TextDecoder().decode(secondBytes))
+        expect(secondPayload.data.map((item: { id: string }) => item.id)).toEqual(['child-1', 'root-1'])
+    })
 })
 
 describe('Risu lorebook import owner routing', () => {

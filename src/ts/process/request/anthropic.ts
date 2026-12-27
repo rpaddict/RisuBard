@@ -113,7 +113,7 @@ export async function requestClaude(arg:RequestDataArgumentExtended):Promise<req
 
             if(Array.isArray(content)){
                 let lastContent = content[content.length-1]
-                if( lastContent?.type === 'text'){
+                if( lastContent?.type === 'text' && !lastContent.cache_control ){
                     lastContent.text += "\n\n" + chat.content
                     content[content.length-1] = lastContent
                 }

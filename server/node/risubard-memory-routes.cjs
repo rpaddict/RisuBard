@@ -742,12 +742,20 @@ function registerRisuBardMemoryRoutes(app, options) {
                 ...(req.body.rankedSourceIds === undefined ? [] : ['rankedSourceIds']),
                 ...(req.body.rankedDocumentIds === undefined ? [] : ['rankedDocumentIds']),
                 ...(req.body.preferredOpenThread === undefined ? [] : ['preferredOpenThread']),
+                ...(req.body.perspectiveCharacterIds === undefined ? [] : ['perspectiveCharacterIds']),
+                ...(req.body.perspectiveMode === undefined ? [] : ['perspectiveMode']),
                 ...(req.body.retrievalLimits === undefined ? [] : ['retrievalLimits']),
                 ...(req.body.timeline === undefined ? [] : ['timeline']),
             ])
             if (!validShape
                 || (req.body.timeline !== undefined && !validInquiryTimeline(req.body.timeline))
                 || (req.body.contextSelection !== undefined && !['required', 'auto'].includes(req.body.contextSelection))
+                || (req.body.perspectiveCharacterIds !== undefined && (
+                    !Array.isArray(req.body.perspectiveCharacterIds)
+                    || req.body.perspectiveCharacterIds.length > 16
+                    || !req.body.perspectiveCharacterIds.every(hasBoundedId)
+                ))
+                || (req.body.perspectiveMode !== undefined && !['tag', 'strict'].includes(req.body.perspectiveMode))
                 || (req.body.retrievalLimits !== undefined && !validRetrievalLimits(req.body.retrievalLimits))
                 || !hasBoundedId(req.body.characterId)
                 || !hasBoundedId(req.body.chatId)

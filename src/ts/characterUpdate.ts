@@ -171,7 +171,7 @@ const assetKey = (asset: any) => String(asset?.[0] ?? '')
 
 export const CHARACTER_UPDATE: UpdateSpec = {
     preserved: new Set([
-        'type', 'chaId', 'chats', 'chatFolders', 'chatPage', 'firstMsgIndex', 'notes', 'personas',
+        'type', 'chaId', 'chats', 'chatFolders', 'chatPage', 'firstMsgIndex', 'notes', 'personas', 'personaFolders',
         'risuBardGallery', 'risuBardWikiGuide', 'risuBardPinnedSettings', 'bardLore',
         'ttsMode', 'ttsSpeech', 'voicevoxConfig', 'naittsConfig', 'gptSoVitsConfig', 'fishSpeechConfig',
         'oaiVoice', 'oaiTTSConfig', 'hfTTS', 'ttsReadOnlyQuoted', 'supaMemory', 'memoryPresetId',
