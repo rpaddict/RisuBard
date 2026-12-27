@@ -57,6 +57,7 @@ import ShButton from "../UI/GUI/ShButton.svelte";
     let { subMenuOverride }: Props = $props()
     let activeSubMenu = $derived(subMenuOverride ?? $CharConfigSubMenu)
     let currentCharacter = $derived(DBState.db.characters[$selectedCharID])
+    let licensed = $derived(currentCharacter?.type === 'character' ? (currentCharacter as character).license : '')
 
     function commitCharacterName(): void {
         const character = DBState.db.characters[$selectedCharID]
@@ -162,7 +163,6 @@ import ShButton from "../UI/GUI/ShButton.svelte";
     let assetFileExtensions:Record<string, string> = $state({})
     let assetFilePath:Record<string, string> = $state({})
     const loadingAssetPreviews = new Set<string>()
-    let licensed = $state('')
 
     // Character Assistant links: reveal a field or an alternate greeting once
     // its tab has rendered, then take the request so the assistant knows.
@@ -263,10 +263,6 @@ import ShButton from "../UI/GUI/ShButton.svelte";
         }
     });
 
-    $effect.pre(() => {
-        if (!currentCharacter) return
-        licensed = (currentCharacter.type === 'character') ? (currentCharacter as character).license : ''
-    });
     $effect.pre(() => {
         if (!currentCharacter) return
         if (currentCharacter.ttsMode === 'novelai' && (currentCharacter as character).naittsConfig === undefined) {
