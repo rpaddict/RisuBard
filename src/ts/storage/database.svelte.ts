@@ -1,5 +1,6 @@
 import { fastSnapshot } from '../gui/fastSnapshot.svelte';
 import { invalidateCharacterSnapshotCache, invalidateModuleSnapshotCache } from '../plugins/apiV3/pluginSnapshotCache.svelte';
+import { invalidateAssetArrayIndex, registerRawDatabaseAssets } from '../parser/assetIndex';
 import { get } from 'svelte/store';
 import type { ChatScriptstateCheckpoint, StoredSwipeScriptstateCheckpoint } from '../chatScriptstateCheckpoint';
 import type { TagAutocompleteSettings } from '../tagAutocomplete/settings';
@@ -1171,6 +1172,7 @@ export function setDatabase(data:Database){
 export function setDatabaseLite(data:Database){
     invalidateModuleSnapshotCache()
     invalidateCharacterSnapshotCache()
+    registerRawDatabaseAssets(data)
     DBState.db = data
 }
 
@@ -1193,7 +1195,10 @@ export function setCurrentCharacter(char:character){
     if(!DBState.db.characters){
         DBState.db.characters = []
     }
-    invalidateCharacterSnapshotCache(DBState.db.characters[get(selectedCharID)])
+    const prev = DBState.db.characters[get(selectedCharID)]
+    invalidateCharacterSnapshotCache(prev)
+    if (prev?.chaId) invalidateAssetArrayIndex(prev.additionalAssets, `char:${prev.chaId}`)
+    if (char?.chaId) invalidateAssetArrayIndex(char.additionalAssets, `char:${char.chaId}`)
     DBState.db.characters[get(selectedCharID)] = char
 }
 
@@ -1210,7 +1215,10 @@ export function setCharacterByIndex(index:number,char:character){
     if(!DBState.db.characters){
         DBState.db.characters = []
     }
-    invalidateCharacterSnapshotCache(DBState.db.characters[index])
+    const prev = DBState.db.characters[index]
+    invalidateCharacterSnapshotCache(prev)
+    if (prev?.chaId) invalidateAssetArrayIndex(prev.additionalAssets, `char:${prev.chaId}`)
+    if (char?.chaId) invalidateAssetArrayIndex(char.additionalAssets, `char:${char.chaId}`)
     DBState.db.characters[index] = char
 }
 

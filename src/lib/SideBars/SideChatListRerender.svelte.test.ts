@@ -136,6 +136,7 @@ vi.mock('src/ts/risubard/chatPreview', () => ({
 }))
 vi.mock('src/ts/personaScopes', () => ({
     getEffectivePersona: () => null,
+    resolveNewChatPersonaName: () => '타쿠미',
     resolvePersonaById: () => null,
 }))
 vi.mock('./Toggles.svelte', () => ({ default: () => {} }))
@@ -244,9 +245,14 @@ describe('SideChatList avoids unnecessary chat/Lua UI redraws', () => {
 
         document.querySelector<HTMLButtonElement>('[data-sidebar-new-chat]')!.click()
         await tick()
+        expect(chara.chats[0].name).toBe('타쿠미 1')
         expect(mocks.changeChatTo).toHaveBeenCalledOnce()
         expect(mocks.changeChatTo).toHaveBeenCalledWith(0)
         expect(get(ReloadGUIPointer)).toBe(0)
+
+        document.querySelector<HTMLButtonElement>('[data-sidebar-new-chat]')!.click()
+        await tick()
+        expect(chara.chats[0].name).toBe('타쿠미 2')
     })
 
     test('opens the header share flyout menu and triggers current export, all export, import, and merge actions', async () => {

@@ -1102,7 +1102,24 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
     })).concat(getModuleTriggers({ character: char, chat: sourceChat }))
     const db = getDatabase()
     const defaultVariables = parseKeyValue(char.defaultVariables).concat(parseKeyValue(db.templateDefaultVariables))
-    let chat = arg.displayMode ? arg.chat : safeStructuredClone(sourceChat)
+    // Shallow-copy chat + scriptstate and clone chat.message lazily on the first message mutation,
+    // avoiding a full deep clone of long message histories on every button click.
+    let chat: Chat = arg.displayMode
+        ? arg.chat
+        : {
+            ...sourceChat,
+            scriptstate: sourceChat.scriptstate ? { ...sourceChat.scriptstate } : {},
+        }
+    let chatMessagesCloned = false
+    function ensureMutableChatMessages(): Chat['message'] {
+        if (!arg.displayMode && !chatMessagesCloned) {
+            chat.message = safeStructuredClone(chat.message ?? [])
+            chatMessagesCloned = true
+        } else {
+            chat.message = chat.message ?? []
+        }
+        return chat.message
+    }
     
     const previousTriggerId = get(CurrentTriggerIdStore)
     const shouldSetTriggerId = !arg.displayMode && mode !== 'display'
@@ -1422,15 +1439,16 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
                 case 'impersonate':{
                     const effectValue = risuChatParser(effect.value,{chara:char})
                     if(effect.role === 'user'){
-                        chat.message.push({role: 'user', data: effectValue})
+                        ensureMutableChatMessages().push({role: 'user', data: effectValue})
                     }
                     else if(effect.role === 'char'){
-                        chat.message.push({role: 'char', data: effectValue})
+                        ensureMutableChatMessages().push({role: 'char', data: effectValue})
                     }
                     break
                 }
                 case 'command':{
                     const effectValue = risuChatParser(effect.value,{chara:char})
+                    ensureMutableChatMessages()
                     await processMultiCommand(effectValue, { character: char, chat })
                     break
                 }
@@ -1452,6 +1470,9 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
                         if(r){
                             additonalSysPrompt = r.additonalSysPrompt
                             chat = r.chat
+                            if (chat.message !== sourceChat.message) {
+                                chatMessagesCloned = true
+                            }
                             stopSending = r.stopSending
                         }
                     }
@@ -1460,14 +1481,15 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
                 case 'cutchat':{
                     const start = Number(risuChatParser(effect.start,{chara:char}))
                     const end = Number(risuChatParser(effect.end,{chara:char}))
-                    chat.message = chat.message.slice(start,end)
+                    chat.message = ensureMutableChatMessages().slice(start,end)
                     break
                 }
                 case 'modifychat':{
                     const index = Number(risuChatParser(effect.index,{chara:char}))
                     const value = risuChatParser(effect.value,{chara:char})
-                    if(chat.message[index]){
-                        chat.message[index].data = value
+                    const messages = ensureMutableChatMessages()
+                    if(messages[index]){
+                        messages[index].data = value
                     }
                     break
                 }
@@ -1611,6 +1633,7 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
                         engineKey: buildTriggerEngineKey(engineSlotMode, trigger, luaSlotIndex),
                         setVar: setVar,
                         getVar: getVar,
+                        ensureMutableMessages: ensureMutableChatMessages,
                         char: char,
                         chat: chat,
                         moduleId: trigger.moduleId,
@@ -1880,21 +1903,23 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
                 case 'v2CutChat':{
                     let start = effect.startType === 'value' ? Number(risuChatParser(effect.start,{chara:char})) : Number(getVar(risuChatParser(effect.start,{chara:char})))
                     let end = effect.endType === 'value' ? Number(risuChatParser(effect.end,{chara:char})) : Number(getVar(risuChatParser(effect.end,{chara:char})))
+                    const messages = ensureMutableChatMessages()
                     if(isNaN(start)){
                         start = 0
                     }
                     if(isNaN(end)){
-                        end = chat.message.length
+                        end = messages.length
                     }
                     
-                    chat.message = chat.message.slice(start,end)
+                    chat.message = messages.slice(start,end)
                     break
                 }
                 case 'v2ModifyChat':{
                     let index = effect.indexType === 'value' ? Number(risuChatParser(effect.index,{chara:char})) : Number(getVar(risuChatParser(effect.index,{chara:char})))
                     let value = effect.valueType === 'value' ? risuChatParser(effect.value,{chara:char}) : getVar(risuChatParser(effect.value,{chara:char}))
-                    if(chat.message[index]){
-                        chat.message[index].data = value
+                    const messages = ensureMutableChatMessages()
+                    if(messages[index]){
+                        messages[index].data = value
                     }
                     break
                 }
@@ -1906,15 +1931,16 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
                 case 'v2Impersonate':{
                     let value = effect.valueType === 'value' ? risuChatParser(effect.value,{chara:char}) : getVar(risuChatParser(effect.value,{chara:char}))
                     if(effect.role === 'user'){
-                        chat.message.push({role: 'user', data: value})
+                        ensureMutableChatMessages().push({role: 'user', data: value})
                     }
                     else if(effect.role === 'char'){
-                        chat.message.push({role: 'char', data: value})
+                        ensureMutableChatMessages().push({role: 'char', data: value})
                     }
                     break
                 }
                 case 'v2Command':{
                     let value = effect.valueType === 'value' ? risuChatParser(effect.value,{chara:char}) : getVar(risuChatParser(effect.value,{chara:char}))
+                    ensureMutableChatMessages()
                     await processMultiCommand(value, { character: char, chat })
                     break
                 }

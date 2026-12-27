@@ -14,14 +14,16 @@ vi.mock('../../stores.svelte', () => ({
 }) as any)
 vi.mock('../../globalApi.svelte', () => ({
     aiWatermarkingLawApplies: () => false,
-    getFileSrc: () => Promise.resolve(''),
+    getFileSrc: vi.fn(async (loc: string) => `/async/${loc}`),
+    getFileSrcSync: vi.fn((loc: string) => (globalThis as any).__NODE__ ? `/api/asset/${Buffer.from(loc, 'utf-8').toString('hex')}` : null),
 }) as any)
 vi.mock('../../process/modules', () => ({
     getModuleAssets: () => [],
+    getModuleAssetSources: () => [],
     getModuleLorebooks: () => [],
     getModules: () => [],
 }) as any)
-vi.mock('../../process/scripts', () => ({ processScriptFull: () => '' }) as any)
+vi.mock('../../process/scripts', () => ({ processScriptFull: vi.fn(async (_c: any, data: string) => ({ data, emoChanged: false })) }) as any)
 vi.mock('../chatVar.svelte', () => ({
     getChatVar: () => '', setChatVar: () => {}, getGlobalChatVar: () => '',
 }) as any)
@@ -35,7 +37,7 @@ vi.mock('../../model/modellist', () => ({ getModelInfo: () => undefined }) as an
 vi.mock('../../cbs', () => ({ registerCBS: () => {} }) as any)
 vi.mock('src/lang', () => ({ language: {} }))
 
-import { trimMarkdown } from '../parser.svelte'
+import { invalidateAssetsCache, ParseMarkdown, resetAssetsCache, trimMarkdown } from '../parser.svelte'
 
 const encodedStyle = (css: string) => `<risu-style>${Buffer.from(css).toString('hex')}</risu-style>`
 
@@ -95,5 +97,51 @@ describe('trimMarkdown Risu style decoding', () => {
 
         expect(first).toBe(second)
         expect(first).toContain('.chattext .x-risu-calendar-panel .x-risu-day{color:#383d3c;border-radius:12px;}')
+    })
+
+    test('ParseMarkdown uses ephemeral style tokens for back mode and keeps hex for notrim mode', async () => {
+        const css = '.hero-card{color:#fff;background:#111;}'
+        const backOutput = await ParseMarkdown(`<style>${css}</style>`, null, 'back')
+        expect(backOutput).toContain('<style>.chattext .x-risu-hero-card{color:#fff;background:#111;}</style>')
+        expect(backOutput).not.toContain('risu-style')
+
+        const notrimOutput = await ParseMarkdown(`<style>${css}</style>`, null, 'notrim')
+        expect(notrimOutput).toContain(`<risu-style>${Buffer.from(css).toString('hex')}</risu-style>`)
+        expect(trimMarkdown(notrimOutput)).toContain('.chattext .x-risu-hero-card{color:#fff;background:#111;}')
+    })
+
+    test('ParseMarkdown resolves {{raw::...}} synchronously in Node mode and reflects asset rename after invalidation', async () => {
+        const prevNode = (globalThis as any).__NODE__
+        ;(globalThis as any).__NODE__ = true
+        try {
+            const charAssets: [string, string, string][] = [['Hero_Idle', 'assets/hero_idle.webp', 'webp']]
+            const char = {
+                type: 'character',
+                chaId: 'test-char-node',
+                additionalAssets: charAssets,
+                emotionImages: [],
+                customscript: [],
+                triggerscript: [],
+                chats: [],
+                chatPage: 0,
+            } as any
+            resetAssetsCache(charAssets, [], [], char.chaId)
+
+            const before = await ParseMarkdown('img={{raw::Hero_Idle}}', char, 'back')
+            const expectedHex = Buffer.from('assets/hero_idle.webp', 'utf-8').toString('hex')
+            expect(before).toContain(`/api/asset/${expectedHex}`)
+
+            // Simulate CharConfig in-place rename + cache invalidation
+            charAssets[0][0] = 'Hero_Victory'
+            invalidateAssetsCache(charAssets, `char:${char.chaId}`)
+
+            const afterOldName = await ParseMarkdown('img={{raw::Hero_Idle}}', char, 'back')
+            expect(afterOldName).not.toContain(expectedHex)
+
+            const afterNewName = await ParseMarkdown('img={{raw::Hero_Victory}}', char, 'back')
+            expect(afterNewName).toContain(`/api/asset/${expectedHex}`)
+        } finally {
+            ;(globalThis as any).__NODE__ = prevNode
+        }
     })
 })

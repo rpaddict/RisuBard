@@ -6,14 +6,15 @@ import { captureGenerationTarget, createGenerationScope } from 'src/ts/process/g
 import { mergeTriggerChat } from './triggerResultMerge'
 
 function loadTriggerHandlers(deps: Record<string, unknown>) {
+    const resolvedDeps = { triggerSourceDepth: 0, ...deps }
     const source = readFileSync('src/lib/ChatScreens/Chat.svelte', 'utf8')
     const start = source.indexOf('async function activateButtonTrigger')
     const end = source.indexOf('</script>', start)
     const code = ts.transpileModule(source.slice(start, end), {
         compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText
-    return new Function(...Object.keys(deps), `${code}; return { activateButtonTrigger, handleFormTriggerWithin }`)(
-        ...Object.values(deps)
+    return new Function(...Object.keys(resolvedDeps), `${code}; return { activateButtonTrigger, handleFormTriggerWithin }`)(
+        ...Object.values(resolvedDeps)
     ) as {
         activateButtonTrigger: (origin: { getAttribute(name: string): string | null }) => Promise<void>
         handleFormTriggerWithin: (event: SubmitEvent) => Promise<void>

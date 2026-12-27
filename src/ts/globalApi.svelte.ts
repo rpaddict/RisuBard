@@ -40,7 +40,7 @@ import { collectDatabaseAssetReferences } from './storage/assetRefs'
 import { claimSaveDbRuntime } from './storage/saveDbRuntime'
 import { createCanonicalSaveConflict } from './storage/canonicalSaveConflict'
 import { createSessionHandoff } from './storage/sessionHandoff'
-import { hasDisplayNameCollision } from './displayName'
+import { createIncrementedCopyDisplayName, hasDisplayNameCollision } from './displayName'
 import { applyLiveFileSnapshot, createLiveFileRefresh, createLiveFileSignalRefresh, type LiveFileConflict, type LiveChatMetadataBaseline, type LiveFileSnapshot } from './storage/liveFileSync'
 import { requestExternalChangeDecision, closeExternalChangeReview, dismissExternalChangeReview, externalChangeReview } from './storage/externalChangeReview.svelte'
 import { reloadWithoutUnloadPrompt } from '../preload'
@@ -60,11 +60,30 @@ export const liveFileConflictRecovery: { time: string, conflicts: LiveFileConfli
 import { downloadFile } from './downloadFile'
 export { downloadFile }
 
-let fileCache: {
-    origin: string[], res: (Uint8Array | 'loading' | 'done')[]
-} = {
-    origin: [],
-    res: []
+const swFileSrcCache = new Map<string, string | Promise<string>>()
+const dataUrlFileCache = new Map<string, string | Promise<string>>()
+const nodeFileSrcCache = new Map<string, string>()
+
+export function clearFileSrcCaches() {
+    swFileSrcCache.clear()
+    dataUrlFileCache.clear()
+    nodeFileSrcCache.clear()
+}
+
+/**
+ * Synchronous URL lookup for Node server mode (`__NODE__`).
+ * Returns null in non-Node environments where async storage/SW lookup is required.
+ */
+export function getFileSrcSync(loc: string): string | null {
+    if (!(globalThis as any).__NODE__) {
+        return null
+    }
+    let cached = nodeFileSrcCache.get(loc)
+    if (cached === undefined) {
+        cached = `/api/asset/${Buffer.from(loc, 'utf-8').toString('hex')}`
+        nodeFileSrcCache.set(loc, cached)
+    }
+    return cached
 }
 
 let pathCache: { [key: string]: string } = {}
@@ -105,67 +124,56 @@ export async function getFileSrc(loc: string) {
     // NodeOnly: return a direct server URL instead of fetching + base64-encoding.
     // The browser will cache the response using HTTP Cache-Control headers,
     // so repeated renders (sidebar, chat) cost zero network after first load.
-    if ((globalThis as any).__NODE__) {
-        return `/api/asset/${Buffer.from(loc, 'utf-8').toString('hex')}`
+    const syncSrc = getFileSrcSync(loc)
+    if (syncSrc !== null) {
+        return syncSrc
     }
     try {
         if (usingSw) {
+            const cached = swFileSrcCache.get(loc)
+            if (cached !== undefined) {
+                return await cached
+            }
             const encoded = Buffer.from(loc, 'utf-8').toString('hex')
-            let ind = fileCache.origin.indexOf(loc)
-            if (ind === -1) {
-                ind = fileCache.origin.length
-                fileCache.origin.push(loc)
-                fileCache.res.push('loading')
+            const pending = (async () => {
                 try {
                     const hasCache: boolean = (await (await fetch("/sw/check/" + encoded)).json()).able
-                    if (hasCache) {
-                        fileCache.res[ind] = 'done'
-                        return "/sw/img/" + encoded
-                    }
-                    else {
+                    if (!hasCache) {
                         const f: Uint8Array = await forageStorage.getItem(loc) as unknown as Uint8Array
                         await fetch("/sw/register/" + encoded, {
                             method: "POST",
                             body: f as any
                         })
-                        fileCache.res[ind] = 'done'
-                        await sleep(10)
                     }
-                    return "/sw/img/" + encoded
+                    const url = "/sw/img/" + encoded
+                    swFileSrcCache.set(loc, url)
+                    return url
                 } catch (error) {
-
+                    swFileSrcCache.delete(loc)
+                    throw error
                 }
-            }
-            else {
-                const f = fileCache.res[ind]
-                if (f === 'loading') {
-                    while (fileCache.res[ind] === 'loading') {
-                        await sleep(10)
-                    }
-                }
-                return "/sw/img/" + encoded
-            }
+            })()
+            swFileSrcCache.set(loc, pending)
+            return await pending
         }
         else {
-            let ind = fileCache.origin.indexOf(loc)
-            if (ind === -1) {
-                ind = fileCache.origin.length
-                fileCache.origin.push(loc)
-                fileCache.res.push('loading')
-                const f: Uint8Array = await forageStorage.getItem(loc) as unknown as Uint8Array
-                fileCache.res[ind] = f
-                return `data:image/png;base64,${Buffer.from(f).toString('base64')}`
+            const cached = dataUrlFileCache.get(loc)
+            if (cached !== undefined) {
+                return await cached
             }
-            else {
-                const f = fileCache.res[ind]
-                if (f === 'loading') {
-                    while (fileCache.res[ind] === 'loading') {
-                        await sleep(10)
-                    }
-                    return `data:image/png;base64,${Buffer.from(fileCache.res[ind]).toString('base64')}`
+            const pending = (async () => {
+                try {
+                    const f: Uint8Array = await forageStorage.getItem(loc) as unknown as Uint8Array
+                    const dataUrl = `data:image/png;base64,${Buffer.from(f).toString('base64')}`
+                    dataUrlFileCache.set(loc, dataUrl)
+                    return dataUrl
+                } catch (error) {
+                    dataUrlFileCache.delete(loc)
+                    throw error
                 }
-                return `data:image/png;base64,${Buffer.from(f).toString('base64')}`
-            }
+            })()
+            dataUrlFileCache.set(loc, pending)
+            return await pending
         }
     } catch (error) {
         console.error(error)
@@ -3510,12 +3518,16 @@ export function changeChatTo(IdOrIndex: string | number) {
     ReloadGUIPointer.set(Math.random())
 }
 
-export function createChatCopyName(originalName: string,type:'Copy'|'Branch'): string {
+export function createChatCopyName(originalName: string, type: 'Copy' | 'Branch'): string {
+    const char = getCurrentCharacter()
+    const existing = char?.chats ?? []
+    if (type === 'Copy') {
+        return createIncrementedCopyDisplayName(originalName, existing)
+    }
     let name = originalName.replaceAll(/\(((Copy|Branch)( \d+)?)\)$/g, '').trim()
     let copyIndex = 1
     let newName = `${name} (${type})`
-    const char = getCurrentCharacter()
-    while (hasDisplayNameCollision(newName, char.chats)) {
+    while (hasDisplayNameCollision(newName, existing)) {
         copyIndex++
         newName = `${name} (${type} ${copyIndex})`
     }

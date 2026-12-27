@@ -1716,6 +1716,7 @@
 {#if personaBuilderTarget}
     <PersonaBuilder
         bind:open={personaBuilderOpen}
+        personaId={personaBuilderTarget.id}
         personaName={personaBuilderTarget.name}
         currentDescription={personaBuilderTarget.personaPrompt}
         onCopyDraft={copyPersonaBuilderDraft}

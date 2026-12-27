@@ -1,13 +1,11 @@
 <script lang="ts">
-    import isEqual from "lodash/isEqual"
     import { DBState } from 'src/ts/stores.svelte'
     import { sleep } from "src/ts/util"
     import { alertError } from "../../ts/alert"
-    import { addMetadataToElement, getDistance, ParseMarkdown, postTranslationParse, resolveInlayPlaceholders, trimMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
+    import { addMetadataToElement, getActiveAssetIndex, getDistance, ParseMarkdown, postTranslationParse, resolveInlayPlaceholders, trimMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
     import { getLLMCache, translateHTML } from "../../ts/translator/translator"
-    import { getModuleAssets } from "src/ts/process/modules";
     import { getCurrentCharacter } from "src/ts/storage/database.svelte";
-    import { getFileSrc } from "src/ts/globalApi.svelte";
+    import { getFileSrc, getFileSrcSync } from "src/ts/globalApi.svelte";
     import { clearGenericChatImageStyles, isFirstMessageStudioManagedImage } from './chatImageHandling'
     import { retainedChatHtml } from './retainedChatHtml'
     import { inlayImageControls } from './inlayImageControls'
@@ -50,8 +48,15 @@
 
     // svelte-ignore non_reactive_update
     let lastParsed = ''
-    let lastCharArg:string|simpleCharacterArgument = null
+    let lastCharId: string | null = null
     let lastChatId = -10
+
+    const INITIAL_PENDING_HTML = '<div data-chat-initial-loading style="display:flex;align-items:center;gap:0.5rem;padding:0.5rem 0;opacity:0.45;pointer-events:none;" aria-busy="true"><span style="display:inline-block;width:0.75rem;height:0.75rem;border-radius:9999px;border:2px solid currentColor;border-top-color:transparent;animation:spin 0.9s linear infinite;"></span><span style="display:inline-block;height:0.65rem;width:6rem;border-radius:9999px;background:currentColor;opacity:0.35;"></span></div>'
+
+    const getCharArgId = (arg: string | simpleCharacterArgument | null | undefined): string => {
+        if (!arg) return ''
+        return typeof arg === 'string' ? arg : (arg.chaId ?? '')
+    }
 
     function getCbsCondition(){
         try{
@@ -78,9 +83,10 @@
         let lastParsedQueue = ''
         let mode = 'notrim' as const
         try {
-            if((!isEqual(lastCharArg, charArg)) || (chatID !== lastChatId)){
+            const nextCharId = getCharArgId(charArg)
+            if(lastCharId === null || lastCharId !== nextCharId || chatID !== lastChatId){
                 lastParsedQueue = ''
-                lastCharArg = charArg
+                lastCharId = nextCharId
                 lastChatId = chatID
                 let translateText = false
                 try {
@@ -131,7 +137,7 @@
                     translating = false
                     const marked = await ParseMarkdown(data, charArg, mode, chatID, getCbsCondition())
                     lastParsedQueue = marked
-                    lastCharArg = charArg
+                    lastCharId = nextCharId
                     transResult = marked
                 }
                 else if(!DBState.db.legacyTranslation){
@@ -140,7 +146,7 @@
                     const translated = await postTranslationParse(await translateHTML(marked, false, charArg, chatID, retranslate))
                     translating = false
                     lastParsedQueue = translated
-                    lastCharArg = charArg
+                    lastCharId = nextCharId
                     transResult = translated
                 }
                 else{
@@ -149,7 +155,7 @@
                     const translated = await translateHTML(marked, false, charArg, chatID, retranslate)
                     translating = false
                     lastParsedQueue = translated
-                    lastCharArg = charArg
+                    lastCharId = nextCharId
                     transResult = translated
                 }
 
@@ -164,7 +170,7 @@
                 const marked = await ParseMarkdown(data, charArg, mode, chatID, getCbsCondition())
                 debugTiming.render(idx, performance.now() - timingStart)
                 lastParsedQueue = marked
-                lastCharArg = charArg
+                lastCharId = nextCharId
                 return marked
             }   
         } catch (error) {
@@ -195,20 +201,12 @@
         if (imgs.length > 0) {
             const currentCharacter = getCurrentCharacter()
             const styl = currentCharacter.prebuiltAssetStyle
-            const assets = getModuleAssets().concat(currentCharacter.additionalAssets ?? [])
-            const normalizedAssets = assets.map((asset) => {
-                return {
-                    name: asset[0].toLocaleLowerCase(),
-                    path: asset[1]
-                }
-            })
-            const exactAssets = new Map(normalizedAssets.map((asset) => [asset.name, asset.path]))
+            const assetIndex = getActiveAssetIndex(currentCharacter)
 
             imgs.forEach(async (img) => {
                 const studioManagedImage = isFirstMessageStudioManagedImage(img)
                 if (studioManagedImage) clearGenericChatImageStyles(img)
-                const name = img.getAttribute('src')?.toLocaleLowerCase() || ''
-                console.log(name)
+                const name = img.getAttribute('src')?.toLowerCase() || ''
 
                 if(
                     name.length > 200 ||
@@ -218,14 +216,14 @@
                     return
                 }
                 
-                const foundAsset = exactAssets.get(name)
-                console.log('Checking image:', name, 'Assets:', assets)
+                const foundAsset = assetIndex.getLastWinningPath(name)
                 if(foundAsset){
                     if (!studioManagedImage) {
                         img.classList.add('root-loaded-image')
                         img.classList.add('root-loaded-image-' + styl)
                     }
-                    img.src = await getFileSrc(foundAsset)
+                    const syncUrl = typeof getFileSrcSync === 'function' ? getFileSrcSync(foundAsset) : null
+                    img.src = syncUrl ?? await getFileSrc(foundAsset)
                     return
                 }
 
@@ -237,10 +235,7 @@
                 const prefix = prefixLoc > 0 ? name.substring(0, prefixLoc) : ''
                 let currentDistance = 1000
                 let currentFound = ''
-                for(const asset of normalizedAssets){
-                    if(!asset.name.startsWith(prefix)){
-                        continue
-                    }
+                for(const asset of assetIndex.iterPrefixEntries(prefix)){
                     const distance = getDistance(name, asset.name)
                     if(distance < currentDistance){
                         currentDistance = distance
@@ -248,8 +243,9 @@
                     }
                 }
                 if(currentFound){
-                    const got = await getFileSrc(currentFound)
-                    const name2 = img.getAttribute('src')?.toLocaleLowerCase() || ''
+                    const syncUrl = typeof getFileSrcSync === 'function' ? getFileSrcSync(currentFound) : null
+                    const got = syncUrl ?? await getFileSrc(currentFound)
+                    const name2 = img.getAttribute('src')?.toLowerCase() || ''
                     if(name === name2){
                         img.setAttribute('src', got)
                     }
@@ -286,6 +282,8 @@
         format: (html) => addMetadataToElement(trimMarkdown(html), modelShortName),
         onRender: onHtmlRendered,
         pendingHtml: (translated || retranslate) && DBState.db.showTranslationLoading ? lastParsed : undefined,
+        initialPendingHtml: INITIAL_PENDING_HTML,
+        initialPendingDelayMs: 150,
     }}></span>
 {/if}
 

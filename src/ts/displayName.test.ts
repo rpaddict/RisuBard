@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'vitest'
-import { createUniqueDisplayName, normalizeDisplayName } from './displayName'
+import {
+    createIncrementedCopyDisplayName,
+    createNumberedDisplayName,
+    createUniqueDisplayName,
+    normalizeDisplayName,
+} from './displayName'
 
 describe('display names', () => {
     test('detects equivalent whitespace, case, and unicode names as collisions', () => {
@@ -23,5 +28,25 @@ describe('display names', () => {
 
     test('preserves a non-colliding display name exactly', () => {
         expect(createUniqueDisplayName('Tanya - imported', ['Tanya'])).toBe('Tanya - imported')
+    })
+
+    test('numbers new chat names from the persona name sequentially', () => {
+        expect(createNumberedDisplayName('타쿠미', [])).toBe('타쿠미 1')
+        expect(createNumberedDisplayName('타쿠미', [{ name: '타쿠미 1' }])).toBe('타쿠미 2')
+        expect(createNumberedDisplayName('타쿠미', ['타쿠미 1', '타쿠미 2'])).toBe('타쿠미 3')
+        expect(createNumberedDisplayName('  Tanya  ', ['tanya 1'])).toBe('Tanya 2')
+        expect(createNumberedDisplayName('   ', [])).toBe('New Chat 1')
+    })
+
+    test('increments or appends trailing numbers when copying chats without adding Copy', () => {
+        expect(createIncrementedCopyDisplayName('타쿠미 1', ['타쿠미 1'])).toBe('타쿠미 2')
+        expect(createIncrementedCopyDisplayName('타쿠미 1', ['타쿠미 1', '타쿠미 2'])).toBe('타쿠미 3')
+        expect(createIncrementedCopyDisplayName('타쿠미 3', ['타쿠미 3'])).toBe('타쿠미 4')
+        expect(createIncrementedCopyDisplayName('타쿠미', ['타쿠미'])).toBe('타쿠미 2')
+        expect(createIncrementedCopyDisplayName('타쿠미', ['타쿠미', '타쿠미 2'])).toBe('타쿠미 3')
+        expect(createIncrementedCopyDisplayName('타쿠미 1 (Copy)', ['타쿠미 1', '타쿠미 1 (Copy)'])).toBe('타쿠미 2')
+        expect(createIncrementedCopyDisplayName('타쿠미 (Copy 2)', ['타쿠미', '타쿠미 2'])).toBe('타쿠미 3')
+        expect(createIncrementedCopyDisplayName('2026', ['2026'])).toBe('2026 2')
+        expect(createIncrementedCopyDisplayName('타쿠미 1 (Branch)', ['타쿠미 1 (Branch)'])).toBe('타쿠미 1 (Branch) 2')
     })
 })

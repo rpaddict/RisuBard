@@ -8,16 +8,19 @@ import {
     buildPersonaKeywordSheet,
     createEmptyPersonaKeywordState,
     getPersonaKeywordCounts,
+    getSelectedKeywordCategories,
     getSelectedKeywordChips,
     mergePersonaKeywordSheet,
     randomizePersonaKeywords,
     removePersonaKeywordChip,
+    sanitizePersonaKeywordState,
     toggleAppearanceOption,
     toggleDriveOption,
     toggleNuanceOption,
     toggleSpectrumLevel,
     toggleSpeechRegister,
     toggleSpeechStyle,
+    updateKeywordRefinementInstruction,
 } from './personaKeywordBuilder'
 
 describe('personaKeywordBuilder', () => {
@@ -151,5 +154,71 @@ describe('personaKeywordBuilder', () => {
         expect(PERSONA_KEYWORD_ARCHETYPES).toHaveLength(8)
         expect(buildPersonaKeywordRefinementInstruction('ko')).toContain('키워드')
         expect(buildPersonaKeywordRefinementInstruction('en')).toContain('keyword')
+    })
+
+    test('generates surgical preserve-mode refinement instructions listing only selected categories', () => {
+        let state = createEmptyPersonaKeywordState('ko')
+        state = toggleAppearanceOption(state, 'gender', 'male')
+        state = toggleAppearanceOption(state, 'build', 'tall')
+        state = toggleAppearanceOption(state, 'hairColor', 'brown-hair')
+        const categories = getSelectedKeywordCategories(state)
+        expect(categories).toEqual(['appearance'])
+
+        const sheet = buildPersonaKeywordSheet(state)
+        const koInstruction = buildPersonaKeywordRefinementInstruction('ko', {
+            mode: 'preserve',
+            sheet,
+            selectedCategories: categories,
+        })
+        expect(koInstruction).toContain('선택한 항목(외형)만')
+        expect(koInstruction).toContain('성격, 행동 원리, 빈틈과 양면성, 말투')
+        expect(koInstruction).toContain('[반영할 키워드]')
+        expect(koInstruction).toContain(sheet)
+
+        const enInstruction = buildPersonaKeywordRefinementInstruction('en', {
+            mode: 'preserve',
+            sheet: '- Appearance: male, tall, brown hair',
+            selectedCategories: categories,
+        })
+        expect(enInstruction).toContain('only the selected sections (Appearance)')
+        expect(enInstruction).toContain('[Keywords to Apply]')
+    })
+
+    test('updates auto-generated keyword instructions without losing custom user notes', () => {
+        const auto1 = '[반영할 키워드]\n- 외형: 흑발'
+        const auto2 = '[반영할 키워드]\n- 외형: 갈발'
+        expect(updateKeywordRefinementInstruction('', auto1, '')).toBe(auto1)
+        expect(updateKeywordRefinementInstruction(auto1, auto2, auto1)).toBe(auto2)
+        expect(updateKeywordRefinementInstruction(`키는 182cm로 맞춰 줘\n\n${auto1}`, auto2, auto1))
+            .toBe(`키는 182cm로 맞춰 줘\n\n${auto2}`)
+    })
+
+    test('sanitizes persisted keyword builder state safely against invalid or unknown ids', () => {
+        const sanitized = sanitizePersonaKeywordState({
+            outputLang: 'en',
+            activeArchetypeId: 'not-real',
+            spectrum: { energy: 2, judgment: 99 },
+            drives: { motivation: ['loyalty', 'bogus'] },
+            nuances: ['gentle', 'unknown'],
+            speechRegister: 'polite',
+            speechStyles: ['soft', 'bad'],
+            appearanceSingle: { gender: 'male', hairColor: 'rainbow' },
+            appearanceMulti: { build: ['tall', 'giant'] },
+            customAppearance: 'scar',
+            customTrait: 'coffee lover',
+        }, 'ko')
+        expect(sanitized.outputLang).toBe('en')
+        expect(sanitized.activeArchetypeId).toBe('')
+        expect(sanitized.spectrum.energy).toBe(2)
+        expect(sanitized.spectrum.judgment).toBe(0)
+        expect(sanitized.drives.motivation).toEqual(['loyalty'])
+        expect(sanitized.nuances).toEqual(['gentle'])
+        expect(sanitized.speechRegister).toBe('polite')
+        expect(sanitized.speechStyles).toEqual(['soft'])
+        expect(sanitized.appearanceSingle.gender).toBe('male')
+        expect(sanitized.appearanceSingle.hairColor).toBe('')
+        expect(sanitized.appearanceMulti.build).toEqual(['tall'])
+        expect(sanitized.customAppearance).toBe('scar')
+        expect(sanitized.customTrait).toBe('coffee lover')
     })
 })

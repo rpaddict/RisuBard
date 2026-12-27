@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { atomicWriteFile, atomicWriteJson, readVerifiedJson, resolveInside, commitTransaction, recoverTransactions } = require('./file-store.cjs');
@@ -14,6 +15,7 @@ const MODULE_OWNER = id => `module:${id}`;
 const { reportImportProgress } = require('./import-progress.cjs');
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+const hashAsync = async value => Buffer.from(await crypto.webcrypto.subtle.digest('SHA-256', value)).toString('hex');
 const validFilename = value => typeof value === 'string' && value.length > 0 && sanitizeSegment(value) === value;
 // Coarse filesystems (FAT/exFAT) keep 2-second timestamps. A file changed this
 // recently can be edited again without a visible stat change, so it is hashed again.
@@ -461,6 +463,36 @@ function createCharacterAssets({ dataRoot, sourceSize, readOriginal, sourceVersi
             return value;
         } finally { fs.closeSync(fd); }
     }
+    async function readVerifiedAsync(entry) {
+        const stampKey = `${entry.hash}\0${entry.target}`;
+        const stamp = stamps.get(stampKey);
+        const handle = await fsp.open(entry.target, 'r');
+        try {
+            const before = await handle.stat({ bigint: true });
+            if (!before.isFile() || before.size !== BigInt(entry.size)) throw new Error('Invalid replica size');
+            const signature = fileSignature(before);
+            if (stamp?.rejected === signature) throw new Error('Replica content differs');
+            const value = Buffer.allocUnsafe(entry.size);
+            let offset = 0;
+            while (offset < value.length) {
+                const { bytesRead } = await handle.read(value, offset, value.length - offset, offset);
+                if (bytesRead === 0) throw new Error('Replica truncated during read');
+                offset += bytesRead;
+            }
+            if (fileSignature(await handle.stat({ bigint: true })) !== signature) throw new Error('Replica changed during read');
+            if (stamp?.signature === signature && stamp.trusted) return value;
+            if ((await fsp.lstat(entry.target)).isSymbolicLink()) throw new Error('Asset path uses a symbolic link');
+            if (await hashAsync(value) !== entry.hash) {
+                stamps.set(stampKey, { rejected: signature });
+                counters.rejected++;
+                throw new Error('Replica content differs');
+            }
+            counters.verified++;
+            const changedAt = Math.max(Number(before.mtimeMs), Number(before.ctimeMs));
+            stamps.set(stampKey, { signature, trusted: Date.now() - changedAt > RACY_STAMP_MS });
+            return value;
+        } finally { await handle.close(); }
+    }
     function read(key, currentEntry) {
         try {
             if (directories.snapshot() !== routeMapping) rebuild();
@@ -482,6 +514,28 @@ function createCharacterAssets({ dataRoot, sourceSize, readOriginal, sourceVersi
             if (entry.hash !== currentEntry.object || entry.size !== currentEntry.size) throw new Error('Stale replica');
             // SHA-256 verification belongs to migration/revalidation, not every image read.
             const value = fs.readFileSync(entry.target);
+            if (value.length !== entry.size) throw new Error('Invalid replica size');
+            counters.reads++;
+            return value;
+        } catch { counters.fallbacks++; return null; }
+    }
+    async function readAsync(key, currentEntry) {
+        try {
+            if (directories.snapshot() !== routeMapping) rebuild();
+        } catch { counters.fallbacks++; return null; }
+        const entry = routes.get(key) ?? moduleRoutes.get(key);
+        if (!entry) return null;
+        if (folderReads) {
+            try {
+                if (entry.hash !== currentEntry.object || entry.size !== currentEntry.size) throw new Error('Stale replica');
+                const value = await readVerifiedAsync(entry);
+                counters.reads++;
+                return value;
+            } catch { counters.fallbacks++; return null; }
+        }
+        try {
+            if (entry.hash !== currentEntry.object || entry.size !== currentEntry.size) throw new Error('Stale replica');
+            const value = await fsp.readFile(entry.target);
             if (value.length !== entry.size) throw new Error('Invalid replica size');
             counters.reads++;
             return value;
@@ -817,7 +871,7 @@ function createCharacterAssets({ dataRoot, sourceSize, readOriginal, sourceVersi
     // Asset keys with a folder copy, for status lines that report where the originals live.
     const ownedKeys = id => (state.characters[id]?.entries || []).map(entry => entry?.key).filter(key => typeof key === 'string');
     const moduleOwnedKeys = id => (moduleState.modules[id]?.entries || []).map(entry => entry?.key).filter(key => typeof key === 'string');
-    return { migrate, sync, read, status, disable, reload, retirementCandidates, ownedKeys, moduleOwnedKeys,
+    return { migrate, sync, read, readAsync, status, disable, reload, retirementCandidates, ownedKeys, moduleOwnedKeys,
         migrateModule, prepareModuleCopy, copyModule, publishModuleCopy, releaseModuleCopy,
         disableModule, moduleStatus, scheduleModuleSync, moduleSyncIdle, moduleRetirementPlan, verifyModuleRetirement, moduleRetirementCandidates, overview, diagnostics: () => ({ scope: 'server-session', folderReads, ...counters }) };
 }

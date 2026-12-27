@@ -3,7 +3,7 @@ import DOMPurify from 'dompurify';
 import markdownit from 'markdown-it'
 import { appVer, getCurrentCharacter, getDatabase, type Chat, type Database, type character, type customscript, type triggerscript } from '../storage/database.svelte';
 import { DBState, selIdState } from '../stores.svelte';
-import { aiWatermarkingLawApplies, getFileSrc } from '../globalApi.svelte';
+import { aiWatermarkingLawApplies, getFileSrc, getFileSrcSync } from '../globalApi.svelte';
 import { isNodeServer } from "src/ts/platform"
 import { sha256Digest } from '../secureCrypto';
 import { getChatVar, setChatVar, getGlobalChatVar } from './chatVar.svelte';
@@ -15,8 +15,15 @@ import { calcString } from '../process/infunctions';
 import { findCharacterbyId, getPersonaPrompt, getUserIcon, getUserName, pickHashRand, replaceAsync} from '../util';
 
 import { getInlayInfosBatch } from '../process/files/inlays';
-import { getModuleAssets, getModuleLorebooks, getModules } from '../process/modules';
-import { findClosestAsset, type AssetPaths } from './closestAsset';
+import { getModuleAssets, getModuleAssetSources, getModuleLorebooks, getModules } from '../process/modules';
+import { createClosestAssetIndex, findClosestAssetIndexed, type AssetPath, type AssetPaths, type ClosestAssetIndex } from './closestAsset';
+import {
+    CompositeAssetIndex,
+    createCompositeAssetIndex,
+    invalidateAssetArrayIndex,
+    type AssetIndexSource,
+    type AssetTuple,
+} from './assetIndex';
 export { getDistance } from './closestAsset';
 import hljs from 'highlight.js/lib/core'
 import { language } from 'src/lang';
@@ -430,22 +437,11 @@ async function renderHighlightableMarkdown(data:string, linkify = false) {
 
 export const assetRegex = /{{(raw|path|img|image|video|audio|bgm|bg|emotion|asset|video-img|source)::(.+?)}}/gms
 
-function getAssetSrc(assetArr: string[][], assetPaths: AssetPaths) {
-    for (const asset of assetArr) {
-        const key = asset[0].toLocaleLowerCase()
-        assetPaths[key] ??= {
-            srcPaths: [],
-            ext: asset[2]
-        }
-        if(assetPaths[key].ext === asset[2]){
-            assetPaths[key].srcPaths.push(asset[1])
-        }
-    }
-}
-
-function getEmoSrc(emoArr: string[][], emoPaths: AssetPaths) {
-    for (const emo of emoArr) {
-        emoPaths[emo[0].toLocaleLowerCase()] = {
+function getEmoSrc(emoArr: readonly AssetTuple[], emoPaths: AssetPaths) {
+    for (let i = 0; i < emoArr.length; i++) {
+        const emo = emoArr[i]
+        if (!emo || typeof emo[0] !== 'string') continue
+        emoPaths[emo[0].toLowerCase()] = {
             srcPaths: [emo[1]]
         }
     }
@@ -453,39 +449,111 @@ function getEmoSrc(emoArr: string[][], emoPaths: AssetPaths) {
 
 const fileSrcCache = new Map<string, string>()
 
-async function getFileSrcCached(path:string){
-    let cached = fileSrcCache.get(path)
-    if(cached){
+function getFileSrcFastSync(path: string): string | null {
+    const cached = fileSrcCache.get(path)
+    if (cached !== undefined) {
         return cached
+    }
+    if (typeof getFileSrcSync === 'function') {
+        const syncSrc = getFileSrcSync(path)
+        if (syncSrc !== null) {
+            fileSrcCache.set(path, syncSrc)
+            return syncSrc
+        }
+    }
+    return null
+}
+
+async function getFileSrcCached(path:string){
+    const syncSrc = getFileSrcFastSync(path)
+    if (syncSrc !== null) {
+        return syncSrc
     }
     const src = await getFileSrc(path)
     fileSrcCache.set(path, src)
     return src
 }
 
-let assetsCache: AssetPaths | null = null
+let assetsCache: CompositeAssetIndex | null = null
 let emoAssetsCache: AssetPaths | null = null
 let assetsCacheCharacterId = ''
 let closestAssetMisses = new Set<string>()
 let closestAssetMaxDiff: number | undefined = undefined
+let closestAssetLazyIndex: ClosestAssetIndex | null = null
+let assetCacheMutationVersion = $state(0)
 
-export function resetAssetsCache(charAssets: string[][], emoAssets: string[][], moduleAssets: string[][], characterId = '') {
-    const assetPaths: AssetPaths = {}
+export function invalidateAssetsCache(arr?: readonly AssetTuple[] | null, ownerKey?: string) {
+    invalidateAssetArrayIndex(arr, ownerKey)
+    assetsCache = null
+    closestAssetLazyIndex = null
+    closestAssetMisses = new Set()
+    assetCacheMutationVersion += 1
+}
+
+function getModuleSourcesSafe(context?: { character: character; chat: Chat | undefined }): AssetIndexSource[] {
+    if (typeof getModuleAssetSources === 'function') {
+        return getModuleAssetSources(context)
+    }
+    const fallback = getModuleAssets(context)
+    return fallback.length > 0 ? [{ assets: fallback }] : []
+}
+
+function resetAssetsCacheFromSources(
+    charAssets: readonly AssetTuple[],
+    emoAssets: readonly AssetTuple[],
+    moduleSources: readonly AssetIndexSource[],
+    characterId = ''
+) {
     const charEmoPaths: AssetPaths = {}
+    getEmoSrc(emoAssets ?? [], charEmoPaths)
 
-    getAssetSrc(charAssets, assetPaths)
-    getAssetSrc(moduleAssets, assetPaths)
-    getEmoSrc(emoAssets, charEmoPaths)
+    const sources: AssetIndexSource[] = [
+        { ownerKey: characterId ? `char:${characterId}` : undefined, assets: charAssets ?? [] },
+        ...moduleSources,
+    ]
 
-    assetsCache = assetPaths
+    assetsCache = createCompositeAssetIndex(sources)
     emoAssetsCache = charEmoPaths
     assetsCacheCharacterId = characterId
     closestAssetMisses = new Set()
     closestAssetMaxDiff = undefined
+    closestAssetLazyIndex = null
+}
+
+export function resetAssetsCache(
+    charAssets: string[][],
+    emoAssets: string[][],
+    moduleAssets: string[][] | readonly AssetIndexSource[],
+    characterId = ''
+) {
+    let moduleSources: readonly AssetIndexSource[]
+    if (Array.isArray(moduleAssets) && moduleAssets.length > 0 && !Array.isArray(moduleAssets[0])) {
+        moduleSources = moduleAssets as unknown as readonly AssetIndexSource[]
+    } else {
+        const flat = (moduleAssets as string[][]) ?? []
+        moduleSources = flat.length > 0 ? [{ assets: flat }] : []
+    }
+    resetAssetsCacheFromSources(charAssets ?? [], emoAssets ?? [], moduleSources, characterId)
+}
+
+export function getActiveAssetIndex(char?: character | simpleCharacterArgument | null): CompositeAssetIndex {
+    if (char && (!assetsCache || !emoAssetsCache || assetsCacheCharacterId !== char.chaId)) {
+        const context = char.type === 'character'
+            ? { character: char, chat: char.chats?.[char.chatPage] }
+            : undefined
+        resetAssetsCacheFromSources(
+            char.additionalAssets ?? [],
+            char.emotionImages ?? [],
+            getModuleSourcesSafe(context),
+            char.chaId ?? ''
+        )
+    }
+    return assetsCache ?? createCompositeAssetIndex([])
 }
 
 $effect.root(() => {
     $effect(() => {
+        void assetCacheMutationVersion
         const charId = selIdState?.selId
         if (charId === undefined) return
         const db = DBState.db
@@ -533,7 +601,14 @@ $effect.root(() => {
         }
 
         untrack(() => {
-            resetAssetsCache(charAssets, emoAssets, getModuleAssets({ character: char, chat: activeChat }), char.chaId)
+            const moduleSources: AssetIndexSource[] = []
+            for (let i = 0; i < activeModules.length; i++) {
+                const mod = activeModules[i]
+                if (mod?.assets && mod.assets.length > 0) {
+                    moduleSources.push({ ownerKey: `module:${mod.id}`, assets: mod.assets })
+                }
+            }
+            resetAssetsCacheFromSources(charAssets, emoAssets, moduleSources, char.chaId)
         })
     })
 })
@@ -541,25 +616,131 @@ $effect.root(() => {
 const imageCBS = ['img', 'image', 'emotion', 'asset', 'bg', 'raw', 'path']
 const videoExtensions = ['mp4', 'webm', 'avi', 'm4p', 'm4v']
 
-async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|character, mode:'normal'|'back', arg:{ch:number}){
-    const assetWidthString = (DBState.db.assetWidth && DBState.db.assetWidth !== -1 || DBState.db.assetWidth === 0) ? `max-width:${DBState.db.assetWidth}rem;` : ''
+function formatAssetTag(
+    type: string,
+    p: string,
+    match: AssetPath,
+    mode: 'normal' | 'back',
+    assetWidthString: string
+): string {
+    switch(type){
+        case 'raw':
+        case 'path':
+            return p
+        case 'img':
+            return `<img src="${p}" alt="${p}" style="${assetWidthString} "/>`
+        case 'image':
+            return `<div class="risu-inlay-image"><img src="${p}" alt="${p}" style="${assetWidthString}"/></div>\n`
+        case 'video':
+            return `<video controls autoplay loop><source src="${p}" type="video/mp4"></video>\n`
+        case 'video-img':
+            return `<video autoplay muted loop><source src="${p}" type="video/mp4"></video>\n`
+        case 'audio':
+            return `<audio controls autoplay loop><source src="${p}" type="audio/mpeg"></audio>\n`
+        case 'bg':
+            if(mode === 'back'){
+                return `<div style="width:100%;height:100%;background: linear-gradient(color-mix(in srgb, var(--color-overlay) 80%, transparent), color-mix(in srgb, var(--color-overlay) 80%, transparent)),url(${p}); background-size: cover;"></div>`
+            }
+            break
+        case 'asset':{
+            if(match.ext && videoExtensions.includes(match.ext)){
+                return `<video autoplay muted loop><source src="${p}" type="video/mp4"></video>\n`
+            }
+            return `<img src="${p}" alt="${p}" style="${assetWidthString} "/>\n`
+        }
+        case 'bgm':
+            return `<div risu-ctrl="bgm___auto___${p}" style="display:none;"></div>\n`
+    }
+    return ''
+}
 
-    if (char.type === 'character' && (!assetsCache || !emoAssetsCache || assetsCacheCharacterId !== char.chaId)) {
-        resetAssetsCache(char.additionalAssets ?? [], char.emotionImages, getModuleAssets(), char.chaId)
+async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|character, mode:'normal'|'back', arg:{ch:number}){
+    if (!data || !data.includes('{{')) {
+        return data
     }
 
-    const assetPaths = assetsCache ?? {}
+    const assetWidthString = (DBState.db.assetWidth && DBState.db.assetWidth !== -1 || DBState.db.assetWidth === 0) ? `max-width:${DBState.db.assetWidth}rem;` : ''
+
+    if ((char.type === 'character' || char.type === 'simple') && (!assetsCache || !emoAssetsCache || assetsCacheCharacterId !== char.chaId)) {
+        const context = char.type === 'character'
+            ? { character: char, chat: char.chats?.[char.chatPage] }
+            : undefined
+        resetAssetsCacheFromSources(char.additionalAssets ?? [], char.emotionImages ?? [], getModuleSourcesSafe(context), char.chaId)
+    }
+
+    const assetIndex = assetsCache
     const emoPaths = emoAssetsCache ?? {}
+    const hideAllImages = Boolean(DBState.db.hideAllImages)
+    const legacyMediaFindings = Boolean(DBState.db.legacyMediaFindings)
 
     let needsSourceAccess = false
     let cx: number|null = null
 
-    data = await replaceAsync(data, assetRegex, async (full:string, type:string, name:string) => {
-        name = name.toLocaleLowerCase()
+    const resolveAssetEntry = (rawName: string): { match: AssetPath; pSrc: string } | null => {
+        if (!assetIndex) return null
+        let match = assetIndex.get(rawName)
+        if (!match) {
+            if (legacyMediaFindings) {
+                return null
+            }
+            match = getClosestMatch(rawName, assetIndex) ?? undefined
+            if (!match) {
+                return null
+            }
+        }
+        let pSrc = match.srcPaths[0]
+        if (match.srcPaths.length > 1) {
+            if (cx === null) {
+                const chatID = arg.ch
+                cx = pickHashRand(chatID, (char.chaId || 'global') + chatID)
+            }
+            const selIndex = Math.floor(cx * match.srcPaths.length)
+            pSrc = match.srcPaths[selIndex]
+        }
+        return { match, pSrc }
+    }
+
+    // Node server mode builds `/api/asset/<hex>` URLs synchronously; avoid per-tag Promise overhead.
+    if ((globalThis as any).__NODE__ && typeof getFileSrcSync === 'function') {
+        data = data.replace(assetRegex, (_full: string, type: string, rawName: string) => {
+            const name = rawName.toLowerCase()
+            if (hideAllImages && imageCBS.includes(type)) {
+                return ''
+            }
+            if (type === 'emotion') {
+                const srcPath = emoPaths?.[name]?.srcPaths?.[0]
+                const path = srcPath ? getFileSrcFastSync(srcPath) : null
+                if (!path) return ''
+                return `<img src="${path}" alt="${path}" style="${assetWidthString} "/>`
+            }
+            if (type === 'source') {
+                needsSourceAccess = true
+                if (name === 'char') return '\uE9b4CHAR\uE9b4'
+                if (name === 'user') return '\uE9b4USER\uE9b4'
+            }
+            const resolved = resolveAssetEntry(name)
+            if (!resolved) return ''
+            const p = getFileSrcFastSync(resolved.pSrc) ?? ''
+            return formatAssetTag(type, p, resolved.match, mode, assetWidthString)
+        })
+
+        if (needsSourceAccess) {
+            const chara = getCurrentCharacter()
+            const charImg = chara?.image ? (getFileSrcFastSync(chara.image) ?? '') : ''
+            data = data.replace(/\uE9b4CHAR\uE9b4/g, charImg)
+            const userIconPath = getUserIcon()
+            const userImg = userIconPath ? (getFileSrcFastSync(userIconPath) ?? '') : ''
+            data = data.replace(/\uE9b4USER\uE9b4/g, userImg)
+        }
+        return data
+    }
+
+    data = await replaceAsync(data, assetRegex, async (_full:string, type:string, rawName:string) => {
+        const name = rawName.toLowerCase()
 
         // Skip image-related assets when hideAllImages is enabled
         // raw and path are also included as they're used in CSS background-image
-        if(DBState.db.hideAllImages && imageCBS.includes(type)){
+        if(hideAllImages && imageCBS.includes(type)){
             return ''  // Hide the image asset
         }
 
@@ -584,63 +765,13 @@ async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|c
             }
         }
 
-        let match = assetPaths?.[name]
-
-        if(!match){
-            if(DBState.db.legacyMediaFindings){
-                return ''
-            }
-
-            if(assetPaths){
-                match = getClosestMatch(name, assetPaths)
-            }
-
-            if(!match){
-                return ''
-            }
+        const resolved = resolveAssetEntry(name)
+        if(!resolved){
+            return ''
         }
 
-        let pSrc = match.srcPaths[0]
-
-        if(match.srcPaths.length > 1){
-            if(cx === null){
-                const chatID = arg.ch
-                cx = pickHashRand(chatID, (char.chaId || 'global') + chatID)
-            }
-            const selIndex = Math.floor(cx * match.srcPaths.length)
-            pSrc = match.srcPaths[selIndex]
-        }
-
-        const p = await getFileSrcCached(pSrc)
-        switch(type){
-            case 'raw':
-            case 'path':
-                return p
-            case 'img':
-                return `<img src="${p}" alt="${p}" style="${assetWidthString} "/>`
-            case 'image':
-                return `<div class="risu-inlay-image"><img src="${p}" alt="${p}" style="${assetWidthString}"/></div>\n`
-            case 'video':
-                return `<video controls autoplay loop><source src="${p}" type="video/mp4"></video>\n`
-            case 'video-img':
-                return `<video autoplay muted loop><source src="${p}" type="video/mp4"></video>\n`
-            case 'audio':
-                return `<audio controls autoplay loop><source src="${p}" type="audio/mpeg"></audio>\n`
-            case 'bg':
-                if(mode === 'back'){
-                    return `<div style="width:100%;height:100%;background: linear-gradient(color-mix(in srgb, var(--color-overlay) 80%, transparent), color-mix(in srgb, var(--color-overlay) 80%, transparent)),url(${p}); background-size: cover;"></div>`
-                }
-                break
-            case 'asset':{
-                if(match.ext && videoExtensions.includes(match.ext)){
-                    return `<video autoplay muted loop><source src="${p}" type="video/mp4"></video>\n`
-                }
-                return `<img src="${p}" alt="${p}" style="${assetWidthString} "/>\n`
-            }
-            case 'bgm':
-                return `<div risu-ctrl="bgm___auto___${p}" style="display:none;"></div>\n`
-        }
-        return ''
+        const p = await getFileSrcCached(resolved.pSrc)
+        return formatAssetTag(type, p, resolved.match, mode, assetWidthString)
     })
 
     if(needsSourceAccess){
@@ -658,8 +789,8 @@ async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|c
     return data
 }
 
-// Searches character and module assets; both hits and misses are cached under the requested name.
-function getClosestMatch(name:string, assetPaths:AssetPaths){
+// Searches character and module assets; builds a length-bucketed index lazily on first miss.
+function getClosestMatch(name:string, assetIndex:CompositeAssetIndex){
     const maxDiff = DBState.db.assetMaxDifference
     if (closestAssetMaxDiff !== maxDiff) {
         closestAssetMisses.clear()
@@ -668,9 +799,12 @@ function getClosestMatch(name:string, assetPaths:AssetPaths){
     if (closestAssetMisses.has(name)) {
         return null
     }
-    const match = findClosestAsset(name, assetPaths, maxDiff)
+    if (!closestAssetLazyIndex) {
+        closestAssetLazyIndex = createClosestAssetIndex(assetIndex.toAssetPaths())
+    }
+    const match = findClosestAssetIndexed(name, closestAssetLazyIndex, maxDiff)
     if(match){
-        assetPaths[name] = match
+        assetIndex.setCachedClosest(name, match)
     } else {
         closestAssetMisses.add(name)
     }
@@ -704,6 +838,9 @@ function createMissingInlayPlaceholder(id: string): HTMLDivElement {
 }
 
 export function parseInlayAssets(data:string){
+    if (!data || !data.includes('{{')) {
+        return data
+    }
     const inlayMatch = data.match(/{{(inlay|inlayed|inlayeddata)::(.+?)}}/g)
     if(inlayMatch){
         const occurrences = new Map<string, number>()
@@ -905,22 +1042,51 @@ export interface simpleCharacterArgument{
 }
 
 function parseThoughtsAndTools(data:string){
-    let result = '', i = 0
-    while (i < data.length) {
-        if (data.slice(i, i + 10) === '<Thoughts>') {
-            let j = i + 10, depth = 1
+    if (!data || (!data.includes('<Thoughts>') && !data.includes('<tool_call>'))) {
+        return data
+    }
+    let result = data
+    if (data.includes('<Thoughts>')) {
+        let out = ''
+        let i = 0
+        while (i < data.length) {
+            const openIdx = data.indexOf('<Thoughts>', i)
+            if (openIdx === -1) {
+                out += data.slice(i)
+                break
+            }
+            if (openIdx > i) {
+                out += data.slice(i, openIdx)
+            }
+            let j = openIdx + 10
+            let depth = 1
             while (j < data.length && depth > 0) {
-                if (data.slice(j, j + 10) === '<Thoughts>') depth++
-                if (data.slice(j, j + 11) === '</Thoughts>') depth--
-                j++
+                const nextOpen = data.indexOf('<Thoughts>', j)
+                const nextClose = data.indexOf('</Thoughts>', j)
+                if (nextClose === -1) {
+                    j = data.length
+                    break
+                }
+                if (nextOpen !== -1 && nextOpen < nextClose) {
+                    depth++
+                    j = nextOpen + 10
+                } else {
+                    depth--
+                    j = nextClose + 11
+                }
             }
             if (depth === 0) {
-                result += `<details><summary>${language.cot}</summary>${data.substring(i + 10, j - 1)}</details>`
-                i = j + 10
-                continue
+                out += `<details><summary>${language.cot}</summary>${data.substring(openIdx + 10, j - 11)}</details>`
+                i = j
+            } else {
+                out += data.slice(openIdx)
+                break
             }
         }
-        result += data[i++]
+        result = out
+    }
+    if (!result.includes('<tool_call>')) {
+        return result
     }
     return result.replace(/<tool_call>(.+?)<\/tool_call>/gms, (full, txt:string) => {
         return `<div class="x-risu-tool-call">🛠️ ${language.toolCalled.replace('{{tool}}',txt.split('\uf100')?.[1] ?? 'unknown')}</div>\n\n`
@@ -960,7 +1126,12 @@ export async function ParseMarkdown(
 
     data = parseThoughtsAndTools(data)
 
-    data = encodeStyle(data)
+    // When ParseMarkdown immediately feeds trimMarkdown (normal/back/pretranslate),
+    // keep raw CSS in an ephemeral placeholder table instead of 2x hex encoding
+    // through DOMPurify. Keep hex for 'notrim' because callers such as translator.ts
+    // persist the returned string into the LLM translation cache.
+    const styleTokens = mode === 'notrim' ? undefined : new Map<string, string>()
+    data = encodeStyle(data, styleTokens)
     if(mode === 'normal' || mode === 'notrim'){
         data = await renderHighlightableMarkdown(data, renderOptions.linkify)
 
@@ -968,7 +1139,7 @@ export async function ParseMarkdown(
             return data
         }
     }
-    return trimMarkdown(data)
+    return trimMarkdown(data, styleTokens)
 }
 
 // LRU cache for DOMPurify + decodeStyle results.
@@ -980,7 +1151,7 @@ const trimSanitizeConfig = {
     ADD_ATTR: ["allow", "allowfullscreen", "frameborder", "scrolling", "risu-ctrl" ,"risu-btn", 'risu-form', 'risu-trigger', 'risu-mark', 'risu-id', 'x-hl-lang', 'x-hl-text', 'data-inlay-id', 'data-inlay-type'],
 }
 
-export function trimMarkdown(data:string){
+export function trimMarkdown(data:string, styleTokens?: ReadonlyMap<string, string>){
     // Include hideAllImages in cache key — DOMPurify hook rewrites <img> based on this flag
     const cacheKey = (DBState.db?.hideAllImages ? '1|' : '0|') + (DBState.db?.returnCSSError ? '1|' : '0|') + data
     let cached = trimCache.get(cacheKey)
@@ -991,7 +1162,7 @@ export function trimMarkdown(data:string){
             RETURN_DOM: true,
         }) as HTMLElement
         for(const encodedStyle of sanitized.querySelectorAll('risu-style')){
-            const decoded = decodeStyleContent(encodedStyle.textContent ?? '')
+            const decoded = decodeStyleContent(encodedStyle.textContent ?? '', styleTokens)
             if(typeof decoded !== 'string'){
                 encodedStyle.replaceWith(document.createTextNode(decoded.diagnostic))
                 continue
@@ -1115,9 +1286,37 @@ export function parseMarkdownSafe(data:string, arg:{
 
 
 const styleRegex = /\<style\>(.+?)\<\/style\>/gms
-function encodeStyle(txt:string){
-    return txt.replaceAll(styleRegex, (f, c1) => {
-        return "<risu-style>" + Buffer.from(c1).toString('hex') + "</risu-style>"
+function hashStyleContent(str: string): string {
+    // Dual 32-bit FNV-1a hashes to keep cache tokens compact while avoiding collisions.
+    let h1 = 0x811c9dc5
+    let h2 = 0x01000193
+    for (let i = 0; i < str.length; i++) {
+        const c = str.charCodeAt(i)
+        h1 ^= c
+        h1 = Math.imul(h1, 0x01000193)
+        h2 ^= c ^ (i & 0xff)
+        h2 = Math.imul(h2, 0x85ebca6b)
+    }
+    return `${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}-${str.length}`
+}
+
+function encodeStyle(txt:string, styleTokens?: Map<string, string>){
+    if (!txt || !txt.includes('<style>')) {
+        return txt
+    }
+    if (!styleTokens) {
+        return txt.replaceAll(styleRegex, (_f, c1) => {
+            return "<risu-style>" + Buffer.from(c1).toString('hex') + "</risu-style>"
+        })
+    }
+    return txt.replaceAll(styleRegex, (_f, c1: string) => {
+        let token = `tok:${hashStyleContent(c1)}`
+        let suffix = 0
+        while (styleTokens.has(token) && styleTokens.get(token) !== c1) {
+            token = `tok:${hashStyleContent(c1)}:${++suffix}`
+        }
+        styleTokens.set(token, c1)
+        return `<risu-style>${token}</risu-style>`
     })
 }
 const styleSelectorPrefixer = cssSelectorParser((root) => {
@@ -1160,9 +1359,9 @@ const decodedStyleCache = new Map<string, string>()
 const DECODED_STYLE_CACHE_MAX = 100
 const STYLE_CBS_HINT_RE = /\{\{|\{#|<(?:user|char|bot)>/i
 
-function decodeStyleContent(encoded:string): string|{diagnostic:string}{
+function decodeStyleContent(encoded:string, styleTokens?: ReadonlyMap<string, string>): string|{diagnostic:string}{
     try {
-        let text = Buffer.from(encoded, 'hex').toString('utf-8')
+        let text = styleTokens?.get(encoded) ?? Buffer.from(encoded, 'hex').toString('utf-8')
         if(STYLE_CBS_HINT_RE.test(text)){
             text = risuChatParser(text)
         }

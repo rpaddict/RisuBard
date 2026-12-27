@@ -188,6 +188,7 @@ export async function loadData() {
             loadedStore.set(true)
             saveDb()
             moduleUpdate()
+            void import("./process/scriptings").then((m) => m.prewarmLuaFactoryIfNeeded(db)).catch(() => {})
             // cleanChunks는 화면 진입 후 유휴 시간에 실행 (부트 블로킹 제거)
             setTimeout(() => {
                 cleanChunks().catch(console.error)

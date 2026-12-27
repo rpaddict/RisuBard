@@ -81,6 +81,23 @@ export function getNewChatPersonaBinding(
     return getEffectivePersona(db, character, previousChat)?.persona.id ?? ''
 }
 
+export function resolveNewChatPersonaName(
+    db: PersonaDatabaseView & { username?: string },
+    character?: character | null,
+    previousChat?: Pick<Chat, 'bindedPersona'> | null,
+    boundPersonaId?: string | null,
+): string {
+    const bound = boundPersonaId ? resolvePersonaById(db, character, boundPersonaId)?.persona : null
+    if (bound?.name?.trim()) return bound.name.trim()
+    if (db.pinPersonaOnNewChat !== false) {
+        const inherited = getEffectivePersona(db, character, previousChat)?.persona
+        if (inherited?.name?.trim()) return inherited.name.trim()
+    }
+    const activeGlobal = getEffectivePersona(db, character, null)?.persona
+    if (activeGlobal?.name?.trim()) return activeGlobal.name.trim()
+    return db.username?.trim() || ''
+}
+
 export function nextPersonaCopyNote(source: RisuPersona, target: RisuPersona[]): string | undefined {
     const collisions = target.filter((persona) => persona.name === source.name)
     if (collisions.length === 0) return source.note

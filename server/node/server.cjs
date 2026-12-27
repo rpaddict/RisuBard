@@ -28,7 +28,7 @@ const getVips = () => {
     }
     return _vipsPromise
 }
-const { kvGet, kvSet, kvSetMany, kvSetManyAsync, kvReplacePrefixesFromFilesAsync, preparePrefixReplacementFromFilesAsync, reloadManifest, kvReplaceAllAsync, kvDel, kvDelMany, kvList,
+const { kvGet, kvGetAsync, kvSet, kvSetMany, kvSetManyAsync, kvReplacePrefixesFromFilesAsync, preparePrefixReplacementFromFilesAsync, reloadManifest, kvReplaceAllAsync, kvDel, kvDelMany, kvList,
         kvDelPrefix, kvListWithSizes, kvSize, kvGetUpdatedAt, kvCopyValue,
         gcChunks, reclaimableChunkBytes, objectStoreBytes, snapshotFootprint, repository: userDataRepository, compatibilityCache, characterAssets,
         retireAssets, restoreRetiredAssets, retiredStatus, retiredSummary,
@@ -4157,7 +4157,7 @@ app.get('/api/asset/:hexKey', sessionAuthMiddleware, async (req, res) => {
             return res.status(304).set('Cache-Control', PRIVATE_IMMUTABLE_CACHE).end()
         }
 
-        const data = kvGet(key)
+        const data = await kvGetAsync(key)
         if (!data) return res.status(404).set('Cache-Control', 'no-store').end()
 
         const { binary, contentType } = resolveAssetPayload(key, data)

@@ -37,3 +37,34 @@ export function createUniqueDisplayName(
     while (hasDisplayNameCollision(`${base} (${index})`, existing, excludedId)) index++
     return `${base} (${index})`
 }
+
+export function createNumberedDisplayName(
+    baseName: string,
+    existing: Iterable<DisplayNameEntry>,
+    fallbackBase = 'New Chat',
+): string {
+    const base = baseName.trim() || fallbackBase
+    let index = 1
+    while (hasDisplayNameCollision(`${base} ${index}`, existing)) index++
+    return `${base} ${index}`
+}
+
+export function createIncrementedCopyDisplayName(
+    originalName: string,
+    existing: Iterable<DisplayNameEntry>,
+    fallbackBase = 'Chat',
+): string {
+    const cleaned = originalName.trim().replace(/\s*\(Copy(?: \d+)?\)$/i, '').trim() || fallbackBase
+    const numbered = /^(.+?)\s+(\d+)$/.exec(cleaned)
+    let base = cleaned
+    let index = 2
+    if (numbered) {
+        const parsed = Number.parseInt(numbered[2], 10)
+        if (Number.isSafeInteger(parsed) && parsed >= 0) {
+            base = numbered[1].trim()
+            index = parsed + 1
+        }
+    }
+    while (hasDisplayNameCollision(`${base} ${index}`, existing)) index++
+    return `${base} ${index}`
+}

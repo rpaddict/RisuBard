@@ -11,7 +11,7 @@ export type PersonaBuilderPromptKind = PersonaBuilderPromptPreset['kind']
 
 export const DEFAULT_PERSONA_BUILDER_TASK_PROMPT = `이것은 롤플레잉이나 스토리 생성 요청이 아니라 페르소나 설정을 작성하고 수정하기 위한 out-of-character 작업이다. 절대로 롤플레잉, 장면, 대사 또는 서사를 이어 쓰지 마라. 사용자의 입력을 모두 OOC 편집 지시로 해석하고, 제공된 자료는 사실과 세계관 용어를 참고하기 위한 컨텍스트로만 사용하라.
 
-초안이 있으면 기존 핵심 사실과 설정을 유지한 채 지시에 따라 수정하고, 초안이 비어 있으면 사용자 지시를 바탕으로 새 페르소나를 작성하라. 사용자가 주지 않은 비극적 과거, 트라우마, 숨은 혈통, 비밀 조직, 고정된 사건 전개는 임의로 덧붙이지 마라. 설명, 서문, 후기, 사고 과정, 코드 펜스 없이 즉시 사용할 수 있는 페르소나 본문만 출력하라.`
+초안이 있으면 사용자가 변경을 요청한 항목만 수정하거나 빈틈을 보완하고, 언급하지 않은 기존 핵심 사실과 설정(이름, 나이, 직업과 소속, 성격, 말투, 일상, 배경, 대사 등)은 임의로 바꾸거나 삭제하지 말고 그대로 유지하라. 초안이 비어 있거나 사용자가 전면 재작성을 명시한 경우에만 사용자 지시를 바탕으로 새 페르소나를 작성하라. 사용자가 주지 않은 비극적 과거, 트라우마, 숨은 혈통, 비밀 조직, 고정된 사건 전개는 임의로 덧붙이지 마라. 설명, 서문, 후기, 사고 과정, 코드 펜스 없이 즉시 사용할 수 있는 페르소나 본문만 출력하라.`
 
 const BASIC_STYLE_PROMPT_KO = `페르소나 설정 작성 및 수정 기준 (한국어):
 
@@ -319,4 +319,157 @@ export function deletePersonaBuilderUserPreset(
     if (id.startsWith('builtin:')) throw new Error('persona-builder-preset-readonly')
     if (!presets.some((preset) => preset.id === id)) throw new Error('persona-builder-preset-not-found')
     return presets.filter((preset) => preset.id !== id)
+}
+
+const PERSONA_BUILDER_DRAFT_PREFIX = 'risubard:persona-builder-draft:v1:'
+const MAX_SAVED_PERSONA_BUILDER_DRAFTS = 20
+
+export interface PersonaBuilderSessionDraft {
+    version: 1
+    savedAt: number
+    baseDescription: string
+    taskInstruction: string
+    styleInstruction: string
+    taskPresetId: string
+    stylePresetId: string
+    userInstruction: string
+    lastAutoKeywordInstruction?: string
+    originalDraft: string
+    originalHistory: string[]
+    originalHistoryIndex: number
+    draft: string
+    selections: PersonaBuilderSelections
+    keywordUi?: unknown
+}
+
+export function personaBuilderDraftStorageKey(personaId?: string | null, personaName?: string | null): string {
+    const cleanId = typeof personaId === 'string' ? personaId.trim() : ''
+    if (cleanId) return `${PERSONA_BUILDER_DRAFT_PREFIX}id:${cleanId}`
+    const cleanName = typeof personaName === 'string' ? personaName.trim().toLowerCase() : ''
+    return `${PERSONA_BUILDER_DRAFT_PREFIX}name:${cleanName || 'unnamed'}`
+}
+
+function resolveStorage(storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'length' | 'key'> | null) {
+    if (storage !== undefined) return storage
+    try {
+        return globalThis.localStorage ?? null
+    }
+    catch {
+        return null
+    }
+}
+
+export function loadPersonaBuilderSessionDraft(
+    key: string,
+    storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'length' | 'key'> | null,
+): PersonaBuilderSessionDraft | null {
+    const store = resolveStorage(storage)
+    if (!store) return null
+    try {
+        const raw = store.getItem(key)
+        if (!raw) return null
+        const parsed = JSON.parse(raw)
+        if (!parsed || parsed.version !== 1 || typeof parsed !== 'object') return null
+        if (typeof parsed.originalDraft !== 'string' || typeof parsed.draft !== 'string') return null
+        const history = Array.isArray(parsed.originalHistory)
+            ? parsed.originalHistory.filter((item: unknown): item is string => typeof item === 'string')
+            : [parsed.originalDraft]
+        const entries = history.length > 0 ? history : [parsed.originalDraft]
+        const rawIndex = typeof parsed.originalHistoryIndex === 'number' && Number.isFinite(parsed.originalHistoryIndex)
+            ? Math.trunc(parsed.originalHistoryIndex)
+            : entries.length - 1
+        const selections = parsed.selections && typeof parsed.selections === 'object'
+            ? {
+                systemPrompt: Boolean(parsed.selections.systemPrompt),
+                characterDescription: Boolean(parsed.selections.characterDescription),
+                characterLorebook: Boolean(parsed.selections.characterLorebook),
+                moduleLorebook: Boolean(parsed.selections.moduleLorebook),
+            }
+            : { systemPrompt: true, characterDescription: true, characterLorebook: true, moduleLorebook: true }
+        return {
+            version: 1,
+            savedAt: typeof parsed.savedAt === 'number' && Number.isFinite(parsed.savedAt) ? parsed.savedAt : Date.now(),
+            baseDescription: typeof parsed.baseDescription === 'string' ? parsed.baseDescription : '',
+            taskInstruction: typeof parsed.taskInstruction === 'string' ? parsed.taskInstruction : DEFAULT_PERSONA_BUILDER_TASK_PROMPT,
+            styleInstruction: typeof parsed.styleInstruction === 'string' ? parsed.styleInstruction : '',
+            taskPresetId: typeof parsed.taskPresetId === 'string' ? parsed.taskPresetId : 'builtin:task-default',
+            stylePresetId: typeof parsed.stylePresetId === 'string' ? parsed.stylePresetId : '',
+            userInstruction: typeof parsed.userInstruction === 'string' ? parsed.userInstruction : '',
+            lastAutoKeywordInstruction: typeof parsed.lastAutoKeywordInstruction === 'string' ? parsed.lastAutoKeywordInstruction : '',
+            originalDraft: parsed.originalDraft,
+            originalHistory: entries,
+            originalHistoryIndex: Math.min(Math.max(rawIndex, 0), entries.length - 1),
+            draft: parsed.draft,
+            selections,
+            keywordUi: parsed.keywordUi,
+        }
+    }
+    catch {
+        return null
+    }
+}
+
+function prunePersonaBuilderSessionDrafts(
+    store: Pick<Storage, 'getItem' | 'removeItem' | 'length' | 'key'>,
+    keepKey: string,
+): void {
+    try {
+        const items: Array<{ key: string; savedAt: number }> = []
+        for (let i = 0; i < store.length; i++) {
+            const k = store.key(i)
+            if (!k || !k.startsWith(PERSONA_BUILDER_DRAFT_PREFIX)) continue
+            let savedAt = 0
+            try {
+                const parsed = JSON.parse(store.getItem(k) ?? '')
+                if (typeof parsed?.savedAt === 'number') savedAt = parsed.savedAt
+            }
+            catch {}
+            items.push({ key: k, savedAt })
+        }
+        if (items.length <= MAX_SAVED_PERSONA_BUILDER_DRAFTS) return
+        items.sort((a, b) => a.savedAt - b.savedAt)
+        const removeCount = items.length - MAX_SAVED_PERSONA_BUILDER_DRAFTS
+        let removed = 0
+        for (const item of items) {
+            if (removed >= removeCount) break
+            if (item.key === keepKey) continue
+            store.removeItem(item.key)
+            removed += 1
+        }
+    }
+    catch {}
+}
+
+export function savePersonaBuilderSessionDraft(
+    key: string,
+    payload: Omit<PersonaBuilderSessionDraft, 'version' | 'savedAt'> & { savedAt?: number },
+    storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'length' | 'key'> | null,
+): boolean {
+    const store = resolveStorage(storage)
+    if (!store) return false
+    try {
+        const record: PersonaBuilderSessionDraft = {
+            ...payload,
+            version: 1,
+            savedAt: payload.savedAt ?? Date.now(),
+        }
+        store.setItem(key, JSON.stringify(record))
+        prunePersonaBuilderSessionDrafts(store, key)
+        return true
+    }
+    catch {
+        return false
+    }
+}
+
+export function clearPersonaBuilderSessionDraft(
+    key: string,
+    storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'length' | 'key'> | null,
+): void {
+    const store = resolveStorage(storage)
+    if (!store) return
+    try {
+        store.removeItem(key)
+    }
+    catch {}
 }

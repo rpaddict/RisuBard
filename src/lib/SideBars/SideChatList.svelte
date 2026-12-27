@@ -28,7 +28,7 @@
     import { changeChatTo, createChatCopyName, requestImmediateSave, trackChatForSave } from "src/ts/globalApi.svelte";
     import { forageStorage } from "src/ts/globalApi.svelte";
     import { completeMemoryWikiFork, forkMemoryWiki } from "src/ts/risubard/memoryWikiFork";
-    import { createUniqueDisplayName } from 'src/ts/displayName';
+    import { createNumberedDisplayName, createUniqueDisplayName } from 'src/ts/displayName';
     import { doingChat, isAnyGenerating } from "src/ts/process/generationState";
     import { isWikiGenerating } from "src/ts/risubard/wikiGenerationState";
     import ChatManagerDialog from "./ChatManagerDialog.svelte";
@@ -47,7 +47,7 @@
     import { loadChatPreview } from 'src/ts/risubard/chatPreview';
     import { formatPreviewTime, toChatPreviewText } from 'src/ts/risubard/chatPreviewText';
     import type { ChatPreviewPayload } from 'src/ts/storage/chatContentPage';
-    import { getEffectivePersona, resolvePersonaById } from 'src/ts/personaScopes';
+    import { getEffectivePersona, resolveNewChatPersonaName, resolvePersonaById } from 'src/ts/personaScopes';
 
     interface Props {
         chara: character;
@@ -173,14 +173,18 @@
         const folderId = isThumbnailMode && activeThumbFolderId && validFolderIds.has(activeThumbFolderId)
             ? activeThumbFolderId
             : resolveNewChatFolderId(activeChat, $chatDeselected, validFolderIds)
+        const modelDefaults = newChatModelDefaults(chara, activeChat)
         const newChat: Chat = {
             message: [] as any[],
             note: '',
-            name: createUniqueDisplayName(`New Chat ${chara.chats.length + 1}`, chara.chats),
+            name: createNumberedDisplayName(
+                resolveNewChatPersonaName(DBState.db, chara, activeChat, modelDefaults.bindedPersona),
+                chara.chats,
+            ),
             localLore: [] as any[],
             fmIndex: -1,
             id: v4(),
-            ...newChatModelDefaults(chara, activeChat),
+            ...modelDefaults,
             ...(folderId ? { folderId } : {}),
         }
         if (folderId) {

@@ -2,6 +2,7 @@
     import { FileMusicIcon, PlusIcon } from "@lucide/svelte";
     import { type character } from "src/ts/storage/database.svelte";
     import { getFileSrc, saveAsset } from "src/ts/globalApi.svelte";
+    import { invalidateAssetsCache } from "src/ts/parser/parser.svelte";
     import { selectMultipleFile } from "src/ts/util";
     interface Props {
         currentCharacter: character;
@@ -47,6 +48,8 @@
                 const imgp = await saveAsset(img,'',extension)
                 currentCharacter.additionalAssets.push([name, imgp, extension])
             }
+            currentCharacter.additionalAssets = currentCharacter.additionalAssets.slice()
+            invalidateAssetsCache(currentCharacter.additionalAssets, `char:${currentCharacter.chaId}`)
         }
     }}>
         <PlusIcon />

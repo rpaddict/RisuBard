@@ -38,6 +38,13 @@ let mounted: ReturnType<typeof mount> | undefined
 
 beforeEach(() => {
     vi.clearAllMocks()
+    mocks.ParseMarkdown.mockImplementation(async (value: string) => `<div data-bg-widget>${value}</div>`)
+    mocks.risuChatParser.mockImplementation((template: string, arg?: { chara?: any }) => {
+        const chara = arg?.chara
+        const activeChat = chara?.chats?.[chara.chatPage]
+        const status = activeChat?.scriptstate?.$status ?? 'idle'
+        return `${template.trim()}:${status}`
+    })
     ReloadGUIPointer.set(0)
     moduleBackgroundEmbedding.set('')
     selIdState.selId = 0
@@ -109,5 +116,40 @@ describe('BackgroundDom', () => {
         expect(mocks.ParseMarkdown).toHaveBeenCalledTimes(2)
         expect(document.querySelector('style')).toBe(initialStyle)
         expect(document.querySelector('[data-bg-widget]')).toBe(initialWidget)
+    })
+
+    test('caches rendered background across bot switches and re-runs when switching chats or changing hideAllImages', async () => {
+        DBState.db.characters.push({
+            chaId: 'char-2',
+            backgroundHTML: 'HUD-2',
+            chatPage: 0,
+            chats: [{ id: 'chat-2a', scriptstate: { $status: 'ready' } }],
+        } as any)
+        mounted = mount(BackgroundDom, { target: document.body })
+        await tick()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(mocks.ParseMarkdown).toHaveBeenCalledTimes(1)
+        expect(document.querySelector('[data-bg-widget]')?.textContent).toBe('HUD:ready')
+
+        // Switch to char-2 -> parses once
+        selIdState.selId = 1
+        await tick()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(mocks.ParseMarkdown).toHaveBeenCalledTimes(2)
+        expect(document.querySelector('[data-bg-widget]')?.textContent).toBe('HUD-2:ready')
+
+        // Return to char-1 -> cache hit, no redundant ParseMarkdown call!
+        selIdState.selId = 0
+        await tick()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(mocks.ParseMarkdown).toHaveBeenCalledTimes(2)
+        expect(document.querySelector('[data-bg-widget]')?.textContent).toBe('HUD:ready')
+
+        // Switch to chat-b on char-1 (different chat id & dynamic CBS status) -> re-parses!
+        DBState.db.characters[0].chatPage = 1
+        await tick()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(mocks.ParseMarkdown).toHaveBeenCalledTimes(3)
+        expect(document.querySelector('[data-bg-widget]')?.textContent).toBe('HUD:other')
     })
 })

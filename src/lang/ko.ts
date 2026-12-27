@@ -1737,6 +1737,8 @@ export const languageKorean = {
         instructionRequired: "AI에게 지시할 내용을 입력하세요.",
         emptyResponse: "모델이 빈 결과를 반환했습니다.",
         requestFailed: "페르소나 초안 생성에 실패했습니다.",
+        draftSaved: "임시저장됨",
+        draftRestored: "임시저장 이어서 작업 중",
         keywordBuilder: {
           title: "키워드와 스펙트럼으로 구성",
           subtitle: "AI 호출 없이 원하는 성격 축과 행동 원리, 외형을 선택해 즉시 초안을 만듭니다.",
@@ -1770,6 +1772,11 @@ export const languageKorean = {
           applyReplace: "초안에 적용",
           applyAppend: "초안에 추가",
           refineWithAi: "AI로 다듬기",
+          refineModeLabel: "기존 페르소나 반영 방식",
+          refineModePreserve: "원문 유지하며 반영",
+          refineModePreserveHint: "선택하지 않은 기존 설정은 그대로 두고, 고른 항목만 수정하거나 빈틈을 채웁니다.",
+          refineModeOverwrite: "키워드로 새로 작성",
+          refineModeOverwriteHint: "기존 초안을 대체하고 선택한 키워드와 스펙트럼 중심으로 새로 작성합니다.",
         },
       },
       portrait: {

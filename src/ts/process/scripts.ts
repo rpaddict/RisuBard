@@ -157,6 +157,17 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
 
     data = risuChatParser(data, parserOptions())
     const scripts = (db.presetRegex ?? []).concat(char.customscript).concat(getModuleRegexScripts(scoped ? { character: scoped.character, chat: scoped.chat } : undefined))
+    const hasMatchingScripts = scripts.some((s) => s?.type === mode)
+    const needsDynamicAssets = Boolean(
+        db.dynamicAssets
+        && (char.type === 'simple' || char.type === 'character')
+        && char.additionalAssets
+        && char.additionalAssets.length > 0
+        && !((!db.dynamicAssetsEditDisplay && mode === 'editdisplay') || mode === 'editinput' || mode === 'editprocess')
+    )
+    if (!hasMatchingScripts && !needsDynamicAssets) {
+        return { data, emoChanged }
+    }
     const hash = generateScriptCacheKey(scripts, data, mode, chatID, cbsConditions, char.chaId, targetChat, db, parserCharacter)
     const cached = getScriptCache(hash)
     if(cached){

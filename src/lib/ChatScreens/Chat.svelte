@@ -49,6 +49,7 @@
     import { createRisuTriggerActivation } from './risuTriggerActivation'
     import { debugTiming } from 'src/ts/debugTiming'
     import { mergeTriggerChat } from './triggerResultMerge'
+    import { defaultGuiReloadScheduler, shouldApplyGuiReloadImmediately } from './guiReloadScheduler'
     import { getChatVar } from 'src/ts/parser/chatVar.svelte'
     import { Popover } from 'bits-ui'
 
@@ -353,6 +354,9 @@
     let displayMessage = $derived(isOptimizedStreamingMessage ? rawStreamingText : message)
     let renderRawStreaming = $derived(isOptimizedStreamingMessage && streamingOptimizationMode === 'strong')
     let messageReloadPointer = $derived($ReloadChatPointer[idx] ?? 0)
+    let appliedGuiReload = $state(get(ReloadGUIPointer))
+    const guiReloadToken = {}
+    let triggerSourceDepth = 0
 
     function updateDisplayedMessage(){
         if(renderRawStreaming){
@@ -361,20 +365,60 @@
         displaya(displayMessage)
     }
 
+    function applyGuiReloadVersion(version: number){
+        defaultGuiReloadScheduler.cancel(guiReloadToken)
+        appliedGuiReload = version
+        updateDisplayedMessage()
+    }
+
     $effect.pre(() => {
         void messageReloadPointer
+        const currentGui = get(ReloadGUIPointer)
+        if (appliedGuiReload !== currentGui) {
+            defaultGuiReloadScheduler.cancel(guiReloadToken)
+            appliedGuiReload = currentGui
+        }
         updateDisplayedMessage()
     });
 
     const unsubscribers:Unsubscriber[] = []
 
     onMount(()=>{
+        let initializedGuiReload = false
         unsubscribers.push(ReloadGUIPointer.subscribe((v) => {
-            updateDisplayedMessage()
+            if (!initializedGuiReload) {
+                initializedGuiReload = true
+                if (v !== appliedGuiReload) {
+                    applyGuiReloadVersion(v)
+                }
+                return
+            }
+            if (v === appliedGuiReload) return
+            if (shouldApplyGuiReloadImmediately({
+                idx,
+                totalLength,
+                firstMessage,
+                isTriggerSource: triggerSourceDepth > 0,
+                element: bodyRoot,
+            })) {
+                applyGuiReloadVersion(v)
+                return
+            }
+            defaultGuiReloadScheduler.schedule(guiReloadToken, {
+                idx,
+                element: bodyRoot,
+                flush: () => {
+                    const latest = get(ReloadGUIPointer)
+                    if (latest === appliedGuiReload) return
+                    appliedGuiReload = latest
+                    updateDisplayedMessage()
+                },
+            })
         }))
     })
 
     onDestroy(()=>{
+        defaultGuiReloadScheduler.cancel(guiReloadToken)
         unsubscribers.forEach(u => u())
         inlineEditor?.destroy()
     })
@@ -448,16 +492,23 @@
         let reloadBefore: number | undefined
         ReloadChatPointer.update((v) => { reloadBefore = v[idx] ?? 0; return v })
         const reloadGUIBefore = get(ReloadGUIPointer)
-        const triggerResult =
-            triggerName ?
-                await runTrigger(currentChar, 'manual', {
-                    chat: sourceChat,
-                    manualName: triggerName,
-                    triggerId: triggerId || undefined,
-                }) :
-            btnEvent ?
-                await runLuaButtonTrigger(currentChar, btnEvent, sourceChat) :
-            null
+        triggerSourceDepth += 1
+        let triggerResult: any
+        try {
+            triggerResult =
+                triggerName ?
+                    await runTrigger(currentChar, 'manual', {
+                        chat: sourceChat,
+                        manualName: triggerName,
+                        triggerId: triggerId || undefined,
+                    }) :
+                btnEvent ?
+                    await runLuaButtonTrigger(currentChar, btnEvent, sourceChat) :
+                null
+        }
+        finally {
+            triggerSourceDepth -= 1
+        }
 
         debugTiming.stage('trigger finished')
         writeTriggerResult(target, triggerScope, triggerResult, stateBefore, reloadBefore, reloadGUIBefore)
@@ -589,7 +640,14 @@
         ReloadChatPointer.update((v) => { reloadBefore = v[idx] ?? 0; return v })
         const reloadGUIBefore = get(ReloadGUIPointer)
 
-        const triggerResult = await runLuaInteractionTrigger('form', currentChar, formEvent, sourceChat, { data })
+        triggerSourceDepth += 1
+        let triggerResult: any
+        try {
+            triggerResult = await runLuaInteractionTrigger('form', currentChar, formEvent, sourceChat, { data })
+        }
+        finally {
+            triggerSourceDepth -= 1
+        }
         writeTriggerResult(target, triggerScope, triggerResult, stateBefore, reloadBefore, reloadGUIBefore)
     }
 </script>
@@ -719,7 +777,7 @@
             {language.noMessage}
         </div>
     {:else}
-        {@const chatReloadPointer = `${$ReloadGUIPointer}:${messageReloadPointer}`}
+        {@const chatReloadPointer = `${appliedGuiReload}:${messageReloadPointer}`}
         {@const totalLengthPointer = (idx > totalLength - 6) ? totalLength : 0}
         <!-- chatReloadPointer is not a sum: a GUI reload resets every message pointer, so GUI+1 with pointer 1→0 kept the same key and skipped the redraw. -->
 

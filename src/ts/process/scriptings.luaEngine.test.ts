@@ -61,6 +61,7 @@ vi.mock('./stableDiff', () => ({ generateAIImage: vi.fn() }))
 let runScripted: typeof import('./scriptings').runScripted
 let luaScriptMayHaveHandler: typeof import('./scriptings').luaScriptMayHaveHandler
 let luaScriptMayHaveListenEdit: typeof import('./scriptings').luaScriptMayHaveListenEdit
+let databaseHasLuaTriggers: typeof import('./scriptings').databaseHasLuaTriggers
 
 beforeAll(async () => {
   const jsonLua = await readFile(resolve(process.cwd(), 'public/lua/json.lua'), 'utf8')
@@ -69,6 +70,7 @@ beforeAll(async () => {
   runScripted = scriptings.runScripted
   luaScriptMayHaveHandler = scriptings.luaScriptMayHaveHandler
   luaScriptMayHaveListenEdit = scriptings.luaScriptMayHaveListenEdit
+  databaseHasLuaTriggers = scriptings.databaseHasLuaTriggers
 })
 
 test('passes API results to Lua as plain tables without JS constructors', async () => {
@@ -149,4 +151,26 @@ test('records observed Lua handlers and listenEdit modes so dynamic globals do n
   expect(luaScriptMayHaveHandler(code, 'onButtonClick')).toBe(false)
   expect(luaScriptMayHaveListenEdit(code, 'editDisplay')).toBe(true)
   expect(luaScriptMayHaveListenEdit(code, 'editOutput')).toBe(false)
+})
+
+test('databaseHasLuaTriggers detects triggerlua across characters, modules, and persona embedded modules', () => {
+  expect(databaseHasLuaTriggers({ characters: [], modules: [], personas: [] })).toBe(false)
+  expect(databaseHasLuaTriggers({
+    characters: [{
+      type: 'character',
+      triggerscript: [{ effect: [{ type: 'triggerlua', code: 'return 1' }] }],
+    } as never],
+    modules: [],
+    personas: [],
+  })).toBe(true)
+  expect(databaseHasLuaTriggers({
+    characters: [],
+    modules: [{ trigger: [{ effect: [{ type: 'triggerlua', code: '' }] }] } as never],
+    personas: [],
+  })).toBe(true)
+  expect(databaseHasLuaTriggers({
+    characters: [],
+    modules: [],
+    personas: [{ embeddedModule: { trigger: [{ effect: [{ type: 'triggerlua', code: '' }] }] } } as never],
+  })).toBe(true)
 })

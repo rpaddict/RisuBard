@@ -3,6 +3,8 @@ interface ChatHtmlUpdate {
     format: (html: string) => string
     onRender: () => void
     pendingHtml?: string
+    initialPendingHtml?: string
+    initialPendingDelayMs?: number
 }
 
 // Compare parser output with the previous parser output, not the live DOM:
@@ -131,12 +133,21 @@ export function retainedChatHtml(node: HTMLElement, initial: ChatHtmlUpdate) {
     let previousHtml: string | null = null
     let renderedCurrentHtml = false
     let revision = 0
+    let pendingTimer: ReturnType<typeof setTimeout> | null = null
+    let showingInitialPending = false
+
+    function clearPendingTimer() {
+        if (pendingTimer !== null) {
+            clearTimeout(pendingTimer)
+            pendingTimer = null
+        }
+    }
 
     function commit(html: string): boolean {
-        if (html === previousHtml && node.childNodes.length === previous.childNodes.length) {
+        if (!showingInitialPending && html === previousHtml && node.childNodes.length === previous.childNodes.length) {
             return false
         }
-        const savedScrolls = previousHtml !== null && node.childNodes.length > 0
+        const savedScrolls = previousHtml !== null && !showingInitialPending && node.childNodes.length > 0
             ? captureScrolledDescendants(node)
             : []
         const next = createParserElement()
@@ -151,15 +162,33 @@ export function retainedChatHtml(node: HTMLElement, initial: ChatHtmlUpdate) {
 
     function update(options: ChatHtmlUpdate) {
         const request = ++revision
-        if (options.pendingHtml) commit(options.format(options.pendingHtml))
+        clearPendingTimer()
+        if (options.pendingHtml) {
+            showingInitialPending = false
+            commit(options.format(options.pendingHtml))
+        } else if (previousHtml === null && options.initialPendingHtml) {
+            const delayMs = options.initialPendingDelayMs ?? 150
+            pendingTimer = setTimeout(() => {
+                pendingTimer = null
+                if (request !== revision || previousHtml !== null) return
+                commit(options.initialPendingHtml!)
+                previousHtml = null
+                showingInitialPending = true
+            }, delayMs)
+        }
         void options.content.then(html => {
             if (request !== revision) return
-            const changed = commit(options.format(html))
-            if (changed || !renderedCurrentHtml) {
+            clearPendingTimer()
+            const formatted = options.format(html)
+            const wasInitialPending = showingInitialPending
+            showingInitialPending = false
+            const changed = commit(formatted)
+            if (changed || wasInitialPending || !renderedCurrentHtml) {
                 renderedCurrentHtml = true
                 options.onRender()
             }
         }).catch(error => {
+            clearPendingTimer()
             if (request === revision) console.error('Failed to render chat HTML', error)
         })
     }
@@ -167,6 +196,9 @@ export function retainedChatHtml(node: HTMLElement, initial: ChatHtmlUpdate) {
     update(initial)
     return {
         update,
-        destroy() { revision += 1 },
+        destroy() {
+            revision += 1
+            clearPendingTimer()
+        },
     }
 }

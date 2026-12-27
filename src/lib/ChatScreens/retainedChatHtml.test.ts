@@ -139,4 +139,40 @@ describe('retainedChatHtml', () => {
             Object.defineProperty(Element.prototype, 'innerHTML', descriptor)
         }
     })
+
+    test('skips initialPendingHtml on fast renders and shows then replaces it on slow renders', async () => {
+        const fastNode = document.createElement('span')
+        retainedChatHtml(fastNode, {
+            content: Promise.resolve('<p>Fast</p>'),
+            format: (v) => v,
+            onRender: () => {},
+            initialPendingHtml: '<div data-chat-initial-loading>loading</div>',
+            initialPendingDelayMs: 60,
+        })
+        await flush()
+        expect(fastNode.querySelector('[data-chat-initial-loading]')).toBeNull()
+        expect(fastNode.textContent).toBe('Fast')
+
+        let resolveSlow!: (v: string) => void
+        const slowPromise = new Promise<string>((resolve) => { resolveSlow = resolve })
+        let slowRenders = 0
+        const slowNode = document.createElement('span')
+        retainedChatHtml(slowNode, {
+            content: slowPromise,
+            format: (v) => v,
+            onRender: () => { slowRenders += 1 },
+            initialPendingHtml: '<div data-chat-initial-loading>loading</div>',
+            initialPendingDelayMs: 20,
+        })
+        expect(slowNode.querySelector('[data-chat-initial-loading]')).toBeNull()
+        await new Promise((resolve) => setTimeout(resolve, 40))
+        expect(slowNode.querySelector('[data-chat-initial-loading]')).not.toBeNull()
+        expect(slowRenders).toBe(0)
+
+        resolveSlow('<p>Loaded</p>')
+        await flush()
+        expect(slowNode.querySelector('[data-chat-initial-loading]')).toBeNull()
+        expect(slowNode.textContent).toBe('Loaded')
+        expect(slowRenders).toBe(1)
+    })
 })

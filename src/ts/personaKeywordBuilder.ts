@@ -2,6 +2,15 @@ export type PersonaKeywordOutputLang = 'ko' | 'en'
 export type SpectrumLevel = -2 | -1 | 0 | 1 | 2
 export type ActiveSpectrumLevel = Exclude<SpectrumLevel, 0>
 export type PersonaKeywordTabId = 'spectrum' | 'drive' | 'tone' | 'appearance'
+export type PersonaKeywordCategoryId = 'appearance' | 'personality' | 'coreDrive' | 'counterweight' | 'speech'
+export type PersonaKeywordRefineMode = 'preserve' | 'overwrite'
+
+export interface PersonaKeywordBuilderUiSnapshot {
+    keywordState: PersonaKeywordState
+    expanded: boolean
+    activeTab: PersonaKeywordTabId
+    refineModeChoice: PersonaKeywordRefineMode | null
+}
 
 export interface LocalizedText {
     ko: string
@@ -1066,8 +1075,182 @@ export function mergePersonaKeywordSheet(
     return cleanExisting ? `${cleanExisting}\n\n${cleanSheet}` : cleanSheet
 }
 
-export function buildPersonaKeywordRefinementInstruction(lang: PersonaKeywordOutputLang): string {
+export function buildPersonaKeywordRefinementInstruction(
+    lang: PersonaKeywordOutputLang,
+    options?: {
+        mode?: PersonaKeywordRefineMode
+        sheet?: string
+        selectedCategories?: readonly PersonaKeywordCategoryId[]
+    },
+): string {
+    const mode = options?.mode ?? 'overwrite'
+    const cleanSheet = options?.sheet?.trim() ?? ''
+
+    if (mode === 'preserve' && cleanSheet) {
+        const categories = options?.selectedCategories ?? []
+        const categoryLabels: Record<PersonaKeywordCategoryId, LocalizedText> = {
+            appearance: { ko: '외형', en: 'Appearance' },
+            personality: { ko: '성격', en: 'Personality' },
+            coreDrive: { ko: '행동 원리', en: 'Core Drive' },
+            counterweight: { ko: '빈틈과 양면성', en: 'Counterweight' },
+            speech: { ko: '말투', en: 'Speech' },
+        }
+        const selectedNames = categories.map((id) => categoryLabels[id][lang])
+        const allCategoryIds: PersonaKeywordCategoryId[] = ['appearance', 'personality', 'coreDrive', 'counterweight', 'speech']
+        const unselectedNames = allCategoryIds
+            .filter((id) => !categories.includes(id))
+            .map((id) => categoryLabels[id][lang])
+
+        if (lang === 'ko') {
+            const targetScope = selectedNames.length > 0 ? `(${selectedNames.join(', ')})` : ''
+            const keepItems = ['기본 정보', '소속과 신분', ...unselectedNames, '일상', '배경', '대사']
+            return [
+                `기존 페르소나 원문을 그대로 유지하면서, 선택한 항목${targetScope}만 아래 키워드에 맞게 반영해 줘.`,
+                `선택하지 않은 항목(${keepItems.join(', ')} 등)과 기존 고유명사, 핵심 디테일은 임의로 변경하거나 새로 지어내지 말고 그대로 보존해 줘.`,
+                '선택한 항목 안에서 원문과 직접 충돌하는 부분만 새 키워드에 맞게 고치고, 비어 있는 부분만 자연스럽게 보완해 줘.',
+                '',
+                '[반영할 키워드]',
+                cleanSheet,
+            ].join('\n')
+        }
+
+        const targetScope = selectedNames.length > 0 ? ` (${selectedNames.join(', ')})` : ''
+        const keepItems = ['basic info', 'occupation/role', ...unselectedNames.map((n) => n.toLowerCase()), 'daily life', 'background', 'sample lines']
+        return [
+            `Keep the existing persona draft intact and update only the selected sections${targetScope} using the keywords below.`,
+            `Preserve every unselected section (${keepItems.join(', ')}, etc.), proper nouns, and established details without rewriting or inventing replacements.`,
+            'Within the selected sections, replace only details that directly conflict with the new keywords and fill any gaps naturally.',
+            '',
+            '[Keywords to Apply]',
+            cleanSheet,
+        ].join('\n')
+    }
+
     return lang === 'ko'
         ? '초안의 키워드와 행동 원리를 그대로 살리면서 자연스럽고 간결한 페르소나 시트로 다듬고, 서로 다른 상황의 짧은 대사 샘플 2개를 추가해 줘.'
         : 'Refine the draft into a concise persona sheet while preserving every selected keyword and core drive, and add two short sample lines from contrasting moods.'
+}
+
+export function getSelectedKeywordCategories(state: PersonaKeywordState): PersonaKeywordCategoryId[] {
+    const categories: PersonaKeywordCategoryId[] = []
+    const hasAppearance = Object.values(state.appearanceSingle).some(Boolean)
+        || Object.values(state.appearanceMulti).some((list) => list.length > 0)
+        || splitCustomTokens(state.customAppearance).length > 0
+    if (hasAppearance) categories.push('appearance')
+
+    const hasPersonality = PERSONA_SPECTRUM_AXES.some((axis) => state.spectrum[axis.id] !== 0)
+        || state.nuances.length > 0
+        || splitCustomTokens(state.customTrait).length > 0
+    if (hasPersonality) categories.push('personality')
+
+    const hasCoreDrive = state.drives.motivation.length > 0
+        || state.drives.conflict.length > 0
+        || state.drives.social.length > 0
+    if (hasCoreDrive) categories.push('coreDrive')
+
+    if (state.drives.counterweight.length > 0) categories.push('counterweight')
+
+    if (state.speechRegister || state.speechStyles.length > 0) categories.push('speech')
+
+    return categories
+}
+
+export function updateKeywordRefinementInstruction(
+    currentInstruction: string,
+    nextAutoInstruction: string,
+    lastAutoInstruction: string,
+): string {
+    const trimmedCurrent = currentInstruction.trim()
+    if (!trimmedCurrent || trimmedCurrent === lastAutoInstruction.trim()) {
+        return nextAutoInstruction
+    }
+    const cleanLast = lastAutoInstruction.trim()
+    if (cleanLast && trimmedCurrent.includes(cleanLast)) {
+        return trimmedCurrent.replace(cleanLast, nextAutoInstruction).trim()
+    }
+    return `${trimmedCurrent}\n\n${nextAutoInstruction}`
+}
+
+export function sanitizePersonaKeywordState(
+    raw: unknown,
+    fallbackLang: PersonaKeywordOutputLang = 'ko',
+): PersonaKeywordState {
+    const base = createEmptyPersonaKeywordState(fallbackLang)
+    if (!raw || typeof raw !== 'object') return base
+    const obj = raw as Record<string, unknown>
+    const outputLang: PersonaKeywordOutputLang = obj.outputLang === 'en' ? 'en' : obj.outputLang === 'ko' ? 'ko' : fallbackLang
+    const spectrum = { ...base.spectrum }
+    if (obj.spectrum && typeof obj.spectrum === 'object') {
+        const rawSpec = obj.spectrum as Record<string, unknown>
+        for (const axis of PERSONA_SPECTRUM_AXES) {
+            const v = rawSpec[axis.id]
+            if (v === -2 || v === -1 || v === 0 || v === 1 || v === 2) {
+                spectrum[axis.id] = v
+            }
+        }
+    }
+    const drives = { ...base.drives }
+    if (obj.drives && typeof obj.drives === 'object') {
+        const rawDrives = obj.drives as Record<string, unknown>
+        for (const group of PERSONA_DRIVE_GROUPS) {
+            const validIds = new Set(group.options.map((o) => o.id))
+            const list = rawDrives[group.id]
+            if (Array.isArray(list)) {
+                drives[group.id] = list.filter((id): id is string => typeof id === 'string' && validIds.has(id))
+            }
+        }
+    }
+    const validNuances = new Set(PERSONA_NUANCE_OPTIONS.map((o) => o.id))
+    const nuances = Array.isArray(obj.nuances)
+        ? obj.nuances.filter((id): id is string => typeof id === 'string' && validNuances.has(id))
+        : []
+    const validRegisters = new Set(PERSONA_SPEECH_REGISTER_OPTIONS.map((o) => o.id))
+    const speechRegister = typeof obj.speechRegister === 'string' && validRegisters.has(obj.speechRegister)
+        ? obj.speechRegister
+        : ''
+    const validSpeechStyles = new Set(PERSONA_SPEECH_STYLE_OPTIONS.map((o) => o.id))
+    const speechStyles = Array.isArray(obj.speechStyles)
+        ? obj.speechStyles.filter((id): id is string => typeof id === 'string' && validSpeechStyles.has(id))
+        : []
+
+    const appearanceSingle = { ...base.appearanceSingle }
+    const appearanceMulti = { ...base.appearanceMulti }
+    const rawSingle = obj.appearanceSingle && typeof obj.appearanceSingle === 'object'
+        ? (obj.appearanceSingle as Record<string, unknown>)
+        : {}
+    const rawMulti = obj.appearanceMulti && typeof obj.appearanceMulti === 'object'
+        ? (obj.appearanceMulti as Record<string, unknown>)
+        : {}
+    for (const group of PERSONA_APPEARANCE_GROUPS) {
+        const validIds = new Set(group.options.map((o) => o.id))
+        if (group.mode === 'single') {
+            const key = group.id as AppearanceSingleGroupId
+            const v = rawSingle[key]
+            if (typeof v === 'string' && validIds.has(v)) appearanceSingle[key] = v
+        } else {
+            const key = group.id as AppearanceMultiGroupId
+            const list = rawMulti[key]
+            if (Array.isArray(list)) {
+                appearanceMulti[key] = list.filter((id): id is string => typeof id === 'string' && validIds.has(id))
+            }
+        }
+    }
+    const validArchetypes = new Set(PERSONA_KEYWORD_ARCHETYPES.map((a) => a.id))
+    const activeArchetypeId = typeof obj.activeArchetypeId === 'string' && validArchetypes.has(obj.activeArchetypeId)
+        ? obj.activeArchetypeId
+        : ''
+
+    return {
+        outputLang,
+        activeArchetypeId,
+        spectrum,
+        drives,
+        nuances,
+        speechRegister,
+        speechStyles,
+        appearanceSingle,
+        appearanceMulti,
+        customAppearance: typeof obj.customAppearance === 'string' ? obj.customAppearance : '',
+        customTrait: typeof obj.customTrait === 'string' ? obj.customTrait : '',
+    }
 }

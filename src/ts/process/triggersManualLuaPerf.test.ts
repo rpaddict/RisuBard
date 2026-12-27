@@ -130,16 +130,58 @@ describe('manual Lua trigger engine sharing and redraw deduplication', () => {
         expect(get(ReloadGUIPointer)).toBe(2)
     })
 
-    it('avoids deep-cloning the full character on trigger runs while preserving live chatPage isolation', async () => {
+    it('avoids deep-cloning the character and untouched chat.message array while preserving isolation', async () => {
         const cloneSpy = vi.mocked(globalThis.safeStructuredClone)
         const char = state.db.characters[0]
         char.chatPage = 0
+        const originalMessages = char.chats[1].message
 
-        await runTrigger(char, 'manual', { chat: char.chats[1], manualName: 'et7CG' })
+        const res = await runTrigger(char, 'manual', { chat: char.chats[1], manualName: 'et7CG' })
 
         expect(char.chatPage).toBe(0)
-        // Only sourceChat is cloned, never the whole character with globalLore/chats/assets.
+        expect(cloneSpy).not.toHaveBeenCalled()
+        expect(res?.chat.message).toBe(originalMessages)
+    })
+
+    it('clones chat.message lazily on first Lua message mutation without mutating the live source chat', async () => {
+        const cloneSpy = vi.mocked(globalThis.safeStructuredClone)
+        state.scriptedBehavior = (arg) => {
+            const messages = arg.ensureMutableMessages()
+            messages[0].data = 'edited-by-lua'
+        }
+        const char = state.db.characters[0]
+        const originalMessages = char.chats[0].message
+
+        const res = await runTrigger(char, 'manual', { chat: char.chats[0], manualName: 'et7CG' })
+
         expect(cloneSpy).toHaveBeenCalledTimes(1)
-        expect(cloneSpy).toHaveBeenCalledWith(char.chats[1])
+        expect(cloneSpy).toHaveBeenCalledWith(originalMessages)
+        expect(originalMessages[0].data).toBe('A')
+        expect(res?.chat.message).not.toBe(originalMessages)
+        expect(res?.chat.message[0].data).toBe('edited-by-lua')
+    })
+
+    it('clones chat.message lazily on v2ModifyChat without mutating the live source chat', async () => {
+        const cloneSpy = vi.mocked(globalThis.safeStructuredClone)
+        const char = state.db.characters[0]
+        char.triggerscript = [{
+            comment: 'edit-msg',
+            type: 'manual',
+            conditions: [],
+            effect: [{
+                type: 'v2ModifyChat',
+                index: '0',
+                indexType: 'value',
+                value: 'edited-v2',
+                valueType: 'value',
+            }],
+        }]
+        const originalMessages = char.chats[0].message
+
+        const res = await runTrigger(char, 'manual', { chat: char.chats[0], manualName: 'edit-msg' })
+
+        expect(cloneSpy).toHaveBeenCalledTimes(1)
+        expect(originalMessages[0].data).toBe('A')
+        expect(res?.chat.message[0].data).toBe('edited-v2')
     })
 })

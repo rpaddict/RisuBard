@@ -8,6 +8,7 @@ import {
     getNewChatPersonaBinding,
     nextPersonaCopyNote,
     normalizeSelectedPersonaIndex,
+    resolveNewChatPersonaName,
     resolvePersonaById,
 } from './personaScopes'
 
@@ -135,6 +136,32 @@ describe('persona scopes', () => {
         const source = persona('Writer', 'source-id')
 
         expect(clonePersonaToStore(source, [source], () => 'clone-id').note).toBe('(1)')
+    })
+
+    test('resolves the persona name that a new chat will actually use', () => {
+        const global = persona('타쿠미', 'global-id')
+        const local = persona('하루카', 'local-id')
+
+        expect(resolveNewChatPersonaName(
+            { personas: [global], selectedPersona: 0 },
+            owner([local]),
+            { bindedPersona: 'local-id' },
+            'local-id',
+        )).toBe('하루카')
+
+        expect(resolveNewChatPersonaName(
+            { personas: [global], selectedPersona: 0, pinPersonaOnNewChat: false },
+            owner([local]),
+            { bindedPersona: 'local-id' },
+            '',
+        )).toBe('타쿠미')
+
+        expect(resolveNewChatPersonaName(
+            { personas: [], selectedPersona: 0, username: '타쿠미' },
+            owner(),
+            null,
+            '',
+        )).toBe('타쿠미')
     })
 
 })

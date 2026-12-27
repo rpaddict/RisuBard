@@ -1660,6 +1660,8 @@ export const languageEnglish = {
                 instructionRequired: "Enter an instruction for the AI.",
                 emptyResponse: "The model returned an empty result.",
                 requestFailed: "Failed to generate a persona draft.",
+                draftSaved: "Draft saved",
+                draftRestored: "Resumed saved draft",
                 keywordBuilder: {
                     title: "Build with Keywords & Spectrum",
                     subtitle: "Pick personality axes, core drives, and appearance to assemble a draft instantly without calling AI.",
@@ -1693,6 +1695,11 @@ export const languageEnglish = {
                     applyReplace: "Apply to draft",
                     applyAppend: "Append to draft",
                     refineWithAi: "Refine with AI",
+                    refineModeLabel: "How to apply to existing persona",
+                    refineModePreserve: "Preserve original",
+                    refineModePreserveHint: "Keep unselected details intact and update or fill only the chosen sections.",
+                    refineModeOverwrite: "Rewrite from keywords",
+                    refineModeOverwriteHint: "Replace the current draft and build fresh from the selected keywords.",
                 },
             },
             portrait: {

@@ -12,7 +12,9 @@ describe('sidebar model mode persistence', () => {
         expect(modelBind).toMatch(
             /if \(!bindingTarget\) \{\s*DBState\.db\.useModelPresetByDefault = main;[\s\S]*DBState\.db\.subUseModelPresetByDefault = target\.subUseModelPreset;/
         )
-        expect(chatList).toContain('...newChatModelDefaults(chara, activeChat)')
+        expect(chatList).toMatch(
+            /const modelDefaults = newChatModelDefaults\(chara, activeChat\)[\s\S]*\.\.\.modelDefaults,/
+        )
     })
 
     test('saving a preset binding as default also saves the main and sub modes as new-chat defaults', () => {

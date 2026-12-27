@@ -18,6 +18,7 @@
     import Help from "src/lib/Others/Help.svelte";
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import { getFileSrc, saveAsset } from "src/ts/globalApi.svelte";
+    import { invalidateAssetsCache } from "src/ts/parser/parser.svelte";
     import { alertError } from "src/ts/alert";
     import { exportRegex, importRegex } from "src/ts/process/scripts";
     import { selectMultipleFile } from "src/ts/util";
@@ -242,8 +243,9 @@
                             const extension = name.split('.').pop().toLowerCase()
                             const imgp = await saveAsset(img,'', extension)
                             currentModule.assets.push([name, imgp, extension])
-                            currentModule.assets = currentModule.assets
                         }
+                        currentModule.assets = currentModule.assets.slice()
+                        invalidateAssetsCache(currentModule.assets, `module:${currentModule.id}`)
                     }}>
                         <PlusIcon />
                     </button>
@@ -271,9 +273,13 @@
                                 fullwidth
                                 marginBottom
                                 bind:value={currentModule.assets[i][0]}
+                                oninput={() => {
+                                    invalidateAssetsCache(currentModule.assets, `module:${currentModule.id}`)
+                                }}
                                 onchange={() => {
                                     if (Array.isArray(currentModule.assets)) {
                                         currentModule.assets = currentModule.assets.slice()
+                                        invalidateAssetsCache(currentModule.assets, `module:${currentModule.id}`)
                                     }
                                 }}
                                 placeholder="..."
@@ -285,6 +291,7 @@
                                 let additionalAssets = currentModule.assets
                                 additionalAssets.splice(i, 1)
                                 currentModule.assets = additionalAssets.slice()
+                                invalidateAssetsCache(currentModule.assets, `module:${currentModule.id}`)
                             }}>
                                 <TrashIcon />
                             </button>

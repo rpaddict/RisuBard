@@ -3,7 +3,8 @@
     
     import { DBState } from 'src/ts/stores.svelte';
     import { newChatModelDefaults } from 'src/ts/storage/database.svelte';
-    import { createUniqueDisplayName } from 'src/ts/displayName';
+    import { createNumberedDisplayName, createUniqueDisplayName } from 'src/ts/displayName';
+    import { resolveNewChatPersonaName } from 'src/ts/personaScopes';
     import { chatDeselected, selectedCharID } from "../../ts/stores.svelte";
     import { DownloadIcon, SquarePenIcon, HardDriveUploadIcon, PlusIcon, TrashIcon, XIcon } from "@lucide/svelte";
     import { exportChat, importChat } from "../../ts/characters";
@@ -85,11 +86,16 @@
             <button class="text-textcolor2 hover:text-primary cursor-pointer mr-1" onclick={() => {
                 const character = DBState.db.characters[$selectedCharID]
                 const currentChat = character.chats[character.chatPage]
-                const len = character.chats.length
                 let chats = character.chats
+                const modelDefaults = newChatModelDefaults(character, currentChat)
                 const newChat = {
-                    message:[], note:'', name:createUniqueDisplayName(`New Chat ${len + 1}`, chats), localLore:[], fmIndex: -1, id: v4(),
-                    ...newChatModelDefaults(character, currentChat)
+                    message:[], note:'',
+                    name: createNumberedDisplayName(
+                        resolveNewChatPersonaName(DBState.db, character, currentChat, modelDefaults.bindedPersona),
+                        chats,
+                    ),
+                    localLore:[], fmIndex: -1, id: v4(),
+                    ...modelDefaults
                 }
                 chats.unshift(newChat)
                 DBState.db.characters[$selectedCharID].chats = chats

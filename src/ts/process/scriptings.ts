@@ -2,7 +2,7 @@ import { asBuffer } from 'src/ts/util';
 import { getChatVar, getGlobalChatVar, setChatVar, setScriptGlobalChatVar } from "../parser/chatVar.svelte";
 import { hasher, type simpleCharacterArgument, risuChatParser } from "../parser/parser.svelte";
 import { LuaEngine, LuaFactory } from "wasmoon";
-import { getCurrentCharacter, getCurrentChat, getDatabase, setDatabase, type Chat, type character, type triggerscript } from "../storage/database.svelte";
+import { getCurrentCharacter, getCurrentChat, getDatabase, setDatabase, type Chat, type Database, type character, type triggerscript } from "../storage/database.svelte";
 import { get } from "svelte/store";
 import { ReloadChatPointer, ReloadGUIPointer, selectedCharID } from "../stores.svelte";
 import { alertSelect, alertError, alertInput, alertNormal, alertConfirm } from "../alert";
@@ -39,6 +39,7 @@ interface BasicScriptingEngineState {
     stopSending?: boolean;
     setVar?: (key:string, value:string) => boolean | void,
     getVar?: (key:string) => string,
+    ensureMutableMessages?: () => Chat['message'],
     /**
      * Module that owns the currently running script, for per-module model
      * binding (db.moduleModelBindings). Engines are cached per `mode`, so this
@@ -151,6 +152,7 @@ export async function runScripted(code:string, arg:{
     data?: string|OpenAIChat[],
     setVar?: (key:string, value:string) => boolean | void,
     getVar?: (key:string) => string,
+    ensureMutableMessages?: () => Chat['message'],
     lowLevelAccess?: boolean,
     meta?: object,
     mode?: string,
@@ -185,6 +187,7 @@ export async function runScripted(code:string, arg:{
         ScriptingEngineState.stopSending = false
         ScriptingEngineState.setVar = setVar
         ScriptingEngineState.getVar = getVar
+        ScriptingEngineState.ensureMutableMessages = arg.ensureMutableMessages
         if (
             code !== ScriptingEngineState.code
             || permissionFingerprint !== ScriptingEngineState.permissionFingerprint
@@ -316,11 +319,13 @@ export async function runScripted(code:string, arg:{
                 })))
             })
 
+            const getMutableMessages = () => ScriptingEngineState.ensureMutableMessages?.() ?? (ScriptingEngineState.chat.message ??= [])
+
             declareAPI('setChat', (id:string, index:number, value:string) => {
                 if(!ScriptingSafeIds.has(id)){
                     return
                 }
-                const message = ScriptingEngineState.chat.message?.at(index)
+                const message = getMutableMessages().at(index)
                 if(message){
                     message.data = value ?? ''
                 }
@@ -329,7 +334,7 @@ export async function runScripted(code:string, arg:{
                 if(!ScriptingSafeIds.has(id)){
                     return
                 }
-                const message = ScriptingEngineState.chat.message?.at(index)
+                const message = getMutableMessages().at(index)
                 if(message){
                     message.role = value === 'user' ? 'user' : 'char'
                 }
@@ -338,27 +343,28 @@ export async function runScripted(code:string, arg:{
                 if(!ScriptingSafeIds.has(id)){
                     return
                 }
-                ScriptingEngineState.chat.message = ScriptingEngineState.chat.message.slice(start,end)
+                const messages = getMutableMessages()
+                ScriptingEngineState.chat.message = messages.slice(start,end)
             })
             declareAPI('removeChat', (id:string, index:number) => {
                 if(!ScriptingSafeIds.has(id)){
                     return
                 }
-                ScriptingEngineState.chat.message.splice(index, 1)
+                getMutableMessages().splice(index, 1)
             })
             declareAPI('addChat', (id:string, role:string, value:string) => {
                 if(!ScriptingSafeIds.has(id)){
                     return
                 }
                 let roleData:'user'|'char' = role === 'user' ? 'user' : 'char'
-                ScriptingEngineState.chat.message.push({role: roleData, data: value ?? ''})
+                getMutableMessages().push({role: roleData, data: value ?? ''})
             })
             declareAPI('insertChat', (id:string, index:number, role:string, value:string) => {
                 if(!ScriptingSafeIds.has(id)){
                     return
                 }
                 let roleData:'user'|'char' = role === 'user' ? 'user' : 'char'
-                ScriptingEngineState.chat.message.splice(index, 0, {role: roleData, data: value ?? ''})
+                getMutableMessages().splice(index, 0, {role: roleData, data: value ?? ''})
             })
 
             declareAPI('getTokens', async (id:string, value:string) => {
@@ -406,7 +412,7 @@ export async function runScripted(code:string, arg:{
                 const realValue = JSON.parse(value)
 
                 ScriptingEngineState.chat.message = mergeLuaFullChat(
-                    ScriptingEngineState.chat.message ?? [],
+                    getMutableMessages(),
                     Array.isArray(realValue) ? realValue : []
                 )
             })
@@ -1351,7 +1357,7 @@ async function makeLuaFactory(){
     luaFactory = _luaFactory
 }
 
-async function ensureLuaFactory() {
+export async function ensureLuaFactory() {
     if (luaFactory) return;
     
     if (luaFactoryPromise) {
@@ -1369,6 +1375,53 @@ async function ensureLuaFactory() {
     } finally {
         luaFactoryPromise = null;
     }
+}
+
+export function databaseHasLuaTriggers(db?: Pick<Database, 'characters' | 'modules' | 'personas'> | null): boolean {
+    if (!db) return false
+    const hasLua = (triggers?: readonly triggerscript[] | null) =>
+        Array.isArray(triggers) && triggers.some((t) => t?.effect?.[0]?.type === 'triggerlua')
+    if (Array.isArray(db.characters)) {
+        for (let i = 0; i < db.characters.length; i++) {
+            const c = db.characters[i]
+            if (c?.type === 'character' && hasLua(c.triggerscript)) return true
+        }
+    }
+    if (Array.isArray(db.modules)) {
+        for (let i = 0; i < db.modules.length; i++) {
+            if (hasLua(db.modules[i]?.trigger)) return true
+        }
+    }
+    if (Array.isArray(db.personas)) {
+        for (let i = 0; i < db.personas.length; i++) {
+            if (hasLua(db.personas[i]?.embeddedModule?.trigger)) return true
+        }
+    }
+    return false
+}
+
+let luaPrewarmScheduled = false
+
+/**
+ * Schedules a one-time idle prewarm of the wasmoon LuaFactory when the loaded
+ * database contains at least one Lua trigger, moving WASM instantiation +
+ * `/lua/json.lua` fetch off the first chat-open critical path.
+ */
+export function prewarmLuaFactoryIfNeeded(db?: Pick<Database, 'characters' | 'modules' | 'personas'> | null): boolean {
+    if (luaFactory || luaFactoryPromise || luaPrewarmScheduled) return false
+    if (!databaseHasLuaTriggers(db ?? getDatabase())) return false
+    luaPrewarmScheduled = true
+    const run = () => {
+        luaPrewarmScheduled = false
+        void ensureLuaFactory().catch(() => {})
+    }
+    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number }).requestIdleCallback
+    if (typeof ric === 'function') {
+        ric(run, { timeout: 2000 })
+    } else {
+        setTimeout(run, 100)
+    }
+    return true
 }
 
 async function getOrCreateEngineState(
@@ -1439,6 +1492,7 @@ async function disposeEngineState(engineState:ScriptingEngineState):Promise<void
         engineState.stopSending = undefined
         engineState.setVar = undefined
         engineState.getVar = undefined
+        engineState.ensureMutableMessages = undefined
         engineState.moduleId = undefined
     })
 }

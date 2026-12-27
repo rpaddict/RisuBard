@@ -15,6 +15,8 @@ const MANIFEST_PATH = 'kv/manifest.json';
 // character folder copy. The file only exists after an explicit V4 transition.
 const RETIRED_PATH = 'kv/retired-assets.json';
 const HEX_MIGRATION_MARKER = 'migration/legacy-hex-save-folder.json';
+const RACY_STAMP_MS = 5000;
+const fileSignature = stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 
 function digest(data) {
     return crypto.createHash('sha256').update(data).digest('hex');
@@ -149,7 +151,9 @@ function createFileKv(options = {}) {
     const dataRoot = path.resolve(options.dataRoot || path.join(process.cwd(), 'save'));
     fs.mkdirSync(dataRoot, { recursive: true });
     recoverTransactions(dataRoot);
-    const assetStore = createAssetStore({ dataRoot, digest });
+    const assetStore = createAssetStore({ dataRoot, digest, digestAsync });
+    const objectStamps = new Map();
+    const inFlightReads = new Map();
     const characterAssets = createCharacterAssets({ dataRoot, sourceSize: kvSize, readOriginal: kvGetOriginal,
         sourceVersion: key => entryOf(key)?.object,
         restoreMissing: key => assetStore.restoreFromTrash(key),
@@ -303,7 +307,95 @@ function createFileKv(options = {}) {
         return value;
     }
 
+    async function kvGetOriginalAsync(key) {
+        const entry = entryOf(key);
+        if (!entry) return null;
+        if (entry.store) return assetStore.readAsync(key);
+        const objectPath = path.join(dataRoot, 'kv', 'objects', entry.object);
+        let handle;
+        try {
+            handle = await fsp.open(objectPath, 'r');
+        } catch {
+            // A missing object is served from a store file with the same digest, if one exists.
+            return parseStoreKey(key)?.digest === entry.object ? assetStore.readAsync(key) : null;
+        }
+        try {
+            const before = await handle.stat({ bigint: true });
+            if (!before.isFile()) {
+                throw Object.assign(new Error(`Content object is not a regular file for ${key}`), {
+                    code: 'KV_CHECKSUM_MISMATCH',
+                    key,
+                    expectedObject: entry.object,
+                });
+            }
+            const byteLen = Number(before.size);
+            const signature = fileSignature(before);
+            const stamp = objectStamps.get(entry.object);
+            const value = Buffer.allocUnsafe(byteLen);
+            let offset = 0;
+            while (offset < byteLen) {
+                const { bytesRead } = await handle.read(value, offset, byteLen - offset, offset);
+                if (bytesRead === 0) {
+                    throw Object.assign(new Error(`Content object truncated during read for ${key}`), {
+                        code: 'KV_CHECKSUM_MISMATCH',
+                        key,
+                        expectedObject: entry.object,
+                    });
+                }
+                offset += bytesRead;
+            }
+            const after = await handle.stat({ bigint: true });
+            const stable = fileSignature(after) === signature;
+            if (stable && stamp?.signature === signature && stamp.trusted) {
+                return value;
+            }
+            if ((await fsp.lstat(objectPath)).isSymbolicLink()) {
+                throw Object.assign(new Error(`Content object path uses a symbolic link for ${key}`), {
+                    code: 'KV_SYMLINK_REJECTED',
+                    key,
+                    expectedObject: entry.object,
+                });
+            }
+            if (await digestAsync(value) !== entry.object) {
+                objectStamps.delete(entry.object);
+                throw Object.assign(new Error(`Content object checksum mismatch for ${key}`), {
+                    code: 'KV_CHECKSUM_MISMATCH',
+                    key,
+                    expectedObject: entry.object,
+                });
+            }
+            if (stable) {
+                const changedAt = Math.max(Number(before.mtimeMs), Number(before.ctimeMs));
+                objectStamps.set(entry.object, { signature, trusted: Date.now() - changedAt > RACY_STAMP_MS });
+            }
+            return value;
+        } finally {
+            await handle.close();
+        }
+    }
+
+    function kvGetAsync(key) {
+        const existing = inFlightReads.get(key);
+        if (existing) return existing;
+        const pending = (async () => {
+            const entry = entryOf(key);
+            if (!entry) return null;
+            const replica = await characterAssets.readAsync(key, entry);
+            if (replica !== null) return replica;
+            return kvGetOriginalAsync(key);
+        })();
+        inFlightReads.set(key, pending);
+        const clear = () => {
+            if (inFlightReads.get(key) === pending) {
+                inFlightReads.delete(key);
+            }
+        };
+        pending.then(clear, clear);
+        return pending;
+    }
+
     function kvSet(key, value) {
+        inFlightReads.delete(key);
         const data = Buffer.isBuffer(value) ? value : Buffer.from(value);
         const hash = digest(data);
         if (storeWrite(key, data, hash)) return;
@@ -371,6 +463,7 @@ function createFileKv(options = {}) {
     }
 
     function kvReplacePrefixes(entries, prefixes) {
+        inFlightReads.clear();
         const next = { ...manifest.entries };
         for (const key of Object.keys(next)) {
             if (prefixes.some(prefix => key === prefix || key.startsWith(prefix))) delete next[key];
@@ -383,6 +476,8 @@ function createFileKv(options = {}) {
     }
 
     function kvReplaceAll(entries) {
+        inFlightReads.clear();
+        objectStamps.clear();
         manifest.entries = Object.fromEntries(prepareEntries(entries));
         saveManifest();
         dropRetired(() => true);
@@ -452,9 +547,13 @@ function createFileKv(options = {}) {
         retiredEntries = indexRetired(nextRetired);
         assetStore.reload();
         characterAssets.reload();
+        objectStamps.clear();
+        inFlightReads.clear();
     }
 
     async function kvReplaceAllAsync(entries) {
+        inFlightReads.clear();
+        objectStamps.clear();
         const prepared = await prepareEntriesAsync(entries);
         manifest.entries = Object.fromEntries(prepared);
         saveManifest();
@@ -463,6 +562,7 @@ function createFileKv(options = {}) {
     }
 
     function kvDel(key) {
+        inFlightReads.delete(key);
         if (key in manifest.entries) {
             delete manifest.entries[key];
             saveManifest();
@@ -477,6 +577,7 @@ function createFileKv(options = {}) {
         let changed = false;
         let retiredHit = false;
         const unique = new Set(keys);
+        for (const key of unique) inFlightReads.delete(key);
         // Store-only keys count when their file actually leaves; a locked file stays listed.
         const storeOnly = [...unique].filter(key => assetStore.has(key) && !(key in manifest.entries) && !retiredEntries.has(key));
         for (const key of unique) {
@@ -889,6 +990,8 @@ function createFileKv(options = {}) {
 
     return {
         kvGet,
+        kvGetAsync,
+        kvGetOriginalAsync,
         kvSet,
         kvSetMany,
         kvSetManyAsync,

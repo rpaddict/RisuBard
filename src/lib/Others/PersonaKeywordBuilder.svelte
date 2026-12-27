@@ -1,4 +1,5 @@
 <script lang="ts">
+    import type { Snippet } from 'svelte'
     import { ChevronDownIcon, DicesIcon, RotateCcwIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from '@lucide/svelte'
     import { getCurrentLocale, language } from 'src/lang'
     import ShButton from 'src/lib/UI/GUI/ShButton.svelte'
@@ -14,9 +15,11 @@
         buildPersonaKeywordSheet,
         createEmptyPersonaKeywordState,
         getPersonaKeywordCounts,
+        getSelectedKeywordCategories,
         getSelectedKeywordChips,
         randomizePersonaKeywords,
         removePersonaKeywordChip,
+        sanitizePersonaKeywordState,
         toggleAppearanceOption,
         toggleDriveOption,
         toggleNuanceOption,
@@ -25,7 +28,10 @@
         toggleSpeechStyle,
         type AppearanceMultiGroupId,
         type AppearanceSingleGroupId,
+        type PersonaKeywordBuilderUiSnapshot,
+        type PersonaKeywordCategoryId,
         type PersonaKeywordOutputLang,
+        type PersonaKeywordRefineMode,
         type PersonaKeywordState,
         type PersonaKeywordTabId,
         type SpectrumLevel,
@@ -33,14 +39,27 @@
 
     interface Props {
         disabled?: boolean
+        hasExistingDraft?: boolean
         onApplySheet: (sheet: string, mode: 'replace' | 'append', outputLang: PersonaKeywordOutputLang) => void
-        onRefineWithAi: (sheet: string, outputLang: PersonaKeywordOutputLang) => void
+        onRefineWithAi: (
+            sheet: string,
+            outputLang: PersonaKeywordOutputLang,
+            refineMode: PersonaKeywordRefineMode,
+            selectedCategories: PersonaKeywordCategoryId[],
+        ) => void
+        onDraftStateChange?: (snapshot: PersonaKeywordBuilderUiSnapshot) => void
+        topToolbar?: Snippet
+        mainWorkspace?: Snippet
     }
 
     let {
         disabled = false,
+        hasExistingDraft = false,
         onApplySheet,
         onRefineWithAi,
+        onDraftStateChange,
+        topToolbar,
+        mainWorkspace,
     }: Props = $props()
 
     function resolveInitialLang(): PersonaKeywordOutputLang {
@@ -49,7 +68,10 @@
 
     let expanded = $state(true)
     let activeTab = $state<PersonaKeywordTabId>('spectrum')
+    let refineModeChoice = $state<PersonaKeywordRefineMode | null>(null)
     let keywordState = $state<PersonaKeywordState>(createEmptyPersonaKeywordState(resolveInitialLang()))
+    // Track collapsed section keys inside the sidebar; quick archetypes start folded to save space.
+    let collapsedGroups = $state<Record<string, boolean>>({ archetypes: true })
 
     const uiLang = $derived<PersonaKeywordOutputLang>(
         language.settingsWorkspace.personaManager.builder.keywordBuilder.outputLangKo === '한국어'
@@ -60,10 +82,17 @@
     const copy = $derived(language.settingsWorkspace.personaManager.builder.keywordBuilder)
     const counts = $derived(getPersonaKeywordCounts(keywordState))
     const selectedChips = $derived(getSelectedKeywordChips(keywordState, uiLang))
-    const visibleChips = $derived(selectedChips.slice(0, 12))
+    const selectedCategories = $derived(getSelectedKeywordCategories(keywordState))
+    const visibleChips = $derived(selectedChips.slice(0, 14))
     const hiddenChipCount = $derived(Math.max(0, selectedChips.length - visibleChips.length))
     const generatedSheet = $derived(buildPersonaKeywordSheet(keywordState))
     const hasSelection = $derived(generatedSheet.length > 0)
+    const effectiveRefineMode = $derived<PersonaKeywordRefineMode>(
+        hasExistingDraft ? (refineModeChoice ?? 'preserve') : 'overwrite',
+    )
+    const activeArchetypeLabel = $derived(
+        PERSONA_KEYWORD_ARCHETYPES.find((a) => a.id === keywordState.activeArchetypeId)?.label[uiLang] ?? '',
+    )
 
     const tabs = $derived<Array<{ id: PersonaKeywordTabId; label: string; count: number }>>([
         { id: 'spectrum', label: copy.tabSpectrum, count: counts.spectrum },
@@ -72,8 +101,51 @@
         { id: 'appearance', label: copy.tabAppearance, count: counts.appearance },
     ])
 
+    export function getSnapshot(): PersonaKeywordBuilderUiSnapshot {
+        return {
+            keywordState: $state.snapshot(keywordState),
+            expanded,
+            activeTab,
+            refineModeChoice,
+        }
+    }
+
+    export function restoreSnapshot(raw: unknown) {
+        if (!raw || typeof raw !== 'object') return
+        const obj = raw as Record<string, unknown>
+        keywordState = sanitizePersonaKeywordState(obj.keywordState, resolveInitialLang())
+        if (typeof obj.expanded === 'boolean') expanded = obj.expanded
+        if (obj.activeTab === 'spectrum' || obj.activeTab === 'drive' || obj.activeTab === 'tone' || obj.activeTab === 'appearance') {
+            activeTab = obj.activeTab
+        }
+        const rawMode = obj.refineModeChoice
+        if (rawMode === 'preserve') {
+            refineModeChoice = 'preserve'
+        } else if (rawMode === 'overwrite') {
+            refineModeChoice = 'overwrite'
+        } else if (rawMode === null) {
+            refineModeChoice = null
+        }
+    }
+
     export function resetSelections() {
         keywordState = createEmptyPersonaKeywordState(keywordState.outputLang)
+        refineModeChoice = null
+    }
+
+    $effect(() => {
+        onDraftStateChange?.(getSnapshot())
+    })
+
+    function isGroupOpen(groupKey: string): boolean {
+        return collapsedGroups[groupKey] !== true
+    }
+
+    function toggleGroup(groupKey: string) {
+        collapsedGroups = {
+            ...collapsedGroups,
+            [groupKey]: isGroupOpen(groupKey),
+        }
     }
 
     function setOutputLang(lang: PersonaKeywordOutputLang) {
@@ -107,7 +179,7 @@
 
     function handleRefine() {
         if (disabled || !generatedSheet) return
-        onRefineWithAi(generatedSheet, keywordState.outputLang)
+        onRefineWithAi(generatedSheet, keywordState.outputLang, effectiveRefineMode, selectedCategories)
     }
 
     function isAppearanceSelected(groupId: string, mode: 'single' | 'multi', optionId: string): boolean {
@@ -118,327 +190,446 @@
     }
 </script>
 
-<section data-persona-keyword-builder class="keyword-builder">
-    <div class="kb-header">
-        <button
-            type="button"
-            data-persona-keyword-toggle
-            class="kb-collapse-trigger"
-            aria-expanded={expanded}
-            aria-label={expanded ? copy.collapse : copy.expand}
-            onclick={() => { expanded = !expanded }}
-        >
-            <span class="kb-title-wrap">
-                <SlidersHorizontalIcon size={16} class="kb-title-icon" />
-                <span class="kb-title">{copy.title}</span>
-                {#if counts.total > 0}
-                    <span data-persona-keyword-count class="kb-count-pill">{copy.selectedCount(counts.total)}</span>
-                {/if}
-            </span>
-            <ChevronDownIcon size={16} class={`kb-chevron ${expanded ? 'open' : ''}`} />
-        </button>
-
-        <div class="kb-header-actions">
-            <div class="kb-lang-switch" role="group" aria-label={copy.outputLangLabel}>
-                <button
-                    type="button"
-                    data-persona-keyword-lang="ko"
-                    class:active={keywordState.outputLang === 'ko'}
-                    aria-pressed={keywordState.outputLang === 'ko'}
-                    disabled={disabled}
-                    onclick={() => setOutputLang('ko')}
-                >{copy.outputLangKo}</button>
-                <button
-                    type="button"
-                    data-persona-keyword-lang="en"
-                    class:active={keywordState.outputLang === 'en'}
-                    aria-pressed={keywordState.outputLang === 'en'}
-                    disabled={disabled}
-                    onclick={() => setOutputLang('en')}
-                >{copy.outputLangEn}</button>
-            </div>
-            <ShButton
-                data-persona-keyword-randomize
-                size="sm"
-                variant="outline"
-                disabled={disabled}
-                onclick={handleRandomize}
-                title={copy.randomize}
+<div class="kb-shell-host">
+<div class="kb-shell" class:kb-shell--split={Boolean(mainWorkspace)}>
+    <!-- Left Sidebar (wide) / Top Section (narrow): everything above the custom input row -->
+    <aside data-persona-keyword-builder class="kb-sidebar">
+        <div class="kb-header">
+            <button
+                type="button"
+                data-persona-keyword-toggle
+                class="kb-collapse-trigger"
+                aria-expanded={expanded}
+                aria-label={expanded ? copy.collapse : copy.expand}
+                onclick={() => { expanded = !expanded }}
             >
-                <DicesIcon size={14} />
-                <span>{copy.randomize}</span>
-            </ShButton>
-            <ShButton
-                data-persona-keyword-clear
-                size="icon-sm"
-                variant="ghost"
-                disabled={disabled || counts.total === 0}
-                onclick={handleClear}
-                aria-label={copy.clear}
-                title={copy.clear}
-            ><RotateCcwIcon size={14} /></ShButton>
-        </div>
-    </div>
+                <span class="kb-title-wrap">
+                    <SlidersHorizontalIcon size={15} class="kb-title-icon" />
+                    <span class="kb-title">{copy.title}</span>
+                    {#if counts.total > 0}
+                        <span data-persona-keyword-count class="kb-count-pill">{copy.selectedCount(counts.total)}</span>
+                    {/if}
+                </span>
+                <ChevronDownIcon size={15} class={`kb-chevron ${expanded ? 'open' : ''}`} />
+            </button>
 
-    {#if expanded}
-        <p class="kb-subtitle">{copy.subtitle}</p>
-
-        <div class="kb-archetypes" aria-label={copy.quickArchetypes}>
-            <span class="kb-strip-label">{copy.quickArchetypes}</span>
-            <div class="kb-archetype-list">
-                {#each PERSONA_KEYWORD_ARCHETYPES as archetype (archetype.id)}
+            <div class="kb-header-actions">
+                <div class="kb-segmented" role="group" aria-label={copy.outputLangLabel}>
                     <button
                         type="button"
-                        data-persona-keyword-archetype={archetype.id}
-                        class="kb-archetype-chip"
-                        class:active={keywordState.activeArchetypeId === archetype.id}
-                        aria-pressed={keywordState.activeArchetypeId === archetype.id}
-                        title={archetype.summary[uiLang]}
+                        data-persona-keyword-lang="ko"
+                        class:active={keywordState.outputLang === 'ko'}
+                        aria-pressed={keywordState.outputLang === 'ko'}
                         disabled={disabled}
-                        onclick={() => handleArchetype(archetype.id)}
-                    >{archetype.label[uiLang]}</button>
-                {/each}
+                        onclick={() => setOutputLang('ko')}
+                    >{copy.outputLangKo}</button>
+                    <button
+                        type="button"
+                        data-persona-keyword-lang="en"
+                        class:active={keywordState.outputLang === 'en'}
+                        aria-pressed={keywordState.outputLang === 'en'}
+                        disabled={disabled}
+                        onclick={() => setOutputLang('en')}
+                    >{copy.outputLangEn}</button>
+                </div>
+                <ShButton
+                    data-persona-keyword-randomize
+                    size="xs"
+                    variant="default"
+                    disabled={disabled}
+                    onclick={handleRandomize}
+                    title={copy.randomize}
+                >
+                    <DicesIcon size={13} />
+                    <span>{copy.randomize}</span>
+                </ShButton>
+                <ShButton
+                    data-persona-keyword-clear
+                    size="icon-xs"
+                    variant="outline"
+                    disabled={disabled || counts.total === 0}
+                    onclick={handleClear}
+                    aria-label={copy.clear}
+                    title={copy.clear}
+                ><RotateCcwIcon size={13} /></ShButton>
             </div>
         </div>
 
-        <div class="kb-tabs" role="tablist" aria-label={copy.title}>
-            {#each tabs as tab (tab.id)}
-                <button
-                    type="button"
-                    role="tab"
-                    data-persona-keyword-tab={tab.id}
-                    aria-selected={activeTab === tab.id}
-                    class="kb-tab"
-                    class:active={activeTab === tab.id}
-                    onclick={() => { activeTab = tab.id }}
-                >
-                    <span>{tab.label}</span>
-                    {#if tab.count > 0}
-                        <span class="kb-tab-badge">{tab.count}</span>
+        {#if expanded}
+            <!-- Category Tabs: counts displayed ONLY here (+ header summary) -->
+            <div class="kb-tabs" data-skin-part="tabs" role="tablist" aria-label={copy.title}>
+                {#each tabs as tab (tab.id)}
+                    <button
+                        type="button"
+                        role="tab"
+                        data-skin-part="tab"
+                        data-skin-state={activeTab === tab.id ? 'active' : undefined}
+                        data-persona-keyword-tab={tab.id}
+                        aria-selected={activeTab === tab.id}
+                        class="kb-tab"
+                        class:active={activeTab === tab.id}
+                        onclick={() => { activeTab = tab.id }}
+                    >
+                        <span>{tab.label}</span>
+                        {#if tab.count > 0}
+                            <span class="kb-tab-badge">{tab.count}</span>
+                        {/if}
+                    </button>
+                {/each}
+            </div>
+
+            <!-- Scrollable Collapsible Groups inside Sidebar -->
+            <div class="kb-sidebar-scroll" role="tabpanel">
+                <!-- Collapsible Quick Archetypes -->
+                <div class="kb-group-card">
+                    <button
+                        type="button"
+                        data-persona-group-toggle="archetypes"
+                        class="kb-group-trigger"
+                        aria-expanded={isGroupOpen('archetypes')}
+                        onclick={() => toggleGroup('archetypes')}
+                    >
+                        <span class="kb-group-trigger-title">
+                            <span>{copy.quickArchetypes}</span>
+                            {#if activeArchetypeLabel && !isGroupOpen('archetypes')}
+                                <span class="kb-group-summary">{activeArchetypeLabel}</span>
+                            {/if}
+                        </span>
+                        <ChevronDownIcon size={14} class={`kb-chevron ${isGroupOpen('archetypes') ? 'open' : ''}`} />
+                    </button>
+                    {#if isGroupOpen('archetypes')}
+                        <div class="kb-group-body" aria-label={copy.quickArchetypes}>
+                            <div class="kb-chip-grid">
+                                {#each PERSONA_KEYWORD_ARCHETYPES as archetype (archetype.id)}
+                                    {@const isActive = keywordState.activeArchetypeId === archetype.id}
+                                    <button
+                                        type="button"
+                                        data-skin-part="button"
+                                        data-skin-variant={isActive ? 'binding' : 'default'}
+                                        data-persona-keyword-archetype={archetype.id}
+                                        class="risu-button-lift kb-pill-btn kb-pill-btn--compact"
+                                        class:active={isActive}
+                                        aria-pressed={isActive}
+                                        title={archetype.summary[uiLang]}
+                                        disabled={disabled}
+                                        onclick={() => handleArchetype(archetype.id)}
+                                    >{archetype.label[uiLang]}</button>
+                                {/each}
+                            </div>
+                        </div>
                     {/if}
-                </button>
-            {/each}
-        </div>
-
-        <div class="kb-panel" role="tabpanel">
-            {#if activeTab === 'spectrum'}
-                <div class="kb-spectrum-list">
-                    {#each PERSONA_SPECTRUM_AXES as axis (axis.id)}
-                        {@const activeLevel = keywordState.spectrum[axis.id]}
-                        <div class="kb-spectrum-row" data-persona-spectrum-axis={axis.id}>
-                            <div class="kb-spectrum-meta">
-                                <span class="kb-axis-title">{axis.title[uiLang]}</span>
-                                <span class="kb-axis-poles">
-                                    {axis.leftPole[uiLang]} ↔ {axis.rightPole[uiLang]}
-                                </span>
-                            </div>
-                            <div class="kb-spectrum-track" role="group" aria-label={axis.title[uiLang]}>
-                                <button
-                                    type="button"
-                                    data-persona-spectrum-option={`${axis.id}:-2`}
-                                    class="kb-spectrum-cell"
-                                    class:active={activeLevel === -2}
-                                    aria-pressed={activeLevel === -2}
-                                    disabled={disabled}
-                                    title={axis.options[0].output[keywordState.outputLang]}
-                                    onclick={() => handleSpectrum(axis.id, -2)}
-                                >{axis.options[0].label[uiLang]}</button>
-                                <button
-                                    type="button"
-                                    data-persona-spectrum-option={`${axis.id}:-1`}
-                                    class="kb-spectrum-cell"
-                                    class:active={activeLevel === -1}
-                                    aria-pressed={activeLevel === -1}
-                                    disabled={disabled}
-                                    title={axis.options[1].output[keywordState.outputLang]}
-                                    onclick={() => handleSpectrum(axis.id, -1)}
-                                >{axis.options[1].label[uiLang]}</button>
-                                <button
-                                    type="button"
-                                    data-persona-spectrum-option={`${axis.id}:0`}
-                                    class="kb-spectrum-cell kb-spectrum-neutral"
-                                    class:neutral-active={activeLevel === 0}
-                                    aria-pressed={activeLevel === 0}
-                                    aria-label={copy.neutralAria(axis.title[uiLang])}
-                                    title={copy.neutral}
-                                    disabled={disabled}
-                                    onclick={() => handleSpectrum(axis.id, 0)}
-                                >{copy.neutral}</button>
-                                <button
-                                    type="button"
-                                    data-persona-spectrum-option={`${axis.id}:1`}
-                                    class="kb-spectrum-cell"
-                                    class:active={activeLevel === 1}
-                                    aria-pressed={activeLevel === 1}
-                                    disabled={disabled}
-                                    title={axis.options[2].output[keywordState.outputLang]}
-                                    onclick={() => handleSpectrum(axis.id, 1)}
-                                >{axis.options[2].label[uiLang]}</button>
-                                <button
-                                    type="button"
-                                    data-persona-spectrum-option={`${axis.id}:2`}
-                                    class="kb-spectrum-cell"
-                                    class:active={activeLevel === 2}
-                                    aria-pressed={activeLevel === 2}
-                                    disabled={disabled}
-                                    title={axis.options[3].output[keywordState.outputLang]}
-                                    onclick={() => handleSpectrum(axis.id, 2)}
-                                >{axis.options[3].label[uiLang]}</button>
-                            </div>
-                        </div>
-                    {/each}
-                </div>
-            {:else if activeTab === 'drive'}
-                <div class="kb-group-stack">
-                    {#each PERSONA_DRIVE_GROUPS as group (group.id)}
-                        <div class="kb-group" data-persona-drive-group={group.id}>
-                            <div class="kb-group-head">
-                                <h3>{group.title[uiLang]}</h3>
-                                <span>{group.hint[uiLang]}</span>
-                            </div>
-                            <div class="kb-chip-grid">
-                                {#each group.options as option (option.id)}
-                                    {@const active = keywordState.drives[group.id].includes(option.id)}
-                                    <button
-                                        type="button"
-                                        data-persona-drive-option={`${group.id}:${option.id}`}
-                                        class="kb-tag-chip"
-                                        class:active
-                                        aria-pressed={active}
-                                        title={option.output[keywordState.outputLang]}
-                                        disabled={disabled}
-                                        onclick={() => { keywordState = toggleDriveOption(keywordState, group.id, option.id) }}
-                                    >{option.label[uiLang]}</button>
-                                {/each}
-                            </div>
-                        </div>
-                    {/each}
-                </div>
-            {:else if activeTab === 'tone'}
-                <div class="kb-group-stack">
-                    <div class="kb-group">
-                        <div class="kb-group-head">
-                            <h3>{copy.nuanceTitle}</h3>
-                            <span>{copy.nuanceHint}</span>
-                        </div>
-                        <div class="kb-chip-grid">
-                            {#each PERSONA_NUANCE_OPTIONS as option (option.id)}
-                                {@const active = keywordState.nuances.includes(option.id)}
-                                <button
-                                    type="button"
-                                    data-persona-nuance-option={option.id}
-                                    class="kb-tag-chip"
-                                    class:active
-                                    aria-pressed={active}
-                                    title={option.output[keywordState.outputLang]}
-                                    disabled={disabled}
-                                    onclick={() => { keywordState = toggleNuanceOption(keywordState, option.id) }}
-                                >{option.label[uiLang]}</button>
-                            {/each}
-                        </div>
-                    </div>
-
-                    <div class="kb-group">
-                        <div class="kb-group-head">
-                            <h3>{copy.speechRegisterTitle}</h3>
-                        </div>
-                        <div class="kb-chip-grid">
-                            {#each PERSONA_SPEECH_REGISTER_OPTIONS as option (option.id)}
-                                {@const active = keywordState.speechRegister === option.id}
-                                <button
-                                    type="button"
-                                    data-persona-speech-register={option.id}
-                                    class="kb-tag-chip"
-                                    class:active
-                                    aria-pressed={active}
-                                    title={option.output[keywordState.outputLang]}
-                                    disabled={disabled}
-                                    onclick={() => { keywordState = toggleSpeechRegister(keywordState, option.id) }}
-                                >{option.label[uiLang]}</button>
-                            {/each}
-                        </div>
-                    </div>
-
-                    <div class="kb-group">
-                        <div class="kb-group-head">
-                            <h3>{copy.speechStyleTitle}</h3>
-                        </div>
-                        <div class="kb-chip-grid">
-                            {#each PERSONA_SPEECH_STYLE_OPTIONS as option (option.id)}
-                                {@const active = keywordState.speechStyles.includes(option.id)}
-                                <button
-                                    type="button"
-                                    data-persona-speech-style={option.id}
-                                    class="kb-tag-chip"
-                                    class:active
-                                    aria-pressed={active}
-                                    title={option.output[keywordState.outputLang]}
-                                    disabled={disabled}
-                                    onclick={() => { keywordState = toggleSpeechStyle(keywordState, option.id) }}
-                                >{option.label[uiLang]}</button>
-                            {/each}
-                        </div>
-                    </div>
-
-                    <div class="kb-custom-field">
-                        <label for="persona-keyword-custom-trait">{copy.customTraitLabel}</label>
-                        <input
-                            id="persona-keyword-custom-trait"
-                            data-persona-keyword-custom-trait
-                            type="text"
-                            bind:value={keywordState.customTrait}
-                            placeholder={copy.customTraitPlaceholder}
-                            disabled={disabled}
-                        />
-                    </div>
-                </div>
-            {:else}
-                <div class="kb-appearance-grid">
-                    {#each PERSONA_APPEARANCE_GROUPS as group (group.id)}
-                        <div class="kb-group" data-persona-appearance-group={group.id}>
-                            <div class="kb-group-head">
-                                <h3>{group.title[uiLang]}</h3>
-                            </div>
-                            <div class="kb-chip-grid">
-                                {#each group.options as option (option.id)}
-                                    {@const active = isAppearanceSelected(group.id, group.mode, option.id)}
-                                    <button
-                                        type="button"
-                                        data-persona-appearance-option={`${group.id}:${option.id}`}
-                                        class="kb-tag-chip"
-                                        class:active
-                                        aria-pressed={active}
-                                        title={option.output[keywordState.outputLang]}
-                                        disabled={disabled}
-                                        onclick={() => { keywordState = toggleAppearanceOption(keywordState, group.id, option.id) }}
-                                    >{option.label[uiLang]}</button>
-                                {/each}
-                            </div>
-                        </div>
-                    {/each}
                 </div>
 
-                <div class="kb-custom-field">
+                {#if activeTab === 'spectrum'}
+                    <div class="kb-group-stack">
+                        {#each PERSONA_SPECTRUM_AXES as axis (axis.id)}
+                            {@const activeLevel = keywordState.spectrum[axis.id]}
+                            {@const groupKey = `spectrum:${axis.id}`}
+                            <div class="kb-group-card" data-persona-spectrum-axis={axis.id}>
+                                <button
+                                    type="button"
+                                    data-persona-group-toggle={groupKey}
+                                    class="kb-group-trigger"
+                                    aria-expanded={isGroupOpen(groupKey)}
+                                    onclick={() => toggleGroup(groupKey)}
+                                >
+                                    <span class="kb-group-trigger-title">
+                                        <span>{axis.title[uiLang]}</span>
+                                        <span class="kb-axis-poles">{axis.leftPole[uiLang]} ↔ {axis.rightPole[uiLang]}</span>
+                                    </span>
+                                    <ChevronDownIcon size={14} class={`kb-chevron ${isGroupOpen(groupKey) ? 'open' : ''}`} />
+                                </button>
+                                {#if isGroupOpen(groupKey)}
+                                    <div class="kb-group-body">
+                                        <div class="kb-spectrum-track" role="group" aria-label={axis.title[uiLang]}>
+                                            <button
+                                                type="button"
+                                                data-persona-spectrum-option={`${axis.id}:-2`}
+                                                class="kb-spectrum-cell"
+                                                class:active={activeLevel === -2}
+                                                aria-pressed={activeLevel === -2}
+                                                disabled={disabled}
+                                                title={axis.options[0].output[keywordState.outputLang]}
+                                                onclick={() => handleSpectrum(axis.id, -2)}
+                                            >{axis.options[0].label[uiLang]}</button>
+                                            <button
+                                                type="button"
+                                                data-persona-spectrum-option={`${axis.id}:-1`}
+                                                class="kb-spectrum-cell"
+                                                class:active={activeLevel === -1}
+                                                aria-pressed={activeLevel === -1}
+                                                disabled={disabled}
+                                                title={axis.options[1].output[keywordState.outputLang]}
+                                                onclick={() => handleSpectrum(axis.id, -1)}
+                                            >{axis.options[1].label[uiLang]}</button>
+                                            <button
+                                                type="button"
+                                                data-persona-spectrum-option={`${axis.id}:0`}
+                                                class="kb-spectrum-cell kb-spectrum-neutral"
+                                                class:neutral-active={activeLevel === 0}
+                                                aria-pressed={activeLevel === 0}
+                                                aria-label={copy.neutralAria(axis.title[uiLang])}
+                                                title={copy.neutral}
+                                                disabled={disabled}
+                                                onclick={() => handleSpectrum(axis.id, 0)}
+                                            >{copy.neutral}</button>
+                                            <button
+                                                type="button"
+                                                data-persona-spectrum-option={`${axis.id}:1`}
+                                                class="kb-spectrum-cell"
+                                                class:active={activeLevel === 1}
+                                                aria-pressed={activeLevel === 1}
+                                                disabled={disabled}
+                                                title={axis.options[2].output[keywordState.outputLang]}
+                                                onclick={() => handleSpectrum(axis.id, 1)}
+                                            >{axis.options[2].label[uiLang]}</button>
+                                            <button
+                                                type="button"
+                                                data-persona-spectrum-option={`${axis.id}:2`}
+                                                class="kb-spectrum-cell"
+                                                class:active={activeLevel === 2}
+                                                aria-pressed={activeLevel === 2}
+                                                disabled={disabled}
+                                                title={axis.options[3].output[keywordState.outputLang]}
+                                                onclick={() => handleSpectrum(axis.id, 2)}
+                                            >{axis.options[3].label[uiLang]}</button>
+                                        </div>
+                                    </div>
+                                {/if}
+                            </div>
+                        {/each}
+                    </div>
+                {:else if activeTab === 'drive'}
+                    <div class="kb-group-stack">
+                        {#each PERSONA_DRIVE_GROUPS as group (group.id)}
+                            {@const groupKey = `drive:${group.id}`}
+                            <div class="kb-group-card" data-persona-drive-group={group.id}>
+                                <button
+                                    type="button"
+                                    data-persona-group-toggle={groupKey}
+                                    class="kb-group-trigger"
+                                    aria-expanded={isGroupOpen(groupKey)}
+                                    onclick={() => toggleGroup(groupKey)}
+                                >
+                                    <span class="kb-group-trigger-title">
+                                        <span>{group.title[uiLang]}</span>
+                                    </span>
+                                    <ChevronDownIcon size={14} class={`kb-chevron ${isGroupOpen(groupKey) ? 'open' : ''}`} />
+                                </button>
+                                {#if isGroupOpen(groupKey)}
+                                    <div class="kb-group-body">
+                                        <p class="kb-group-hint">{group.hint[uiLang]}</p>
+                                        <div class="kb-chip-grid">
+                                            {#each group.options as option (option.id)}
+                                                {@const active = keywordState.drives[group.id].includes(option.id)}
+                                                <button
+                                                    type="button"
+                                                    data-skin-part="button"
+                                                    data-skin-variant={active ? 'binding' : 'default'}
+                                                    data-persona-drive-option={`${group.id}:${option.id}`}
+                                                    class="risu-button-lift kb-pill-btn"
+                                                    class:active
+                                                    aria-pressed={active}
+                                                    title={option.output[keywordState.outputLang]}
+                                                    disabled={disabled}
+                                                    onclick={() => { keywordState = toggleDriveOption(keywordState, group.id, option.id) }}
+                                                >{option.label[uiLang]}</button>
+                                            {/each}
+                                        </div>
+                                    </div>
+                                {/if}
+                            </div>
+                        {/each}
+                    </div>
+                {:else if activeTab === 'tone'}
+                    <div class="kb-group-stack">
+                        <div class="kb-group-card">
+                            <button
+                                type="button"
+                                data-persona-group-toggle="tone:nuances"
+                                class="kb-group-trigger"
+                                aria-expanded={isGroupOpen('tone:nuances')}
+                                onclick={() => toggleGroup('tone:nuances')}
+                            >
+                                <span class="kb-group-trigger-title"><span>{copy.nuanceTitle}</span></span>
+                                <ChevronDownIcon size={14} class={`kb-chevron ${isGroupOpen('tone:nuances') ? 'open' : ''}`} />
+                            </button>
+                            {#if isGroupOpen('tone:nuances')}
+                                <div class="kb-group-body">
+                                    <p class="kb-group-hint">{copy.nuanceHint}</p>
+                                    <div class="kb-chip-grid">
+                                        {#each PERSONA_NUANCE_OPTIONS as option (option.id)}
+                                            {@const active = keywordState.nuances.includes(option.id)}
+                                            <button
+                                                type="button"
+                                                data-skin-part="button"
+                                                data-skin-variant={active ? 'binding' : 'default'}
+                                                data-persona-nuance-option={option.id}
+                                                class="risu-button-lift kb-pill-btn"
+                                                class:active
+                                                aria-pressed={active}
+                                                title={option.output[keywordState.outputLang]}
+                                                disabled={disabled}
+                                                onclick={() => { keywordState = toggleNuanceOption(keywordState, option.id) }}
+                                            >{option.label[uiLang]}</button>
+                                        {/each}
+                                    </div>
+                                </div>
+                            {/if}
+                        </div>
+
+                        <div class="kb-group-card">
+                            <button
+                                type="button"
+                                data-persona-group-toggle="tone:register"
+                                class="kb-group-trigger"
+                                aria-expanded={isGroupOpen('tone:register')}
+                                onclick={() => toggleGroup('tone:register')}
+                            >
+                                <span class="kb-group-trigger-title"><span>{copy.speechRegisterTitle}</span></span>
+                                <ChevronDownIcon size={14} class={`kb-chevron ${isGroupOpen('tone:register') ? 'open' : ''}`} />
+                            </button>
+                            {#if isGroupOpen('tone:register')}
+                                <div class="kb-group-body">
+                                    <div class="kb-chip-grid">
+                                        {#each PERSONA_SPEECH_REGISTER_OPTIONS as option (option.id)}
+                                            {@const active = keywordState.speechRegister === option.id}
+                                            <button
+                                                type="button"
+                                                data-skin-part="button"
+                                                data-skin-variant={active ? 'binding' : 'default'}
+                                                data-persona-speech-register={option.id}
+                                                class="risu-button-lift kb-pill-btn"
+                                                class:active
+                                                aria-pressed={active}
+                                                title={option.output[keywordState.outputLang]}
+                                                disabled={disabled}
+                                                onclick={() => { keywordState = toggleSpeechRegister(keywordState, option.id) }}
+                                            >{option.label[uiLang]}</button>
+                                        {/each}
+                                    </div>
+                                </div>
+                            {/if}
+                        </div>
+
+                        <div class="kb-group-card">
+                            <button
+                                type="button"
+                                data-persona-group-toggle="tone:style"
+                                class="kb-group-trigger"
+                                aria-expanded={isGroupOpen('tone:style')}
+                                onclick={() => toggleGroup('tone:style')}
+                            >
+                                <span class="kb-group-trigger-title"><span>{copy.speechStyleTitle}</span></span>
+                                <ChevronDownIcon size={14} class={`kb-chevron ${isGroupOpen('tone:style') ? 'open' : ''}`} />
+                            </button>
+                            {#if isGroupOpen('tone:style')}
+                                <div class="kb-group-body">
+                                    <div class="kb-chip-grid">
+                                        {#each PERSONA_SPEECH_STYLE_OPTIONS as option (option.id)}
+                                            {@const active = keywordState.speechStyles.includes(option.id)}
+                                            <button
+                                                type="button"
+                                                data-skin-part="button"
+                                                data-skin-variant={active ? 'binding' : 'default'}
+                                                data-persona-speech-style={option.id}
+                                                class="risu-button-lift kb-pill-btn"
+                                                class:active
+                                                aria-pressed={active}
+                                                title={option.output[keywordState.outputLang]}
+                                                disabled={disabled}
+                                                onclick={() => { keywordState = toggleSpeechStyle(keywordState, option.id) }}
+                                            >{option.label[uiLang]}</button>
+                                        {/each}
+                                    </div>
+                                </div>
+                            {/if}
+                        </div>
+                    </div>
+                {:else}
+                    <div class="kb-group-stack">
+                        {#each PERSONA_APPEARANCE_GROUPS as group (group.id)}
+                            {@const groupKey = `appearance:${group.id}`}
+                            <div class="kb-group-card" data-persona-appearance-group={group.id}>
+                                <button
+                                    type="button"
+                                    data-persona-group-toggle={groupKey}
+                                    class="kb-group-trigger"
+                                    aria-expanded={isGroupOpen(groupKey)}
+                                    onclick={() => toggleGroup(groupKey)}
+                                >
+                                    <span class="kb-group-trigger-title"><span>{group.title[uiLang]}</span></span>
+                                    <ChevronDownIcon size={14} class={`kb-chevron ${isGroupOpen(groupKey) ? 'open' : ''}`} />
+                                </button>
+                                {#if isGroupOpen(groupKey)}
+                                    <div class="kb-group-body">
+                                        <div class="kb-chip-grid">
+                                            {#each group.options as option (option.id)}
+                                                {@const active = isAppearanceSelected(group.id, group.mode, option.id)}
+                                                <button
+                                                    type="button"
+                                                    data-skin-part="button"
+                                                    data-skin-variant={active ? 'binding' : 'default'}
+                                                    data-persona-appearance-option={`${group.id}:${option.id}`}
+                                                    class="risu-button-lift kb-pill-btn"
+                                                    class:active
+                                                    aria-pressed={active}
+                                                    title={option.output[keywordState.outputLang]}
+                                                    disabled={disabled}
+                                                    onclick={() => { keywordState = toggleAppearanceOption(keywordState, group.id, option.id) }}
+                                                >{option.label[uiLang]}</button>
+                                            {/each}
+                                        </div>
+                                    </div>
+                                {/if}
+                            </div>
+                        {/each}
+                    </div>
+                {/if}
+            </div>
+        {/if}
+    </aside>
+
+    <!-- Right Main Workspace: minimal top toolbar + custom input & dock + AI instruction + Original/Revision -->
+    <div class="kb-main">
+        {@render topToolbar?.()}
+
+        <section class="kb-dock" data-persona-keyword-dock>
+            <!-- Custom input row sits right at the top of the main-side dock -->
+            <div class="kb-custom-row">
+                {#if activeTab === 'appearance'}
                     <label for="persona-keyword-custom-appearance">{copy.customAppearanceLabel}</label>
                     <input
                         id="persona-keyword-custom-appearance"
+                        data-skin-part="input"
                         data-persona-keyword-custom-appearance
                         type="text"
                         bind:value={keywordState.customAppearance}
                         placeholder={copy.customAppearancePlaceholder}
                         disabled={disabled}
                     />
-                </div>
-            {/if}
-        </div>
+                {:else}
+                    <label for="persona-keyword-custom-trait">{copy.customTraitLabel}</label>
+                    <input
+                        id="persona-keyword-custom-trait"
+                        data-skin-part="input"
+                        data-persona-keyword-custom-trait
+                        type="text"
+                        bind:value={keywordState.customTrait}
+                        placeholder={copy.customTraitPlaceholder}
+                        disabled={disabled}
+                    />
+                {/if}
+            </div>
 
-        <div class="kb-footer">
-            <div class="kb-summary">
+            <div class="kb-dock-selection">
                 {#if visibleChips.length > 0}
                     <div class="kb-selected-chips">
                         {#each visibleChips as chip (chip.key)}
                             <button
                                 type="button"
+                                data-skin-part="chip"
+                                data-skin-variant="secondary"
                                 class="kb-selected-chip"
                                 aria-label={copy.removeChip(chip.label)}
                                 title={copy.removeChip(chip.label)}
@@ -461,61 +652,169 @@
                 {/if}
             </div>
 
-            <div class="kb-apply-actions">
-                <ShButton
-                    data-persona-keyword-apply-replace
-                    size="sm"
-                    variant="primary"
-                    disabled={disabled || !hasSelection}
-                    onclick={() => handleApply('replace')}
-                >{copy.applyReplace}</ShButton>
-                <ShButton
-                    data-persona-keyword-apply-append
-                    size="sm"
-                    variant="outline"
-                    disabled={disabled || !hasSelection}
-                    onclick={() => handleApply('append')}
-                >{copy.applyAppend}</ShButton>
-                <ShButton
-                    data-persona-keyword-refine-ai
-                    size="sm"
-                    variant="soft-primary"
-                    disabled={disabled || !hasSelection}
-                    onclick={handleRefine}
-                >
-                    <SparklesIcon size={14} />
-                    <span>{copy.refineWithAi}</span>
-                </ShButton>
+            <div class="kb-dock-controls">
+                {#if hasExistingDraft}
+                    <div class="kb-refine-mode" data-persona-keyword-refine-mode-bar>
+                        <div class="kb-refine-mode-row">
+                            <span class="kb-strip-label">{copy.refineModeLabel}</span>
+                            <div class="kb-segmented" role="radiogroup" aria-label={copy.refineModeLabel}>
+                                <button
+                                    type="button"
+                                    role="radio"
+                                    data-persona-keyword-refine-mode="preserve"
+                                    class:active={effectiveRefineMode === 'preserve'}
+                                    aria-checked={effectiveRefineMode === 'preserve'}
+                                    disabled={disabled}
+                                    onclick={() => { refineModeChoice = 'preserve' }}
+                                >{copy.refineModePreserve}</button>
+                                <button
+                                    type="button"
+                                    role="radio"
+                                    data-persona-keyword-refine-mode="overwrite"
+                                    class:active={effectiveRefineMode === 'overwrite'}
+                                    aria-checked={effectiveRefineMode === 'overwrite'}
+                                    disabled={disabled}
+                                    onclick={() => { refineModeChoice = 'overwrite' }}
+                                >{copy.refineModeOverwrite}</button>
+                            </div>
+                        </div>
+                        <p class="kb-refine-mode-hint">
+                            {effectiveRefineMode === 'preserve' ? copy.refineModePreserveHint : copy.refineModeOverwriteHint}
+                        </p>
+                    </div>
+                {/if}
+
+                <div class="kb-apply-actions">
+                    <ShButton
+                        data-persona-keyword-apply-replace
+                        size="sm"
+                        variant="default"
+                        disabled={disabled || !hasSelection}
+                        onclick={() => handleApply('replace')}
+                    >{copy.applyReplace}</ShButton>
+                    <ShButton
+                        data-persona-keyword-apply-append
+                        size="sm"
+                        variant="outline"
+                        disabled={disabled || !hasSelection}
+                        onclick={() => handleApply('append')}
+                    >{copy.applyAppend}</ShButton>
+                    <ShButton
+                        data-persona-keyword-refine-ai
+                        size="sm"
+                        variant="primary"
+                        disabled={disabled || !hasSelection}
+                        onclick={handleRefine}
+                    >
+                        <SparklesIcon size={14} />
+                        <span>{copy.refineWithAi}</span>
+                    </ShButton>
+                </div>
             </div>
-        </div>
-    {/if}
-</section>
+        </section>
+
+        {@render mainWorkspace?.()}
+    </div>
+</div>
+</div>
 
 <style>
-    .keyword-builder {
+    .kb-shell-host {
+        container: kb-shell / inline-size;
         display: flex;
         flex-direction: column;
-        gap: .7rem;
+        min-height: 0;
+        flex: 1 1 auto;
+        height: 100%;
+    }
+
+    .kb-shell {
+        display: flex;
+        flex-direction: column;
+        gap: .75rem;
+        min-height: 0;
+        flex: 1 1 auto;
+        overflow-y: auto;
+    }
+
+    .kb-sidebar {
+        display: flex;
+        flex-direction: column;
+        gap: .6rem;
+        min-width: 0;
         border: 1px solid var(--color-darkborderc);
-        border-radius: calc(var(--risu-radius-lg) * 1.3);
-        padding: .85rem;
+        border-radius: calc(var(--risu-radius-lg) * 1.25);
+        padding: .75rem;
         background: var(--color-surface-raised);
     }
 
+    .kb-sidebar-scroll {
+        display: flex;
+        flex-direction: column;
+        gap: .5rem;
+        min-height: 0;
+    }
+
+    .kb-main {
+        display: flex;
+        flex-direction: column;
+        gap: .75rem;
+        min-width: 0;
+        min-height: 0;
+        flex: 1 1 0;
+    }
+
+    /* Wide split layout (matches PersonaSettings explorer + editor split) */
+    @container kb-shell (min-width: 54rem) {
+        .kb-shell--split {
+            display: grid;
+            grid-template-columns: clamp(20.5rem, 35%, 25.5rem) minmax(0, 1fr);
+            gap: .85rem;
+            height: 100%;
+            overflow: hidden;
+        }
+
+        .kb-shell--split .kb-sidebar {
+            min-height: 0;
+            height: 100%;
+            overflow: hidden;
+        }
+
+        .kb-shell--split .kb-sidebar-scroll {
+            flex: 1 1 0;
+            overflow-y: auto;
+            padding-right: .2rem;
+            scrollbar-gutter: stable;
+            scrollbar-width: thin;
+            scrollbar-color: color-mix(in srgb, var(--color-textcolor2) 38%, transparent) transparent;
+        }
+
+        .kb-shell--split .kb-main {
+            height: 100%;
+            overflow-y: auto;
+            padding-right: .2rem;
+            scrollbar-gutter: stable;
+            scrollbar-width: thin;
+            scrollbar-color: color-mix(in srgb, var(--color-textcolor2) 38%, transparent) transparent;
+        }
+    }
+
+    /* Sidebar header */
     .kb-header {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: .55rem;
+        gap: .45rem;
+        flex-shrink: 0;
     }
 
     .kb-collapse-trigger {
         display: inline-flex;
         align-items: center;
-        gap: .5rem;
-        min-height: 2rem;
-        padding: .2rem .35rem;
+        gap: .4rem;
+        min-height: 1.9rem;
+        padding: .15rem .3rem;
         border-radius: calc(var(--risu-radius-lg) * .85);
         color: var(--color-textcolor);
         text-align: left;
@@ -527,11 +826,11 @@
     }
 
     .kb-collapse-trigger:focus-visible,
-    .kb-lang-switch button:focus-visible,
-    .kb-archetype-chip:focus-visible,
+    .kb-segmented button:focus-visible,
     .kb-tab:focus-visible,
+    .kb-group-trigger:focus-visible,
     .kb-spectrum-cell:focus-visible,
-    .kb-tag-chip:focus-visible,
+    .kb-pill-btn:focus-visible,
     .kb-selected-chip:focus-visible {
         outline: 2px solid var(--color-borderc);
         outline-offset: 1px;
@@ -540,7 +839,7 @@
     .kb-title-wrap {
         display: inline-flex;
         align-items: center;
-        gap: .45rem;
+        gap: .4rem;
         flex-wrap: wrap;
     }
 
@@ -550,30 +849,32 @@
     }
 
     .kb-title {
-        font-size: .9rem;
-        font-weight: 650;
+        font-size: .86rem;
+        font-weight: 700;
+        letter-spacing: -.01em;
         color: var(--color-textcolor);
     }
 
     .kb-count-pill {
         display: inline-flex;
         align-items: center;
-        padding: .1rem .45rem;
-        border-radius: 999px;
-        background: color-mix(in srgb, var(--color-primary) 18%, var(--color-surface-inset));
-        color: var(--color-textcolor);
-        font-size: .72rem;
-        font-weight: 600;
+        height: 1.25rem;
+        padding: 0 .45rem;
+        border-radius: 9999px;
+        background: var(--color-binding);
+        color: var(--color-binding-text);
+        font-size: .69rem;
+        font-weight: 700;
         font-variant-numeric: tabular-nums;
     }
 
-    .kb-collapse-trigger :global(.kb-chevron) {
+    :global(.kb-chevron) {
         color: var(--color-textcolor2);
-        transition: transform 160ms ease;
+        transition: transform 150ms ease;
         flex-shrink: 0;
     }
 
-    .kb-collapse-trigger :global(.kb-chevron.open) {
+    :global(.kb-chevron.open) {
         transform: rotate(180deg);
     }
 
@@ -581,412 +882,409 @@
         display: inline-flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: .4rem;
+        gap: .35rem;
     }
 
-    .kb-lang-switch {
+    /* Segmented pill control */
+    .kb-segmented {
         display: inline-flex;
         align-items: center;
         padding: 2px;
         border: 1px solid var(--color-darkborderc);
-        border-radius: calc(var(--risu-radius-lg) * .85);
+        border-radius: 9999px;
         background: var(--color-surface-inset);
     }
 
-    .kb-lang-switch button {
-        min-height: 1.7rem;
-        padding: .15rem .55rem;
-        border-radius: calc(var(--risu-radius-lg) * .65);
-        font-size: .74rem;
+    .kb-segmented button {
+        min-height: 1.6rem;
+        padding: .12rem .58rem;
+        border-radius: 9999px;
+        font-size: .73rem;
         font-weight: 600;
         color: var(--color-textcolor2);
-        transition: background-color 140ms ease, color 140ms ease;
+        white-space: nowrap;
+        transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
     }
 
-    .kb-lang-switch button:hover:not(:disabled) {
+    .kb-segmented button:hover:not(:disabled):not(.active) {
         color: var(--color-textcolor);
     }
 
-    .kb-lang-switch button.active {
+    .kb-segmented button.active {
         background: var(--color-binding);
         color: var(--color-binding-text);
+        box-shadow: var(--risu-shadow-raised, 0 1px 2px color-mix(in srgb, var(--color-shadow) 35%, transparent));
     }
 
-    .kb-subtitle {
-        margin: -.2rem 0 0;
-        font-size: .78rem;
-        line-height: 1.45;
-        color: var(--color-textcolor2);
-    }
-
-    .kb-archetypes {
-        display: flex;
-        align-items: flex-start;
-        gap: .55rem;
-        padding-top: .1rem;
-    }
-
-    .kb-strip-label {
-        flex-shrink: 0;
-        padding-top: .28rem;
-        font-size: .74rem;
-        font-weight: 600;
-        color: var(--color-textcolor2);
-    }
-
-    .kb-archetype-list {
-        display: flex;
-        flex-wrap: wrap;
-        gap: .35rem;
-        min-width: 0;
-    }
-
-    .kb-archetype-chip {
-        min-height: 1.85rem;
-        padding: .2rem .6rem;
-        border: 1px solid var(--color-darkborderc);
-        border-radius: 999px;
-        background: var(--color-surface-inset);
-        color: var(--color-textcolor);
-        font-size: .75rem;
-        font-weight: 550;
-        transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-    }
-
-    .kb-archetype-chip:hover:not(:disabled) {
-        border-color: var(--color-borderc);
-        background: color-mix(in srgb, var(--color-selected) 55%, var(--color-surface-inset));
-    }
-
-    .kb-archetype-chip.active {
-        border-color: var(--color-primary);
-        background: color-mix(in srgb, var(--color-primary) 22%, var(--color-surface-inset));
-        color: var(--color-textcolor);
-        font-weight: 650;
-    }
-
+    /* Top category tabs (2x2 inside compact sidebar for crisp readability, 4-col when wide) */
     .kb-tabs {
-        display: flex;
-        flex-wrap: wrap;
-        gap: .3rem;
-        border-bottom: 1px solid color-mix(in srgb, var(--color-darkborderc) 80%, transparent);
-        padding-bottom: .5rem;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 4px;
+        padding: 4px;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * 1.05);
+        background: var(--color-surface-inset);
+        flex-shrink: 0;
     }
 
     .kb-tab {
         display: inline-flex;
         align-items: center;
-        gap: .38rem;
-        min-height: 2rem;
-        padding: .25rem .7rem;
-        border-radius: calc(var(--risu-radius-lg) * .85);
-        font-size: .8rem;
+        justify-content: center;
+        gap: .35rem;
+        min-height: 2.1rem;
+        padding: .22rem .5rem;
+        border-radius: calc(var(--risu-radius-lg) * .8);
+        font-size: .78rem;
         font-weight: 600;
         color: var(--color-textcolor2);
-        transition: background-color 140ms ease, color 140ms ease;
+        white-space: nowrap;
+        transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
     }
 
-    .kb-tab:hover {
+    .kb-tab:hover:not(.active) {
         color: var(--color-textcolor);
         background: color-mix(in srgb, var(--color-selected) 45%, transparent);
     }
 
     .kb-tab.active {
-        background: color-mix(in srgb, var(--color-primary) 18%, var(--color-surface-inset));
+        background: var(--color-darkbutton);
         color: var(--color-textcolor);
+        box-shadow:
+            0 1px 3px color-mix(in srgb, var(--color-shadow) 32%, transparent),
+            inset 0 0 0 1px color-mix(in srgb, var(--color-borderc) 45%, transparent);
     }
 
     .kb-tab-badge {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
+        flex-shrink: 0;
         min-width: 1.15rem;
         height: 1.15rem;
         padding: 0 .3rem;
-        border-radius: 999px;
-        background: var(--color-binding);
-        color: var(--color-binding-text);
+        border-radius: 9999px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         font-size: .68rem;
         font-weight: 700;
+        line-height: 1;
         font-variant-numeric: tabular-nums;
-    }
-
-    .kb-panel {
-        display: flex;
-        flex-direction: column;
-        gap: .75rem;
-    }
-
-    .kb-spectrum-list {
-        display: flex;
-        flex-direction: column;
-        gap: .55rem;
-    }
-
-    .kb-spectrum-row {
-        display: grid;
-        grid-template-columns: minmax(9.5rem, 12rem) minmax(0, 1fr);
-        align-items: center;
-        gap: .65rem;
-    }
-
-    .kb-spectrum-meta {
-        display: flex;
-        flex-direction: column;
-        gap: .1rem;
-        min-width: 0;
-    }
-
-    .kb-axis-title {
-        font-size: .8rem;
-        font-weight: 650;
-        color: var(--color-textcolor);
-    }
-
-    .kb-axis-poles {
-        font-size: .71rem;
-        color: var(--color-textcolor2);
-        overflow-wrap: anywhere;
-    }
-
-    .kb-spectrum-track {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(3.2rem, .62fr) minmax(0, 1fr) minmax(0, 1fr);
-        gap: 3px;
-        padding: 3px;
-        border: 1px solid var(--color-darkborderc);
-        border-radius: calc(var(--risu-radius-lg) * .95);
-        background: var(--color-surface-inset);
-    }
-
-    .kb-spectrum-cell {
-        min-height: 2rem;
-        padding: .25rem .35rem;
-        border-radius: calc(var(--risu-radius-lg) * .7);
-        font-size: .74rem;
-        font-weight: 550;
-        line-height: 1.25;
-        color: var(--color-textcolor2);
-        text-align: center;
-        word-break: keep-all;
-        overflow-wrap: break-word;
-        transition: background-color 140ms ease, color 140ms ease;
-    }
-
-    .kb-spectrum-cell:hover:not(:disabled) {
-        background: color-mix(in srgb, var(--color-selected) 55%, transparent);
-        color: var(--color-textcolor);
-    }
-
-    .kb-spectrum-cell.active {
-        background: var(--color-binding);
+        background: var(--color-binding-border);
         color: var(--color-binding-text);
-        font-weight: 650;
     }
 
-    .kb-spectrum-neutral {
-        font-size: .7rem;
-        opacity: .72;
-    }
-
-    .kb-spectrum-neutral.neutral-active {
-        background: color-mix(in srgb, var(--color-darkborderc) 55%, transparent);
-        color: var(--color-textcolor);
-        opacity: 1;
-    }
-
+    /* Collapsible group cards (matching sidebar ShAccordion group cards) */
     .kb-group-stack {
         display: flex;
         flex-direction: column;
-        gap: .8rem;
-    }
-
-    .kb-appearance-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: .75rem .9rem;
-    }
-
-    .kb-group {
-        display: flex;
-        flex-direction: column;
-        gap: .4rem;
-        min-width: 0;
-    }
-
-    .kb-group-head {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
         gap: .45rem;
+        flex-shrink: 0;
     }
 
-    .kb-group-head h3 {
-        margin: 0;
+    .kb-group-card {
+        flex-shrink: 0;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * 1.05);
+        background: color-mix(in srgb, var(--color-darkbutton) 32%, var(--color-surface-inset));
+        overflow: hidden;
+    }
+
+    .kb-group-trigger {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: .5rem;
+        width: 100%;
+        min-height: 2.25rem;
+        padding: .45rem .7rem;
+        background: color-mix(in srgb, var(--color-darkbutton) 65%, var(--color-surface-inset));
+        color: var(--color-textcolor);
         font-size: .8rem;
         font-weight: 650;
-        color: var(--color-textcolor);
+        text-align: left;
+        transition: background-color 140ms ease;
     }
 
-    .kb-group-head span {
+    .kb-group-trigger:hover {
+        background: var(--color-selected);
+    }
+
+    .kb-group-trigger-title {
+        display: inline-flex;
+        align-items: baseline;
+        gap: .45rem;
+        min-width: 0;
+        flex-wrap: wrap;
+    }
+
+    .kb-group-summary {
         font-size: .72rem;
+        font-weight: 550;
+        color: var(--color-primary);
+    }
+
+    .kb-axis-poles {
+        font-size: .7rem;
+        font-weight: 500;
+        color: var(--color-textcolor2);
+    }
+
+    .kb-group-body {
+        display: flex;
+        flex-direction: column;
+        gap: .45rem;
+        padding: .6rem .7rem;
+        border-top: 1px solid color-mix(in srgb, var(--color-darkborderc) 75%, transparent);
+    }
+
+    .kb-group-hint {
+        margin: 0;
+        font-size: .72rem;
+        line-height: 1.38;
         color: var(--color-textcolor2);
     }
 
     .kb-chip-grid {
         display: flex;
         flex-wrap: wrap;
-        gap: .35rem;
+        gap: .36rem;
     }
 
-    .kb-tag-chip {
-        min-height: 1.95rem;
-        padding: .22rem .62rem;
+    /* Tactile pill toggle buttons */
+    .kb-pill-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 2rem;
+        padding: .22rem .68rem;
         border: 1px solid var(--color-darkborderc);
-        border-radius: calc(var(--risu-radius-lg) * .85);
-        background: var(--color-surface-inset);
-        color: var(--color-textcolor);
-        font-size: .76rem;
-        font-weight: 500;
+        border-radius: 9999px;
+        background: var(--color-darkbutton);
+        color: var(--color-textcolor2);
+        font-size: .77rem;
+        font-weight: 550;
         line-height: 1.25;
-        transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+        white-space: nowrap;
+        transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
     }
 
-    .kb-tag-chip:hover:not(:disabled) {
+    .kb-pill-btn--compact {
+        min-height: 1.85rem;
+        padding: .18rem .6rem;
+        font-size: .74rem;
+    }
+
+    .kb-pill-btn:hover:not(:disabled):not(.active) {
         border-color: var(--color-borderc);
-        background: color-mix(in srgb, var(--color-selected) 55%, var(--color-surface-inset));
+        background: var(--color-selected);
+        color: var(--color-textcolor);
     }
 
-    .kb-tag-chip.active {
+    .kb-pill-btn.active {
         border-color: var(--color-binding-border);
         background: var(--color-binding);
         color: var(--color-binding-text);
-        font-weight: 600;
+        font-weight: 650;
+        box-shadow: var(--risu-shadow-raised, 0 1px 3px color-mix(in srgb, var(--color-shadow) 35%, transparent));
     }
 
-    .kb-custom-field {
+    .kb-pill-btn:disabled {
+        opacity: .5;
+        pointer-events: none;
+    }
+
+    /* Compact 5-step spectrum pill track */
+    .kb-spectrum-track {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(2.5rem, .62fr) minmax(0, 1fr) minmax(0, 1fr);
+        gap: 3px;
+        padding: 3px;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: 9999px;
+        background: var(--color-surface-inset);
+    }
+
+    .kb-spectrum-cell {
+        min-height: 1.95rem;
+        padding: .2rem .22rem;
+        border-radius: 9999px;
+        font-size: .72rem;
+        font-weight: 550;
+        line-height: 1.2;
+        color: var(--color-textcolor2);
+        text-align: center;
+        word-break: keep-all;
+        overflow-wrap: break-word;
+        transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+    }
+
+    .kb-spectrum-cell:hover:not(:disabled):not(.active) {
+        background: color-mix(in srgb, var(--color-selected) 60%, transparent);
+        color: var(--color-textcolor);
+    }
+
+    .kb-spectrum-cell.active {
+        background: var(--color-binding);
+        color: var(--color-binding-text);
+        font-weight: 700;
+        box-shadow: var(--risu-shadow-raised, 0 1px 3px color-mix(in srgb, var(--color-shadow) 35%, transparent));
+    }
+
+    .kb-spectrum-neutral {
+        font-size: .69rem;
+        opacity: .72;
+    }
+
+    .kb-spectrum-neutral.neutral-active {
+        background: color-mix(in srgb, var(--color-darkbutton) 85%, transparent);
+        color: var(--color-textcolor);
+        opacity: 1;
+    }
+
+    /* Right Workspace Keyword Dock */
+    .kb-dock {
+        display: flex;
+        flex-direction: column;
+        gap: .6rem;
+        padding: .75rem .85rem;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * 1.2);
+        background: var(--color-surface-raised);
+    }
+
+    .kb-custom-row {
         display: flex;
         flex-direction: column;
         gap: .32rem;
     }
 
-    .kb-custom-field label {
+    .kb-custom-row label {
         font-size: .76rem;
-        font-weight: 600;
+        font-weight: 650;
         color: var(--color-textcolor2);
     }
 
-    .kb-custom-field input {
+    .kb-custom-row input {
         width: 100%;
-        min-height: 2.2rem;
+        min-height: 2.25rem;
         border: 1px solid var(--color-darkborderc);
-        border-radius: calc(var(--risu-radius-lg) * .9);
-        padding: .4rem .65rem;
+        border-radius: 9999px;
+        padding: .35rem .85rem;
         background: var(--color-surface-inset);
         color: var(--color-textcolor);
         font-size: .8rem;
         outline: none;
+        transition: border-color 140ms ease, box-shadow 140ms ease;
     }
 
-    .kb-custom-field input:focus {
+    .kb-custom-row input:focus {
         border-color: var(--color-borderc);
-        box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-borderc) 30%, transparent);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-borderc) 32%, transparent);
     }
 
-    .kb-footer {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: .65rem;
-        padding-top: .65rem;
-        border-top: 1px solid color-mix(in srgb, var(--color-darkborderc) 80%, transparent);
-    }
-
-    .kb-summary {
+    .kb-dock-selection {
         display: flex;
         flex-direction: column;
         gap: .3rem;
-        flex: 1 1 18rem;
-        min-width: 0;
     }
 
     .kb-selected-chips {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: .3rem;
+        gap: .32rem;
     }
 
     .kb-selected-chip {
         display: inline-flex;
         align-items: center;
-        gap: .25rem;
-        min-height: 1.65rem;
-        padding: .1rem .48rem;
-        border: 1px solid color-mix(in srgb, var(--color-primary) 45%, var(--color-darkborderc));
-        border-radius: 999px;
-        background: color-mix(in srgb, var(--color-primary) 14%, var(--color-surface-inset));
+        gap: .28rem;
+        min-height: 1.7rem;
+        padding: .12rem .52rem;
+        border: 1px solid color-mix(in srgb, var(--color-binding-border) 60%, var(--color-darkborderc));
+        border-radius: 9999px;
+        background: color-mix(in srgb, var(--color-binding) 24%, var(--color-darkbutton));
         color: var(--color-textcolor);
-        font-size: .72rem;
-        font-weight: 550;
+        font-size: .73rem;
+        font-weight: 600;
+        transition: background-color 140ms ease, border-color 140ms ease;
     }
 
     .kb-selected-chip:hover:not(:disabled) {
-        background: color-mix(in srgb, var(--color-primary) 26%, var(--color-surface-inset));
+        background: color-mix(in srgb, var(--color-binding) 40%, var(--color-darkbutton));
+        border-color: var(--color-binding-border);
     }
 
     .kb-more-chips {
         font-size: .72rem;
-        font-weight: 600;
+        font-weight: 650;
         color: var(--color-textcolor2);
         padding-left: .15rem;
     }
 
     .kb-empty-hint {
         margin: 0;
-        font-size: .76rem;
+        font-size: .75rem;
         line-height: 1.4;
         color: var(--color-textcolor2);
     }
 
     .kb-dense-warning {
         margin: 0;
-        font-size: .74rem;
+        font-size: .73rem;
         line-height: 1.4;
         color: var(--color-warning);
+    }
+
+    .kb-dock-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: .6rem;
+        padding-top: .55rem;
+        border-top: 1px solid color-mix(in srgb, var(--color-darkborderc) 75%, transparent);
+    }
+
+    .kb-refine-mode {
+        display: flex;
+        flex-direction: column;
+        gap: .25rem;
+        min-width: 0;
+        flex: 1 1 17rem;
+    }
+
+    .kb-refine-mode-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: .45rem;
+    }
+
+    .kb-strip-label {
+        flex-shrink: 0;
+        font-size: .74rem;
+        font-weight: 650;
+        color: var(--color-textcolor2);
+        white-space: nowrap;
+    }
+
+    .kb-refine-mode-hint {
+        margin: 0;
+        font-size: .71rem;
+        line-height: 1.38;
+        color: var(--color-textcolor2);
+        word-break: keep-all;
+        text-wrap: pretty;
     }
 
     .kb-apply-actions {
         display: inline-flex;
         flex-wrap: wrap;
         align-items: center;
+        justify-content: flex-end;
         gap: .4rem;
+        margin-left: auto;
         flex-shrink: 0;
-    }
-
-    @media (max-width: 760px) {
-        .kb-spectrum-row {
-            grid-template-columns: 1fr;
-            gap: .3rem;
-        }
-
-        .kb-spectrum-cell {
-            padding: .24rem .2rem;
-            font-size: .72rem;
-        }
-
-        .kb-appearance-grid {
-            grid-template-columns: 1fr;
-        }
-
-        .kb-archetypes {
-            flex-direction: column;
-            gap: .3rem;
-        }
-
-        .kb-strip-label {
-            padding-top: 0;
-        }
     }
 </style>

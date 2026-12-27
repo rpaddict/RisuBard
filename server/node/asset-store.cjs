@@ -19,6 +19,9 @@ const TRASH_DIR = 'asset-store-trash';
 // "x.png" and "x.PNG" would share one file. Other spellings stay in the manifest.
 const STORE_KEY = /^assets\/([a-f0-9]{64})\.([a-z0-9]{1,16})$/;
 const STORE_FILE = /^([a-f0-9]{64})\.([a-z0-9]{1,16})$/;
+const RACY_STAMP_MS = 5000;
+const fileSignature = stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+const defaultDigestAsync = async data => Buffer.from(await crypto.webcrypto.subtle.digest('SHA-256', data)).toString('hex');
 
 function parseStoreKey(key) {
     const match = typeof key === 'string' ? STORE_KEY.exec(key) : null;
@@ -37,11 +40,13 @@ function fsyncDirectory(directory) {
     }
 }
 
-function createAssetStore({ dataRoot, digest }) {
+function createAssetStore({ dataRoot, digest, digestAsync = defaultDigestAsync }) {
     const root = path.join(dataRoot, STORE_DIR);
     const trashRoot = path.join(dataRoot, TRASH_DIR);
     // key -> { size, mtimeMs } once stat'ed, null until then.
     let index = new Map();
+    // Per-session proof that a stored file matched its key digest at a stat signature.
+    let stamps = new Map();
 
     function fileOf(parsed) {
         return path.join(root, parsed.digest.slice(0, 2), `${parsed.digest}.${parsed.ext}`);
@@ -70,6 +75,7 @@ function createAssetStore({ dataRoot, digest }) {
             }
         }
         index = next;
+        stamps = new Map();
     }
 
     // A file another program put in the store after the scan (a tool that
@@ -130,11 +136,70 @@ function createAssetStore({ dataRoot, digest }) {
         let value;
         try { value = fs.readFileSync(fileOf(parsed)); }
         catch (error) {
-            if (error.code === 'ENOENT') { index.delete(key); return null; }
+            if (error.code === 'ENOENT') { index.delete(key); stamps.delete(key); return null; }
             throw error;
         }
         if (digest(value) !== parsed.digest) throw new Error(`Asset store checksum mismatch for ${key}`);
         return value;
+    }
+
+    async function readAsync(key) {
+        const parsed = parseStoreKey(key);
+        if (!parsed) return null;
+        const target = fileOf(parsed);
+        if (!index.has(key)) {
+            try {
+                const info = await fsp.stat(target);
+                index.set(key, { size: info.size, mtimeMs: Math.round(info.mtimeMs) });
+            } catch (error) {
+                if (error.code === 'ENOENT') return null;
+                throw error;
+            }
+        }
+        let handle;
+        try {
+            handle = await fsp.open(target, 'r');
+        } catch (error) {
+            if (error.code === 'ENOENT') {
+                index.delete(key);
+                stamps.delete(key);
+                return null;
+            }
+            throw error;
+        }
+        try {
+            const before = await handle.stat({ bigint: true });
+            if (!before.isFile()) throw new Error(`Asset store entry is not a regular file: ${key}`);
+            const byteLen = Number(before.size);
+            const signature = fileSignature(before);
+            const stamp = stamps.get(key);
+            const value = Buffer.allocUnsafe(byteLen);
+            let offset = 0;
+            while (offset < byteLen) {
+                const { bytesRead } = await handle.read(value, offset, byteLen - offset, offset);
+                if (bytesRead === 0) throw new Error(`Asset store file truncated during read: ${key}`);
+                offset += bytesRead;
+            }
+            const after = await handle.stat({ bigint: true });
+            const stable = fileSignature(after) === signature;
+            if (stable && stamp?.signature === signature && stamp.trusted) {
+                return value;
+            }
+            if ((await fsp.lstat(target)).isSymbolicLink()) {
+                throw new Error(`Asset store path uses a symbolic link: ${key}`);
+            }
+            if (await digestAsync(value) !== parsed.digest) {
+                stamps.delete(key);
+                throw new Error(`Asset store checksum mismatch for ${key}`);
+            }
+            if (stable) {
+                const changedAt = Math.max(Number(before.mtimeMs), Number(before.ctimeMs));
+                stamps.set(key, { signature, trusted: Date.now() - changedAt > RACY_STAMP_MS });
+            }
+            return value;
+        } finally {
+            await handle.close();
+        }
     }
 
     function prepareTarget(parsed) {
@@ -170,6 +235,7 @@ function createAssetStore({ dataRoot, digest }) {
         fs.renameSync(temp, target);
         fsyncDirectory(directory);
         index.set(key, { size: data.length, mtimeMs: Date.now() });
+        stamps.delete(key);
         return true;
     }
 
@@ -188,6 +254,7 @@ function createAssetStore({ dataRoot, digest }) {
         await fsp.rename(temp, target);
         fsyncDirectory(directory);
         index.set(key, { size: data.length, mtimeMs: Date.now() });
+        stamps.delete(key);
         return true;
     }
 
@@ -258,6 +325,7 @@ function createAssetStore({ dataRoot, digest }) {
                 if (error.code !== 'ENOENT') { failed += 1; continue; }
             }
             index.delete(key);
+            stamps.delete(key);
             touched.push(key);
         }
         if (failed) console.warn(`[Asset store] ${failed} file(s) could not be removed and stay listed`);
@@ -277,6 +345,7 @@ function createAssetStore({ dataRoot, digest }) {
                 fs.renameSync(root, path.join(batch, STORE_DIR));
                 const count = index.size;
                 index = new Map();
+                stamps = new Map();
                 fsyncDirectory(dataRoot);
                 return { count, bytes: total, failed: 0 };
             } catch { /* A locked file blocks the folder move: fall back to one file at a time. */ }
@@ -384,7 +453,7 @@ function createAssetStore({ dataRoot, digest }) {
     if (index.size) warmSizes().catch(() => {});
 
     return {
-        pathOf, reload, has, size, updatedAt, list, count, bytes, read, write, writeAsync,
+        pathOf, reload, has, size, updatedAt, list, count, bytes, read, readAsync, write, writeAsync,
         adopt, syncDirectories, remove, purge, restoreFromTrash, sweepTrash,
     };
 }

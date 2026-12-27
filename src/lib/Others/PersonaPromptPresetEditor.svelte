@@ -21,9 +21,10 @@
         kind: PersonaBuilderPromptKind
         value: string
         selectedId?: string
+        inline?: boolean
     }
 
-    let { kind, value = $bindable(), selectedId = $bindable('') }: Props = $props()
+    let { kind, value = $bindable(), selectedId = $bindable(''), inline = false }: Props = $props()
     const copy = $derived(language.settingsWorkspace.personaManager.builder)
     const title = $derived(kind === 'task' ? copy.taskPrompt : copy.stylePrompt)
     const builtIns = $derived(PERSONA_BUILDER_BUILTIN_PRESETS.filter((preset) => preset.kind === kind))
@@ -55,7 +56,7 @@
     }
 
     async function saveNew() {
-        const name = await alertInput(copy.presetNamePrompt)
+        const name = await alertInput(copy.presetNamePrompt, undefined, undefined, { tier: 'top' })
         if (!name) return
         const id = v4()
         try {
@@ -81,7 +82,7 @@
 
     async function overwriteSelected() {
         if (!editableSelection || !selected) return
-        if (!await alertConfirm(copy.presetOverwriteConfirm(selected.name))) return
+        if (!await alertConfirm(copy.presetOverwriteConfirm(selected.name), { tier: 'top' })) return
         try {
             await commit(overwritePersonaBuilderUserPreset(
                 DBState.db.personaBuilderPromptPresets ?? [],
@@ -97,7 +98,7 @@
 
     async function deleteSelected() {
         if (!editableSelection || !selected) return
-        if (!await alertConfirm(copy.presetDeleteConfirm(selected.name))) return
+        if (!await alertConfirm(copy.presetDeleteConfirm(selected.name), { tier: 'top' })) return
         try {
             await commit(deletePersonaBuilderUserPreset(
                 DBState.db.personaBuilderPromptPresets ?? [],
@@ -116,8 +117,8 @@
     }
 </script>
 
-<ShAccordion name={title} variant="card">
-    <div class="flex flex-col gap-2">
+{#snippet editorBody()}
+    <div class="flex flex-col gap-2.5">
         <div class="flex flex-col gap-2 sm:flex-row">
             <ShSelect
                 className="min-w-0 flex-1"
@@ -156,6 +157,7 @@
         </div>
         <textarea
             class="prompt-editor"
+            class:prompt-editor--inline={inline}
             bind:value
             aria-label={title}
             placeholder={kind === 'task' ? copy.taskPromptPlaceholder : copy.stylePromptPlaceholder}
@@ -164,7 +166,15 @@
             <p class="m-0 text-xs text-textcolor2">{copy.builtinPresetHint}</p>
         {/if}
     </div>
-</ShAccordion>
+{/snippet}
+
+{#if inline}
+    {@render editorBody()}
+{:else}
+    <ShAccordion name={title} variant="card">
+        {@render editorBody()}
+    </ShAccordion>
+{/if}
 
 <style>
     .prompt-editor {
@@ -178,6 +188,9 @@
         background: color-mix(in srgb, var(--color-darkbg) 86%, transparent);
         line-height: 1.55;
         outline: none;
+    }
+    .prompt-editor--inline {
+        min-height: 16rem;
     }
     .prompt-editor:focus {
         border-color: var(--color-borderc);
