@@ -10,6 +10,7 @@ import { debugTiming } from 'src/ts/debugTiming'
 // only fields or variables, and false when the messages differ; the caller then replaces the chat.
 export function mergeTriggerChat(live: Chat | undefined, next: Chat): 'same' | 'merged' | false {
     if (!live || live.id !== next.id) return false
+    if (live === next) return 'same'
     const a = live.message ?? []
     const b = next.message ?? []
     if (a.length !== b.length) return false

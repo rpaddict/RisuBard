@@ -103,4 +103,40 @@ describe('retainedChatHtml', () => {
             node.remove()
         }
     })
+
+    test('skips redundant DOM parsing and onRender when formatted HTML is unchanged', async () => {
+        const node = document.createElement('span')
+        let renderCalls = 0
+        const makeUpdate = (html: string) => ({
+            content: Promise.resolve(html),
+            format: (value: string) => value,
+            onRender: () => { renderCalls += 1 },
+        })
+        const action = retainedChatHtml(node, makeUpdate('<div class="panel"><p>Same</p></div>'))
+        await flush()
+        expect(renderCalls).toBe(1)
+
+        const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML')!
+        let parseCount = 0
+        Object.defineProperty(Element.prototype, 'innerHTML', {
+            ...descriptor,
+            set(value: string) {
+                parseCount += 1
+                descriptor.set!.call(this, value)
+            },
+        })
+        try {
+            action.update(makeUpdate('<div class="panel"><p>Same</p></div>'))
+            await flush()
+            expect(parseCount).toBe(0)
+            expect(renderCalls).toBe(1)
+
+            action.update(makeUpdate('<div class="panel"><p>Updated</p></div>'))
+            await flush()
+            expect(parseCount).toBe(1)
+            expect(renderCalls).toBe(2)
+        } finally {
+            Object.defineProperty(Element.prototype, 'innerHTML', descriptor)
+        }
+    })
 })

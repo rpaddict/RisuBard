@@ -1120,22 +1120,21 @@ function encodeStyle(txt:string){
         return "<risu-style>" + Buffer.from(c1).toString('hex') + "</risu-style>"
     })
 }
+const styleSelectorPrefixer = cssSelectorParser((root) => {
+    root.walkClasses((classes) => {
+        if(classes.type === 'class' && !classes.value.startsWith('x-risu-')){
+            classes.value = 'x-risu-' + classes.value
+        }
+    })
+})
+
 function decodeStyleRule(rule:CssAtRuleAST){
     if(rule.type === 'rule'){
         if(rule.selectors){
             for(let i=0;i<rule.selectors.length;i++){
                 let slt:string = rule.selectors[i]
                 if(slt){
-
-                    const parser = cssSelectorParser((root) => {
-                        root.walkClasses((classes) => {
-                            if(classes.type === 'class' && !classes.value.startsWith('x-risu-')){
-                                classes.value = 'x-risu-' + classes.value
-                            }
-                        })
-                    })
-
-                    slt = parser.processSync(slt)
+                    slt = styleSelectorPrefixer.processSync(slt)
 
                     rule.selectors[i] = ".chattext " + slt
                 }
@@ -1155,10 +1154,22 @@ function decodeStyleRule(rule:CssAtRuleAST){
     return rule
 }
 
+// Cache compiled CSS by post-CBS text so comment/HTML churn outside <style>
+// does not re-run @adobe/css-tools + postcss-selector-parser on identical stylesheets.
+const decodedStyleCache = new Map<string, string>()
+const DECODED_STYLE_CACHE_MAX = 100
+const STYLE_CBS_HINT_RE = /\{\{|\{#|<(?:user|char|bot)>/i
+
 function decodeStyleContent(encoded:string): string|{diagnostic:string}{
     try {
         let text = Buffer.from(encoded, 'hex').toString('utf-8')
-        text = risuChatParser(text)
+        if(STYLE_CBS_HINT_RE.test(text)){
+            text = risuChatParser(text)
+        }
+        const cached = decodedStyleCache.get(text)
+        if(cached !== undefined){
+            return cached
+        }
         const ast = css.parse(text)
         const rules = ast?.stylesheet?.rules
         if(rules){
@@ -1167,10 +1178,16 @@ function decodeStyleContent(encoded:string): string|{diagnostic:string}{
             }
             ast.stylesheet.rules = rules
         }
-        return css.stringify(ast, {
+        const compiled = css.stringify(ast, {
             indent: '',
             compress: true,
         })
+        if(decodedStyleCache.size >= DECODED_STYLE_CACHE_MAX){
+            const oldestKey = decodedStyleCache.keys().next().value
+            if(oldestKey !== undefined) decodedStyleCache.delete(oldestKey)
+        }
+        decodedStyleCache.set(text, compiled)
+        return compiled
     } catch (error) {
         if(DBState.db.returnCSSError){
             return { diagnostic: `CSS ERROR: ${error}` }

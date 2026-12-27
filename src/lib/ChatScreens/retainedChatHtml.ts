@@ -94,9 +94,15 @@ function getElementPath(root: Node, target: Element): number[] {
     return path
 }
 
+const NON_SCROLLABLE_TAGS = new Set([
+    'BR', 'HR', 'IMG', 'INPUT', 'STYLE', 'SCRIPT', 'LINK', 'META',
+    'SOURCE', 'TRACK', 'WBR', 'OPTION', 'SVG', 'PATH',
+])
+
 function captureScrolledDescendants(root: HTMLElement) {
     const saved: Array<{ el: HTMLElement; path: number[]; top: number; left: number }> = []
     for (const el of root.querySelectorAll<HTMLElement>('*')) {
+        if (NON_SCROLLABLE_TAGS.has(el.tagName)) continue
         if (el.scrollTop !== 0 || el.scrollLeft !== 0) {
             saved.push({ el, path: getElementPath(root, el), top: el.scrollTop, left: el.scrollLeft })
         }
@@ -122,15 +128,25 @@ function restoreScrolledDescendants(root: HTMLElement, saved: Array<{ el: HTMLEl
 /** Svelte action for already-sanitized chat HTML. Keeps the last committed DOM while parsing. */
 export function retainedChatHtml(node: HTMLElement, initial: ChatHtmlUpdate) {
     let previous: Node = createParserElement()
+    let previousHtml: string | null = null
+    let renderedCurrentHtml = false
     let revision = 0
 
-    function commit(html: string) {
-        const savedScrolls = captureScrolledDescendants(node)
+    function commit(html: string): boolean {
+        if (html === previousHtml && node.childNodes.length === previous.childNodes.length) {
+            return false
+        }
+        const savedScrolls = previousHtml !== null && node.childNodes.length > 0
+            ? captureScrolledDescendants(node)
+            : []
         const next = createParserElement()
         next.innerHTML = html
         patchChildren(node, previous, next)
         previous = next
+        previousHtml = html
+        renderedCurrentHtml = false
         if (savedScrolls.length > 0) restoreScrolledDescendants(node, savedScrolls)
+        return true
     }
 
     function update(options: ChatHtmlUpdate) {
@@ -138,8 +154,11 @@ export function retainedChatHtml(node: HTMLElement, initial: ChatHtmlUpdate) {
         if (options.pendingHtml) commit(options.format(options.pendingHtml))
         void options.content.then(html => {
             if (request !== revision) return
-            commit(options.format(html))
-            options.onRender()
+            const changed = commit(options.format(html))
+            if (changed || !renderedCurrentHtml) {
+                renderedCurrentHtml = true
+                options.onRender()
+            }
         }).catch(error => {
             if (request === revision) console.error('Failed to render chat HTML', error)
         })

@@ -87,10 +87,18 @@ describe('RisuBard release updater target', () => {
         expect(updater).toContain("process.argv.includes('--rollback')")
         expect(windowsUpdater).toContain('scripts\\updater.cjs\" --rollback')
         expect(windowsUpdater).not.toContain('xcopy /E /I /Y \"%~dp0.update-tmp\\new-bin\\*\" \"%~dp0bin\\\" >nul')
-        expect(workflow).toContain('CLOUDFLARED_VERSION=\"2026.9.0\"')
+        expect(workflow).toContain('CLOUDFLARED_VERSION: \"2026.9.0\"')
         expect(workflow).toContain('cp scripts/portable/update.bat portable/update.bat')
         expect(workflow).toContain('cp scripts/updater-recovery.cjs portable/scripts/updater-recovery.cjs')
         expect(workflow).not.toContain('cloudflared/releases/latest/download')
+    })
+
+    test('detaches macOS packaging from release creation and attaches it asynchronously', () => {
+        const workflow = readFileSync(releaseWorkflowSource, 'utf8').replace(/\r\n/g, '\n')
+
+        expect(workflow).toContain('  portable-macos:\n    if: ${{ !inputs.skip_macos }}\n    needs: build\n    runs-on: macos-latest')
+        expect(workflow).toContain('  release:\n    if: ${{ !inputs.prepare_only }}\n    needs:\n      - build\n      - portable\n')
+        expect(workflow).toContain('  attach-macos:\n    if: ${{ !inputs.prepare_only && !inputs.skip_macos }}\n    needs:\n      - build\n      - release\n      - portable-macos\n')
     })
 
     test('validates a requested version before creating its release tag', () => {

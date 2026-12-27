@@ -23,6 +23,12 @@
     import { getActivePromptOverlayTemplate, getCurrentCharacter, type character } from 'src/ts/storage/database.svelte'
     import { DBState } from 'src/ts/stores.svelte'
     import PersonaPromptPresetEditor from './PersonaPromptPresetEditor.svelte'
+    import PersonaKeywordBuilder from './PersonaKeywordBuilder.svelte'
+    import {
+        buildPersonaKeywordRefinementInstruction,
+        mergePersonaKeywordSheet,
+        type PersonaKeywordOutputLang,
+    } from 'src/ts/personaKeywordBuilder'
 
     interface Props {
         open?: boolean
@@ -66,6 +72,7 @@
     let abortController: AbortController | null = null
     let dialogElement = $state<HTMLElement | null>(null)
     let draftComparisonElement = $state<HTMLElement | null>(null)
+    let keywordBuilder = $state<ReturnType<typeof PersonaKeywordBuilder> | null>(null)
     let wasOpen = false
 
     function abortRequest() {
@@ -105,8 +112,37 @@
         originalHistoryIndex = 0
         draft = initialDraft
         error = ''
+        keywordBuilder?.resetSelections()
         await tick()
-        document.querySelector<HTMLTextAreaElement>('[data-persona-builder-instruction]')?.focus()
+        document.querySelector<HTMLTextAreaElement>('[data-persona-builder-instruction]')?.focus({ preventScroll: true })
+    }
+
+    function applyKeywordSheet(
+        sheet: string,
+        mode: 'replace' | 'append',
+    ) {
+        if (generating || !sheet.trim()) return
+        error = ''
+        const baseDraft = mode === 'append'
+            ? (draft.trim() ? draft : originalDraft)
+            : draft
+        draft = mergePersonaKeywordSheet(baseDraft, sheet, mode)
+    }
+
+    async function refineKeywordSheetWithAi(
+        sheet: string,
+        outputLang: PersonaKeywordOutputLang,
+    ) {
+        if (generating || !sheet.trim()) return
+        error = ''
+        draft = mergePersonaKeywordSheet(draft, sheet, 'replace')
+        if (!userInstruction.trim()) {
+            userInstruction = buildPersonaKeywordRefinementInstruction(outputLang)
+        }
+        await tick()
+        const input = document.querySelector<HTMLTextAreaElement>('[data-persona-builder-instruction]')
+        input?.focus()
+        input?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
     }
 
     function resetBuilder() {
@@ -275,6 +311,13 @@
                 <p>{copy.noCharacterContext}</p>
             {/if}
         </fieldset>
+
+        <PersonaKeywordBuilder
+            bind:this={keywordBuilder}
+            disabled={generating}
+            onApplySheet={(sheet, mode) => applyKeywordSheet(sheet, mode)}
+            onRefineWithAi={(sheet, outputLang) => void refineKeywordSheetWithAi(sheet, outputLang)}
+        />
 
         <section class="builder-section">
             <label for="persona-builder-instruction">{copy.instructionLabel}</label>

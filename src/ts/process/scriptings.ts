@@ -1188,7 +1188,7 @@ export async function runScripted(code:string, arg:{
                 return ''
             })
 
-            console.log('Running Lua code:', code)
+            console.log('Running Lua code:', mode, `${code.length} chars`)
             if(ScriptingEngineState.type === 'lua'){
                 await ScriptingEngineState.engine?.doString(luaCodeWrapper(code))
                 if(ScriptingEngineState.engine){

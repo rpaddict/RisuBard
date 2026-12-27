@@ -36,6 +36,11 @@ describe('mergeTriggerChat', () => {
         expect(mergeTriggerChat(chat(), chat())).toBe('same')
     })
 
+    test('short-circuits immediately when live and next are the same chat object reference', () => {
+        const live = chat()
+        expect(mergeTriggerChat(live, live)).toBe('same')
+    })
+
     test('refuses when a message changed, was added or the chat is another', () => {
         expect(mergeTriggerChat(chat(), chat({ message: [{ role: 'user', data: 'hi' }, { role: 'char', data: 'edited' }] } as Partial<Chat>))).toBe(false)
         expect(mergeTriggerChat(chat(), chat({ message: [{ role: 'user', data: 'hi' }] } as Partial<Chat>))).toBe(false)

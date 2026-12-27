@@ -87,4 +87,13 @@ describe('trimMarkdown Risu style decoding', () => {
         expect(trimMarkdown(input)).toMatch(/^CSS ERROR:/)
         state.returnCSSError = false
     })
+
+    test('compiles identical style blocks identically even when surrounding comments bust trimCache', () => {
+        const css = '.calendar-panel .day{color:#383d3c;border-radius:12px}'
+        const first = trimMarkdown(`${encodedStyle(css)}<!--calendar-v1:sig-1-->`)
+        const second = trimMarkdown(`${encodedStyle(css)}<!--calendar-v1:sig-2-->`)
+
+        expect(first).toBe(second)
+        expect(first).toContain('.chattext .x-risu-calendar-panel .x-risu-day{color:#383d3c;border-radius:12px;}')
+    })
 })

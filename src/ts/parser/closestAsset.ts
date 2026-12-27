@@ -44,19 +44,29 @@ function trimmer(str:string){
  */
 export function findClosestAsset(name:string, assetPaths:AssetPaths, maxDifference:number): AssetPath | null {
     const trimmedName = trimmer(name)
+    const nameLen = trimmedName.length
     let closestDist = Infinity
     let ties: AssetPath[] = []
-    for(const [key, asset] of Object.entries(assetPaths)){
-        const dist = getDistance(trimmedName, trimmer(key))
+    for(const key in assetPaths){
+        if(!Object.hasOwn(assetPaths, key)) continue
+        const trimmedKey = trimmer(key)
+        const limit = closestDist < maxDifference ? closestDist : maxDifference
+        if(Math.abs(nameLen - trimmedKey.length) > limit){
+            continue
+        }
+        const dist = getDistance(trimmedName, trimmedKey)
+        if(dist > maxDifference){
+            continue
+        }
         if(dist < closestDist){
             closestDist = dist
-            ties = [asset]
+            ties = [assetPaths[key]]
         }
         else if(dist === closestDist){
-            ties.push(asset)
+            ties.push(assetPaths[key])
         }
     }
-    if(ties.length === 0 || closestDist > maxDifference){
+    if(ties.length === 0){
         return null
     }
     // Same rule as exact-name groups: only files of the first match's extension share one entry.

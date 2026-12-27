@@ -211,4 +211,25 @@ describe('persona builder UI connections', () => {
         expect(manager).toContain('if (event.target === event.currentTarget) close()')
         expect(manager).toContain('class="risu-modal-overlay persona-manager-backdrop" onclick={closeFromBackdrop}')
     })
+
+    test('integrates the no-AI keyword and spectrum builder directly inside the default persona builder editor', () => {
+        const builder = source('src/lib/Others/PersonaBuilder.svelte')
+        const keywordBuilder = source('src/lib/Others/PersonaKeywordBuilder.svelte')
+
+        expect(builder).toContain("import PersonaKeywordBuilder from './PersonaKeywordBuilder.svelte'")
+        expect(builder).toContain('<PersonaKeywordBuilder')
+        expect(builder).toContain('applyKeywordSheet')
+        expect(builder).toContain('refineKeywordSheetWithAi')
+        expect(builder).toContain('keywordBuilder?.resetSelections()')
+
+        expect(keywordBuilder).toContain('data-persona-keyword-builder')
+        expect(keywordBuilder).toContain('data-persona-keyword-lang="ko"')
+        expect(keywordBuilder).toContain('data-persona-keyword-lang="en"')
+        expect(keywordBuilder).toContain('data-persona-keyword-apply-replace')
+        expect(keywordBuilder).toContain('data-persona-keyword-apply-append')
+        expect(keywordBuilder).toContain('data-persona-keyword-refine-ai')
+        expect(keywordBuilder).toContain('PERSONA_SPECTRUM_AXES')
+        expect(keywordBuilder).toContain('PERSONA_DRIVE_GROUPS')
+        expect(keywordBuilder).toContain('PERSONA_KEYWORD_ARCHETYPES')
+    })
 })

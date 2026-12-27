@@ -90,4 +90,24 @@ describe('BackgroundDom', () => {
         expect(mocks.ParseMarkdown).toHaveBeenCalledTimes(2)
         expect(document.querySelector('[data-bg-widget]')?.textContent).toBe('HUD:reloaded-1')
     })
+
+    test('keeps existing DOM mounted on ReloadGUIPointer when ParseMarkdown returns identical HTML', async () => {
+        mocks.ParseMarkdown.mockImplementation(async () => '<style>.x-risu-cal{color:red}</style><div data-bg-widget>stable</div>')
+        mounted = mount(BackgroundDom, { target: document.body })
+        await tick()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        const initialStyle = document.querySelector('style')
+        const initialWidget = document.querySelector('[data-bg-widget]')
+        expect(initialStyle).not.toBeNull()
+        expect(initialWidget?.textContent).toBe('stable')
+
+        ReloadGUIPointer.set(1)
+        await tick()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        expect(mocks.ParseMarkdown).toHaveBeenCalledTimes(2)
+        expect(document.querySelector('style')).toBe(initialStyle)
+        expect(document.querySelector('[data-bg-widget]')).toBe(initialWidget)
+    })
 })

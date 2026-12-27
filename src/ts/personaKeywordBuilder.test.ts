@@ -1,0 +1,155 @@
+import { describe, expect, test } from 'vitest'
+import {
+    PERSONA_DRIVE_GROUPS,
+    PERSONA_KEYWORD_ARCHETYPES,
+    PERSONA_SPECTRUM_AXES,
+    applyPersonaKeywordArchetype,
+    buildPersonaKeywordRefinementInstruction,
+    buildPersonaKeywordSheet,
+    createEmptyPersonaKeywordState,
+    getPersonaKeywordCounts,
+    getSelectedKeywordChips,
+    mergePersonaKeywordSheet,
+    randomizePersonaKeywords,
+    removePersonaKeywordChip,
+    toggleAppearanceOption,
+    toggleDriveOption,
+    toggleNuanceOption,
+    toggleSpectrumLevel,
+    toggleSpeechRegister,
+    toggleSpeechStyle,
+} from './personaKeywordBuilder'
+
+describe('personaKeywordBuilder', () => {
+    test('returns an empty sheet when nothing is selected', () => {
+        const state = createEmptyPersonaKeywordState('ko')
+        expect(buildPersonaKeywordSheet(state)).toBe('')
+        expect(getPersonaKeywordCounts(state)).toEqual({
+            spectrum: 0,
+            drive: 0,
+            tone: 0,
+            appearance: 0,
+            personalityTotal: 0,
+            total: 0,
+            density: 'empty',
+        })
+    })
+
+    test('toggles spectrum levels cleanly and resets to neutral when clicking the active level', () => {
+        let state = createEmptyPersonaKeywordState('ko')
+        state = toggleSpectrumLevel(state, 'energy', -2)
+        expect(state.spectrum.energy).toBe(-2)
+
+        state = toggleSpectrumLevel(state, 'energy', 1)
+        expect(state.spectrum.energy).toBe(1)
+
+        state = toggleSpectrumLevel(state, 'energy', 1)
+        expect(state.spectrum.energy).toBe(0)
+    })
+
+    test('builds concise Korean and English sheets from the same selection without empty sections', () => {
+        let state = createEmptyPersonaKeywordState('ko')
+        state = toggleAppearanceOption(state, 'gender', 'male')
+        state = toggleAppearanceOption(state, 'age', 'mid-late-20s')
+        state = toggleAppearanceOption(state, 'hairLength', 'short-hair')
+        state = toggleAppearanceOption(state, 'hairColor', 'black-hair')
+        state = toggleAppearanceOption(state, 'accent', 'glasses')
+        state = toggleSpectrumLevel(state, 'energy', 1)
+        state = toggleSpectrumLevel(state, 'judgment', -2)
+        state = toggleSpectrumLevel(state, 'transparency', -2)
+        state = toggleNuanceOption(state, 'teasing')
+        state = toggleDriveOption(state, 'motivation', 'practical-gain')
+        state = toggleDriveOption(state, 'conflict', 'humor-deflect')
+        state = toggleDriveOption(state, 'social', 'clear-boundaries')
+        state = toggleDriveOption(state, 'counterweight', 'weak-to-praise')
+        state = toggleSpeechRegister(state, 'polite')
+        state = toggleSpeechStyle(state, 'witty')
+        state = { ...state, customAppearance: '검은 장갑', customTrait: '커피 애호가' }
+
+        const koSheet = buildPersonaKeywordSheet(state)
+        expect(koSheet).toContain('- 외형: 남성, 20대 중후반, 짧은 흑발, 안경, 검은 장갑')
+        expect(koSheet).toContain('- 성격: 친화적이고 편함, 철저한 계산과 논리, 철저한 가면과 포커페이스, 능글맞음, 커피 애호가')
+        expect(koSheet).toContain('- 행동 원리:\n  - 핵심 동기: 실리와 이득 추구\n  - 갈등 대응: 농담과 여유로운 회유\n  - 대인 방식: 선을 분명히 그음')
+        expect(koSheet).toContain('- 빈틈과 양면성: 진심 어린 칭찬과 호의에 약함')
+        expect(koSheet).toContain('- 말투: 기본 존댓말, 유머와 가벼운 비꼬기 섞임')
+
+        const enSheet = buildPersonaKeywordSheet({ ...state, outputLang: 'en' })
+        expect(enSheet).toContain('- Appearance: male, mid-to-late 20s, short black hair, glasses, 검은 장갑')
+        expect(enSheet).toContain('- Personality: approachable, sociable, strictly analytical, calculating, guarded, unreadable mask, teasing, sly, 커피 애호가')
+        expect(enSheet).toContain('- Core Drive:\n  - Motivation: driven by practical gain and efficiency\n  - Under Conflict: deflects tension with humor and smooth talk\n  - Social Stance: maintains clear personal boundaries')
+        expect(enSheet).toContain('- Counterweight: flustered by genuine praise or kindness')
+        expect(enSheet).toContain('- Speech: polite speech, dry wit and banter')
+    })
+
+    test('applies quick archetypes while preserving appearance and output language', () => {
+        let state = createEmptyPersonaKeywordState('en')
+        state = toggleAppearanceOption(state, 'gender', 'female')
+        state = toggleAppearanceOption(state, 'hairColor', 'silver-hair')
+
+        const applied = applyPersonaKeywordArchetype(state, 'sly-strategist')
+        expect(applied.outputLang).toBe('en')
+        expect(applied.activeArchetypeId).toBe('sly-strategist')
+        expect(applied.appearanceSingle.gender).toBe('female')
+        expect(applied.appearanceSingle.hairColor).toBe('silver-hair')
+        expect(applied.spectrum.judgment).toBe(-2)
+        expect(applied.spectrum.transparency).toBe(-2)
+        expect(applied.drives.motivation).toEqual(['practical-gain', 'curiosity'])
+        expect(applied.speechRegister).toBe('polite')
+    })
+
+    test('lists selected chips and removes any chip cleanly', () => {
+        let state = applyPersonaKeywordArchetype(createEmptyPersonaKeywordState('ko'), 'cool-pro')
+        state = toggleAppearanceOption(state, 'gender', 'male')
+        state = toggleAppearanceOption(state, 'accent', 'glasses')
+
+        const chips = getSelectedKeywordChips(state, 'ko')
+        expect(chips.length).toBeGreaterThan(5)
+
+        let cleared = state
+        for (const chip of chips) {
+            cleared = removePersonaKeywordChip(cleared, chip)
+        }
+        expect(getSelectedKeywordChips(cleared, 'ko')).toEqual([])
+        expect(buildPersonaKeywordSheet(cleared)).toBe('')
+    })
+
+    test('randomizes balanced non-dense character traits deterministically', () => {
+        let seed = 0.13
+        const rng = () => {
+            seed = (seed * 9301 + 49297) % 233280 / 233280
+            return seed
+        }
+        const randomized = randomizePersonaKeywords(createEmptyPersonaKeywordState('ko'), 'all', rng)
+        const counts = getPersonaKeywordCounts(randomized)
+        expect(counts.spectrum).toBe(4)
+        expect(counts.drive).toBe(5)
+        expect(counts.density).toBe('good')
+        expect(buildPersonaKeywordSheet(randomized).length).toBeGreaterThan(30)
+    })
+
+    test('merges generated sheets for replace and append modes', () => {
+        const sheet = '- 성격: 과묵하고 차분함'
+        expect(mergePersonaKeywordSheet('이름: 서진', sheet, 'replace')).toBe(sheet)
+        expect(mergePersonaKeywordSheet('이름: 서진', sheet, 'append')).toBe('이름: 서진\n\n- 성격: 과묵하고 차분함')
+        expect(mergePersonaKeywordSheet('   ', sheet, 'append')).toBe(sheet)
+    })
+
+    test('flags dense selections when too many personality traits are stacked', () => {
+        let state = createEmptyPersonaKeywordState('ko')
+        for (const axis of PERSONA_SPECTRUM_AXES) {
+            state = toggleSpectrumLevel(state, axis.id, 1)
+        }
+        state = toggleNuanceOption(state, 'teasing')
+        state = toggleNuanceOption(state, 'playful')
+        state = toggleNuanceOption(state, 'perceptive')
+        expect(getPersonaKeywordCounts(state).density).toBe('dense')
+    })
+
+    test('covers all catalog invariants and refinement instructions', () => {
+        expect(PERSONA_SPECTRUM_AXES).toHaveLength(7)
+        expect(PERSONA_DRIVE_GROUPS).toHaveLength(4)
+        expect(PERSONA_KEYWORD_ARCHETYPES).toHaveLength(8)
+        expect(buildPersonaKeywordRefinementInstruction('ko')).toContain('키워드')
+        expect(buildPersonaKeywordRefinementInstruction('en')).toContain('keyword')
+    })
+})

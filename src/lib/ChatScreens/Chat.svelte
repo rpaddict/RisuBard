@@ -20,7 +20,7 @@
 
     import { capitalize, getUserIcon, getUserName, sleep } from "src/ts/util"
     import { onDestroy, onMount } from "svelte"
-    import { type Unsubscriber } from "svelte/store"
+    import { get, type Unsubscriber } from "svelte/store"
     import { v4 as uuidv4, v4 } from 'uuid'
     import { language } from "../../lang"
     import { alertClear, alertConfirm, alertConfirmMulti, alertInput, alertRequestData, alertWait, notifyError, notifyInfo, notifySuccess, type AlertAction } from "../../ts/alert"
@@ -440,11 +440,14 @@
         const btnEvent = origin.getAttribute('risu-btn')
 
         debugTiming.click(triggerName || btnEvent || '?')
-        // To tell afterwards whether the click changed anything (variables are written live as the trigger runs).
-        const stateBefore = JSON.stringify(sourceChat?.scriptstate ?? {})
-        // A script may redraw this message itself (Lua reloadChat); then the redraw below would render it twice.
+        // Shallow copy only when fast buttons are enabled, avoiding JSON.stringify of large scriptstates on every click.
+        const fastButtonsBefore = getChatVar('__risubard_fast_buttons', undefined, sourceChat) === '1'
+        const stateBefore = fastButtonsBefore ? { ...(sourceChat?.scriptstate ?? {}) } : undefined
+        // A script may redraw this message (reloadChat) or the whole chat (reloadDisplay / varChanged) itself;
+        // avoid queuing another redraw wave on top of it when writeTriggerResult makes no further changes.
         let reloadBefore: number | undefined
-        ReloadChatPointer.update((v) => { reloadBefore = v[idx]; return v })
+        ReloadChatPointer.update((v) => { reloadBefore = v[idx] ?? 0; return v })
+        const reloadGUIBefore = get(ReloadGUIPointer)
         const triggerResult =
             triggerName ?
                 await runTrigger(currentChar, 'manual', {
@@ -457,7 +460,7 @@
             null
 
         debugTiming.stage('trigger finished')
-        writeTriggerResult(target, triggerScope, triggerResult, stateBefore, reloadBefore)
+        writeTriggerResult(target, triggerScope, triggerResult, stateBefore, reloadBefore, reloadGUIBefore)
         debugTiming.stage('result written')
         debugTiming.afterPaint('painted (two frames later)')
 
@@ -468,11 +471,29 @@
         }
     }
 
-    function writeTriggerResult(target: GenerationTarget, triggerScope: ReturnType<typeof createGenerationScope>, triggerResult: any, stateBefore?: string, reloadBefore?: number) {
+    function sameScriptstate(before: Record<string, unknown>, after: Record<string, unknown>) {
+        const keys = Object.keys(before)
+        if (keys.length !== Object.keys(after).length) return false
+        for (let i = 0; i < keys.length; i++) {
+            const key = keys[i]
+            if (!Object.hasOwn(after, key) || before[key] !== after[key]) return false
+        }
+        return true
+    }
+
+    function writeTriggerResult(
+        target: GenerationTarget,
+        triggerScope: ReturnType<typeof createGenerationScope>,
+        triggerResult: any,
+        stateBefore?: Record<string, unknown>,
+        reloadBefore?: number,
+        reloadGUIBefore?: number,
+    ) {
         if(!triggerResult?.chat) return
+        let merged: 'same' | 'merged' | false = false
         try {
             const nextChat = normalizeChat(triggerResult.chat)
-            const merged = mergeTriggerChat(triggerScope.chat, nextChat)
+            merged = mergeTriggerChat(triggerScope.chat, nextChat)
             if(!merged){
                 triggerScope.chat = nextChat
             }
@@ -480,7 +501,7 @@
             // chat variables (global variables, Lua), and 0.9.80 skipping this left such buttons needing two clicks.
             // Only a bot that opted in (chat variable __risubard_fast_buttons = 1) skips a click that changed nothing.
             const fastButtons = getChatVar('__risubard_fast_buttons', undefined, triggerScope.chat) === '1'
-            if(fastButtons && merged === 'same' && stateBefore !== undefined && JSON.stringify(triggerScope.chat?.scriptstate ?? {}) === stateBefore){
+            if(fastButtons && merged === 'same' && stateBefore !== undefined && sameScriptstate(stateBefore, triggerScope.chat?.scriptstate ?? {})){
                 debugTiming.stage('fast buttons: nothing changed, no redraw')
                 return
             }
@@ -501,8 +522,12 @@
             // The source chat was deleted while the trigger ran.
             console.warn('[button trigger] result dropped:', error)
         }
+        if (merged === 'same' && reloadGUIBefore !== undefined && get(ReloadGUIPointer) !== reloadGUIBefore) {
+            debugTiming.stage('the trigger already redrew every message')
+            return
+        }
         ReloadChatPointer.update((v) => {
-            if ((v[idx] ?? 0) !== (reloadBefore ?? 0)) {
+            if (reloadBefore !== undefined && (v[idx] ?? 0) !== reloadBefore) {
                 debugTiming.stage('the script already redrew this message')
                 return v
             }
@@ -542,6 +567,7 @@
             return
         }
         const triggerScope = createGenerationScope(() => DBState.db.characters, target)
+        const sourceChat = triggerScope.chat
 
         const data: Record<string, FormDataEntryValue | FormDataEntryValue[]> = Object.create(null)
         for (const [key, value] of new FormData(form, event.submitter)) {
@@ -557,8 +583,14 @@
             }
         }
 
-        const triggerResult = await runLuaInteractionTrigger('form', currentChar, formEvent, triggerScope.chat, { data })
-        writeTriggerResult(target, triggerScope, triggerResult)
+        const fastButtonsBefore = getChatVar('__risubard_fast_buttons', undefined, sourceChat) === '1'
+        const stateBefore = fastButtonsBefore ? { ...(sourceChat?.scriptstate ?? {}) } : undefined
+        let reloadBefore: number | undefined
+        ReloadChatPointer.update((v) => { reloadBefore = v[idx] ?? 0; return v })
+        const reloadGUIBefore = get(ReloadGUIPointer)
+
+        const triggerResult = await runLuaInteractionTrigger('form', currentChar, formEvent, sourceChat, { data })
+        writeTriggerResult(target, triggerScope, triggerResult, stateBefore, reloadBefore, reloadGUIBefore)
     }
 </script>
 
