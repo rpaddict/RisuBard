@@ -250,6 +250,10 @@ export const popUpEditorStore = $state({
     language: 'markdown' as string
 })
 
+export const onboardingModalStore = $state({
+    open: false,
+})
+
 //Set might be more ideal, however since Svelte doesn't support reactive Sets, using array for now
 export const hotReloading = $state<string[]>([])
 

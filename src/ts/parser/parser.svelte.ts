@@ -142,7 +142,7 @@ DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
 
 DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
     if (['IMG', 'SOURCE', 'VIDEO', 'AUDIO', 'STYLE'].includes(node.nodeName) && data.attrName === 'src') {
-        if (data.attrValue.startsWith('blob:')) {
+        if (data.attrValue.startsWith('blob:') || data.attrValue.startsWith('asset:')) {
             data.forceKeepAttr = true;
         }
     }
@@ -1151,14 +1151,46 @@ const trimSanitizeConfig = {
     ADD_ATTR: ["allow", "allowfullscreen", "frameborder", "scrolling", "risu-ctrl" ,"risu-btn", 'risu-form', 'risu-trigger', 'risu-mark', 'risu-id', 'x-hl-lang', 'x-hl-text', 'data-inlay-id', 'data-inlay-type'],
 }
 
-export function trimMarkdown(data:string, styleTokens?: ReadonlyMap<string, string>){
+// Onboarding HTML can bind clicks/inputs to chat variables and actions, while regular messages never do.
+const onboardingSanitizeConfig = {
+    ...trimSanitizeConfig,
+    ADD_ATTR: [
+        ...trimSanitizeConfig.ADD_ATTR,
+        'risu-change-var-name',
+        'risu-change-var-value',
+        'risu-change-var-mode',
+        'risu-onboarding-action',
+    ],
+}
+
+/**
+ * Renders a character's onboarding HTML: assets and CBS are resolved, then it
+ * goes through the same DOMPurify + <style> scoping as chat messages.
+ * Scoped styles are prefixed with `.chattext`, so the caller must render the
+ * result inside a `.chattext` element.
+ */
+export async function parseOnboardingHTML(data:string, char:character){
+    let rendered = await parseAdditionalAssets(data ?? '', char, 'normal', { ch: -1 })
+    rendered = risuChatParser(rendered, { chara: char })
+    rendered = parseInlayAssets(rendered ?? '')
+    const styleTokens = new Map<string, string>()
+    rendered = encodeStyle(rendered, styleTokens)
+    return trimMarkdown(rendered, styleTokens, onboardingSanitizeConfig, 'onb|')
+}
+
+export function trimMarkdown(
+    data:string,
+    styleTokens?: ReadonlyMap<string, string>,
+    sanitizeConfig: typeof trimSanitizeConfig = trimSanitizeConfig,
+    cachePrefix = 'msg|'
+){
     // Include hideAllImages in cache key — DOMPurify hook rewrites <img> based on this flag
-    const cacheKey = (DBState.db?.hideAllImages ? '1|' : '0|') + (DBState.db?.returnCSSError ? '1|' : '0|') + data
+    const cacheKey = cachePrefix + (DBState.db?.hideAllImages ? '1|' : '0|') + (DBState.db?.returnCSSError ? '1|' : '0|') + data
     let cached = trimCache.get(cacheKey)
     if (cached !== undefined) return cached
     if(data.includes('<risu-style')){
         const sanitized = DOMPurify.sanitize(data, {
-            ...trimSanitizeConfig,
+            ...sanitizeConfig,
             RETURN_DOM: true,
         }) as HTMLElement
         for(const encodedStyle of sanitized.querySelectorAll('risu-style')){
@@ -1175,7 +1207,7 @@ export function trimMarkdown(data:string, styleTokens?: ReadonlyMap<string, stri
         cached = sanitized.innerHTML
     }
     else{
-        cached = DOMPurify.sanitize(data, trimSanitizeConfig)
+        cached = DOMPurify.sanitize(data, sanitizeConfig)
     }
     if (trimCache.size >= TRIM_CACHE_MAX) {
         // evict oldest entry

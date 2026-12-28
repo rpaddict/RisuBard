@@ -8,6 +8,7 @@ import { ReloadChatPointer, ReloadGUIPointer, selectedCharID } from "../stores.s
 import { alertSelect, alertError, alertInput, alertNormal, alertConfirm } from "../alert";
 import { HypaProcesser } from "./memory/hypamemory";
 import { generateAIImage, type ImageGenerationOptions } from "./stableDiff";
+import { isNAICharacterList } from "./naiCharacterPrompts";
 import { writeInlayImage, getInlayAsset } from "./files/inlays";
 import type { OpenAIChat, MultiModal } from "./index.svelte";
 import { requestChatData, type StreamResponseChunk } from "./request/request";
@@ -273,11 +274,11 @@ export async function runScripted(code:string, arg:{
                 }
                 alertNormal(value)
             })
-            declareAPI('alertInput', (id:string, value:string) => {
+            declareAPI('alertInput', (id:string, value:string, defaultValue?:string) => {
                 if(!ScriptingSafeIds.has(id)){
                     return
                 }
-                return alertInput(value)
+                return alertInput(value, undefined, defaultValue)
             })
             declareAPI('alertSelect', (id:string, value:string[]) => {
                 if(!ScriptingSafeIds.has(id)){
@@ -523,7 +524,7 @@ export async function runScripted(code:string, arg:{
                 }
             })
 
-            declareAPI('generateImage', async (id:string, value:string, negValue:string = '', options?:ImageGenerationOptions) => {
+            declareAPI('generateImage', async (id:string, value:string, negValue:string = '', options?:ImageGenerationOptions & { name?: string }) => {
                 if(!ScriptingLowLevelIds.has(id)){
                     return
                 }
@@ -531,18 +532,27 @@ export async function runScripted(code:string, arg:{
                 if(orientation !== undefined && orientation !== 'landscape' && orientation !== 'portrait'){
                     return 'Error: Image orientation must be landscape or portrait, received ' + orientation
                 }
+                if(!isNAICharacterList(options?.characters)){
+                    return 'Error: Image characters must be a list with no gaps or named keys'
+                }
                 const currentChar = ScriptingEngineState.char
                 if(!currentChar || currentChar.type !== 'character'){
                     return 'Error: Character context is unavailable'
                 }
-                const gen = await generateAIImage(value, currentChar, negValue, 'inlay', options)
-                if(!gen){
+                try {
+                    const gen = await generateAIImage(value, currentChar, negValue, 'inlay', options)
+                    if(!gen){
+                        return 'Error: Image generation failed'
+                    }
+                    const imgHTML = new Image()
+                    imgHTML.src = gen
+                    const name = typeof options?.name === 'string' && options.name ? options.name : undefined
+                    const inlay = await writeInlayImage(imgHTML, { name })
+                    return `{{inlay::${inlay}}}`
+                } catch (error) {
+                    console.error('Error in generateImage:', error)
                     return 'Error: Image generation failed'
                 }
-                const imgHTML = new Image()
-                imgHTML.src = gen
-                const inlay = await writeInlayImage(imgHTML)
-                return `{{inlay::${inlay}}}`
             })
 
             declareAPI('getCharacterImageMain', async (id:string) => {
@@ -830,11 +840,14 @@ export async function runScripted(code:string, arg:{
                 db.characters[selectedChar] = char
             })
 
-            declareAPI('getCharacterFirstMessage', (id:string) => {
+            declareAPI('getCharacterFirstMessage', (id:string, index?:number) => {
                 const db = getDatabase()
                 const selectedChar = get(selectedCharID)
                 const char = db.characters[selectedChar]
-                return char.firstMessage
+                if(index === undefined || index === null || index === -1){
+                    return char.firstMessage
+                }
+                return char.alternateGreetings?.[index] ?? ''
             })
 
             declareAPI('setCharacterFirstMessage', (id:string, data:string) => {
@@ -1748,10 +1761,10 @@ export async function runLuaEditTrigger<T extends string|OpenAIChat[]>(char:char
         let data = content
         const scope = target ? resolveGenerationTarget(getDatabase().characters, target) : undefined
 
-        const triggers = char.triggerscript.map((v) => {
-            v.lowLevelAccess = false
-            return v
-        }).concat(getModuleTriggers(scope ? { character: scope.character, chat: scope.chat } : undefined))
+        const triggers = char.triggerscript.map<triggerscript>((v) => ({
+            ...v,
+            lowLevelAccess: false
+        })).concat(getModuleTriggers(scope ? { character: scope.character, chat: scope.chat } : undefined))
     
         let charSlot = 0
         const moduleSlots = new Map<string, number>()

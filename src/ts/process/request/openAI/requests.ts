@@ -2,6 +2,7 @@ import { language } from "src/lang"
 import { notifyError } from "src/ts/alert";
 import { getDatabase } from "src/ts/storage/database.svelte"
 import { LLMFlags, LLMFormat } from "src/ts/model/modellist"
+import { applyGPT56ChatCachePoints, isGPT56Model } from "./promptCache"
 import { strongBan, tokenizeNum } from "src/ts/tokenizer"
 import { getFreeOpenRouterModels } from "src/ts/model/openrouter"
 import { fetchNative, globalFetch, textifyReadableStream } from "src/ts/globalApi.svelte"
@@ -158,7 +159,9 @@ export async function requestOpenAI(arg:RequestDataArgumentExtended):Promise<req
             delete formatedChat[i].attr
             delete formatedChat[i].multimodals
             delete formatedChat[i].thoughts
-            delete formatedChat[i].cachePoint
+            if (!isGPT56Model(arg.modelInfo.internalID ?? aiModel)) {
+                delete formatedChat[i].cachePoint
+            }
         }
         if(aiModel === 'reverse_proxy' && db.reverseProxyOobaMode && formatedChat[i].role === 'system'){
             const cont = formatedChat[i].content
@@ -378,7 +381,7 @@ export async function requestOpenAI(arg:RequestDataArgumentExtended):Promise<req
             : arg.modelInfo.internalID ? arg.modelInfo.internalID
             : (!requestModel) ? 'gpt-3.5-turbo'
             : requestModel,
-        messages: formatedChat,
+        messages: applyGPT56ChatCachePoints(formatedChat, arg.modelInfo.internalID ?? requestModel ?? aiModel),
         max_tokens: arg.maxTokens,
         logit_bias: arg.bias,
         stream: false,

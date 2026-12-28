@@ -502,5 +502,9 @@ export const helpKo = {
         "waveImageReference": "참조 이미지 모드 (None / Upload / Use Character Image). 모델이 이미지 입력을 지원할 때만 동작.",
 
         "bootBackupReminder": "켜두면 부팅할 때마다 즉시 서버 백업을 만들지 묻는 팝업이 뜹니다. 앱을 열기 전에 가벼운 안전망으로 활용할 수 있어요. 확인 시 풀 백업이 진행되며 그동안 로딩 화면에서 대기, 건너뛰면 곧장 앱으로 진입합니다.",
-        "useLegacyJsCbsParser": "기본 RapidCBS(WASM) 파서 대신 기존 JavaScript 기반 `risuChatParser`를 강제로 사용합니다. 특정 봇 카드의 CBS 렌더링 호환성 문제를 점검할 때만 켜세요."
+        "useLegacyJsCbsParser": "기본 RapidCBS(WASM) 파서 대신 기존 JavaScript 기반 `risuChatParser`를 강제로 사용합니다. 특정 봇 카드의 CBS 렌더링 호환성 문제를 점검할 때만 켜세요.",
+        "onboarding": "온보딩은 채팅을 시작하기 전에 사용자가 선택지를 고를 수 있게 해주는 간단한 설문입니다. 각 답변은 채팅 변수에 저장되며 `{{getvar::이름}}`이나 트리거에서 사용할 수 있습니다.\n\n사용자가 완료하거나 건너뛰기 전까지 채팅에 온보딩을 여는 배너가 표시됩니다. 채팅 메뉴에서 다시 열 수도 있습니다.\n\n**폼** 모드에서는 선택지와 텍스트 질문을 만들 수 있습니다. 다중 선택 답변은 JSON 배열로 저장됩니다.\n\n**HTML** 모드에서는 직접 레이아웃을 작성할 수 있습니다. 채팅 메시지와 동일하게 정화되며 `<style>`과 실시간 CBS를 지원합니다.",
+        "onboardingHTML": "채팅 메시지와 동일하게 정화되며 `<style>`과 실시간 CBS를 지원합니다.\n\n- `risu-change-var-name` / `risu-change-var-value`: 클릭 시 채팅 변수 설정 (`.selected` 클래스 적용)\n- `risu-change-var-mode=\"toggle\"`: JSON 배열에 값 토글\n- `risu-onboarding-action=\"done|skip|close\"`: 완료/건너뛰기/닫기 동작 실행\n- `<input>`, `<select>`, `<textarea>`에 `risu-change-var-name`: 입력값 바인딩",
+        "onboardingFullCustomHTML": "기본 팝업 테두리와 버튼을 제거하여 HTML이 화면 전체를 직접 구성하도록 합니다.",
+        "onboardingFloatingButtonHTML": "비어 있지 않으면 기본 플로팅 버튼 대신 표시됩니다. CBS와 `<style>`을 지원합니다."
 }

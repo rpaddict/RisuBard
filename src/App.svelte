@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { DynamicGUI, settingsOpen, sideBarStore, openPresetList, openModelPresetList, openModelProfileBrowser, openPersonaList, openPersonaManager, personaSelectCallback, openHypaV3PresetList, openThemePresetList, MobileGUI, loadedStore, alertStore, LoadingStatusState, popupStore, popUpEditorStore, promptAssistantOpen, characterAssistantOpen, readerBoardOpen } from './ts/stores.svelte';
+    import { DynamicGUI, settingsOpen, sideBarStore, openPresetList, openModelPresetList, openModelProfileBrowser, openPersonaList, openPersonaManager, personaSelectCallback, openHypaV3PresetList, openThemePresetList, MobileGUI, loadedStore, alertStore, LoadingStatusState, popupStore, popUpEditorStore, onboardingModalStore, promptAssistantOpen, characterAssistantOpen, readerBoardOpen } from './ts/stores.svelte';
     import Sidebar from './lib/SideBars/Sidebar.svelte';
     import { DBState } from './ts/stores.svelte';
     import { accountImportBlocking } from './ts/stores.svelte';
@@ -41,6 +41,7 @@
     import HypaV3Progress from './lib/Others/HypaV3Progress.svelte';
     import PluginAlertModal from './lib/Others/PluginAlertModal.svelte';
     import PopupEditor from './lib/Others/PopupEditor.svelte';
+    import OnboardingModal from './lib/Others/OnboardingModal.svelte';
     import UpdatePopup from './lib/Others/UpdatePopup.svelte';
     import BootBackupPrompt from './lib/Others/BootBackupPrompt.svelte';
     import PopupList from './lib/UI/PopupList.svelte';
@@ -394,6 +395,9 @@
     {/if}
     {#if popUpEditorStore.open}
         <PopupEditor />
+    {/if}
+    {#if onboardingModalStore.open}
+        <OnboardingModal />
     {/if}
     {#if assetViewerStore.open}
         <AssetViewer />

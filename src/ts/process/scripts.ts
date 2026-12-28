@@ -187,7 +187,19 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
         }
     }
 
-    data = risuChatParser(data, parserOptions())
+    const parseScriptCBS = (text: string): string => {
+        let current = text
+        for (let pass = 0; pass < 5; pass++) {
+            const next = risuChatParser(current, parserOptions())
+            if (next === current || (!next.includes('{') && !next.includes('<'))) {
+                return next
+            }
+            current = next
+        }
+        return current
+    }
+
+    data = parseScriptCBS(data)
     const scripts = (db.presetRegex ?? []).concat(char.customscript).concat(getModuleRegexScripts(scoped ? { character: scoped.character, chat: scoped.chat } : undefined))
     const hasMatchingScripts = scripts.some((s) => s?.type === mode)
     const needsDynamicAssets = Boolean(
@@ -211,7 +223,7 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
         }
     }
     
-    if(scripts.length === 0){
+    if(scripts.length === 0 && !needsDynamicAssets){
         if (!skipCache) cacheScript(hash, data)
         return {data, emoChanged}
     }
@@ -285,12 +297,16 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
                     else if((outScript.startsWith('@@inject') || pscript.actions.includes('inject')) && chatID !== -1){
                         const chat = target ? resolveGenerationTarget(getDatabase().characters, target).chat : getCurrentChat()
                         if (chat?.message[chatID]) chat.message[chatID].data = data
-                        data = data.replace(reg, "")
+                        const replaced = data.replace(reg, "")
+                        if(replaced !== data){
+                            data = parseScriptCBS(replaced)
+                        }
                     }
                     else if(
                         outScript.startsWith('@@move_top') || outScript.startsWith('@@move_bottom') ||
                         pscript.actions.includes('move_top') || pscript.actions.includes('move_bottom')
                     ){
+                        const beforeMove = data
                         const isGlobal = flag.includes('g')
                         const matchAll = isGlobal ? data.matchAll(reg) : [data.match(reg)]
                         data = data.replace(reg, "")
@@ -321,10 +337,15 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
                                 }
                             }
                         }
-                        data = risuChatParser(data, parserOptions())
+                        if(data !== beforeMove){
+                            data = parseScriptCBS(data)
+                        }
                     }
                     else{
-                        data = risuChatParser(data.replace(reg, outScript), parserOptions())
+                        const replaced = data.replace(reg, outScript)
+                        if(replaced !== data){
+                            data = parseScriptCBS(replaced)
+                        }
                     }
                 }
                 else{
@@ -374,7 +395,7 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
             else{
                 const replaced = data.replace(reg, outScript)
                 if(replaced !== data){
-                    data = risuChatParser(replaced, parserOptions())
+                    data = parseScriptCBS(replaced)
                 }
             }
         }

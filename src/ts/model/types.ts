@@ -23,7 +23,13 @@ export const LLMFlags = {
     deepSeekThinkingOutput: 19,
     noCivilIntegrity: 20,
     claudeThinking: 21,
-    claudeAdaptiveThinking: 22
+    claudeAdaptiveThinking: 22,
+    claudeXHighEffort: 23,
+    deepSeekThinkingToggle: 24,
+    noStructuredOutput: 25,
+    geminiThinkingNoMinimal: 26,
+    claudeThinkingOnByDefault: 27,
+    kimiK3PreservedThinking: 28
 } as const;
 export type LLMFlags = (typeof LLMFlags)[keyof typeof LLMFlags];
 
@@ -145,6 +151,7 @@ export const OpenAIParameters:LLMParameter[] = ['temperature', 'top_p', 'frequen
 export const GPT5BaseParameters:LLMParameter[] = ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty', 'reasoning_effort', 'verbosity']
 export const GPT5NoneParameters:LLMParameter[] = [...GPT5BaseParameters, 'reasoning_effort_none']
 export const GPT5XHighParameters:LLMParameter[] = [...GPT5NoneParameters, 'reasoning_effort_xhigh']
+export const GPT5MaxParameters:LLMParameter[] = [...GPT5XHighParameters, 'reasoning_effort_max']
 export const GPT5ProParameters:LLMParameter[] = [...GPT5BaseParameters, 'reasoning_effort_min_medium', 'reasoning_effort_xhigh']
 // Kept for external model lists that have not declared a newer GPT-5 variant.
 export const GPT5Parameters = GPT5BaseParameters

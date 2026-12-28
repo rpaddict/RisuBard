@@ -13,6 +13,7 @@ export type LLMParameter =
     | 'reasoning_effort_none'
     | 'reasoning_effort_min_medium'
     | 'reasoning_effort_xhigh'
+    | 'reasoning_effort_max'
     | 'thinking_tokens'
     | 'verbosity'
 
@@ -33,11 +34,17 @@ export function isReasoningCapabilityParameter(parameter: LLMParameter): boolean
         || parameter === 'reasoning_effort_none'
         || parameter === 'reasoning_effort_min_medium'
         || parameter === 'reasoning_effort_xhigh'
+        || parameter === 'reasoning_effort_max'
 }
 
 export function resolveReasoningEffort(effort: number, parameters: readonly LLMParameter[]): string {
     if (effort === -1 && parameters.includes('reasoning_effort_none')) return 'none'
     if (effort === 0 && parameters.includes('reasoning_effort_min_medium')) return 'medium'
+    if (effort === 4) {
+        if (parameters.includes('reasoning_effort_max')) return 'max'
+        if (parameters.includes('reasoning_effort_xhigh')) return 'xhigh'
+        return 'high'
+    }
     if (effort === 3) return parameters.includes('reasoning_effort_xhigh') ? 'xhigh' : 'high'
 
     switch (effort) {

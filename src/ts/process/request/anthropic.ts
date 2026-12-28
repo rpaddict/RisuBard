@@ -364,13 +364,22 @@ export async function requestClaude(arg:RequestDataArgumentExtended):Promise<req
     const thinkingType = resolveClaudeThinkingType(arg.modelInfo.flags, db.thinkingType)
 
     if(thinkingType === 'off'){
-        delete body.thinking
+        if(arg.modelInfo.flags.includes(LLMFlags.claudeThinkingOnByDefault)){
+            body.thinking = { type: 'disabled' }
+        }
+        else{
+            delete body.thinking
+        }
     }
     else if(thinkingType === 'adaptive' && arg.modelInfo.flags.includes(LLMFlags.claudeAdaptiveThinking)){
         // Adaptive thinking mode
         delete body.thinking
         body.thinking = { type: 'adaptive' }
-        body.output_config = { effort: db.adaptiveThinkingEffort ?? 'high' }
+        const rawEffort = db.adaptiveThinkingEffort ?? 'high'
+        const effort = rawEffort === 'xhigh' && !arg.modelInfo.flags.includes(LLMFlags.claudeXHighEffort)
+            ? 'high'
+            : rawEffort
+        body.output_config = { effort }
     }
     else if(body?.thinking?.budget_tokens === 0){
         delete body.thinking
@@ -893,7 +902,7 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
                         if(done){
                             break
                         }
-                        parserData += (decoder.decode(value))
+                        parserData += (decoder.decode(value, { stream: true }))
                         let parts = parserData.split('\n')
                         for(;i<parts.length-1;i++){
                             prevText = text

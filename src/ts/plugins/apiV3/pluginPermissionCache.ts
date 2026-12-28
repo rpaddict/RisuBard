@@ -4,11 +4,11 @@
 // concurrent permission prompts for the same plugin, and explicit per-plugin
 // trust (`trustedPlugins`) manageable from plugin settings.
 
-export type PluginPermission = 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'inlay' | 'bardWikiWrite'
+export type PluginPermission = 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'embedding' | 'inlay' | 'bardWikiWrite'
 
 export type PluginPermissionDecision = 'allow' | 'deny' | 'trust' | 'dismissed'
 
-export const pluginPermissions: PluginPermission[] = ['fetchLogs', 'db', 'dbWrite', 'mainDom', 'replacer', 'provider', 'sendChat', 'inlay', 'bardWikiWrite']
+export const pluginPermissions: PluginPermission[] = ['fetchLogs', 'db', 'dbWrite', 'mainDom', 'replacer', 'provider', 'sendChat', 'embedding', 'inlay', 'bardWikiWrite']
 
 export async function runWithPluginPermission<T>(
     requestPermission: () => Promise<boolean>,

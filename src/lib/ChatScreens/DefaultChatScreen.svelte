@@ -1,14 +1,16 @@
 <script lang="ts">
 
     import Suggestion from './Suggestion.svelte';
-    import { CameraIcon, ChevronUpIcon, ChevronDownIcon, ChevronsUpIcon, ChevronsDownIcon, DatabaseIcon, FileTextIcon, GlobeIcon, ImagePlusIcon, LanguagesIcon, Laugh, MenuIcon, MicOffIcon, PackageIcon, Plus, RefreshCcwIcon, ReplyIcon, Send, StepForwardIcon, XIcon, BrainIcon, ArrowDown, ZapIcon, Maximize2, Minimize2, BookOpenIcon, WandSparklesIcon, Undo2Icon, LoaderCircleIcon, SquareIcon, PauseIcon } from "@lucide/svelte";
+    import { CameraIcon, ChevronUpIcon, ChevronDownIcon, ChevronRightIcon, ChevronsUpIcon, ChevronsDownIcon, CompassIcon, DatabaseIcon, FileTextIcon, GlobeIcon, ImagePlusIcon, LanguagesIcon, Laugh, MenuIcon, MicOffIcon, PackageIcon, Plus, RefreshCcwIcon, ReplyIcon, Send, StepForwardIcon, XIcon, BrainIcon, ArrowDown, ZapIcon, Maximize2, Minimize2, BookOpenIcon, WandSparklesIcon, Undo2Icon, LoaderCircleIcon, SquareIcon, PauseIcon } from "@lucide/svelte";
     import { runInputAssistant } from "src/ts/risubard/inputAssistantRunner";
     import { startBgmDjTurn } from "src/ts/bgm/djRunner";
     import ShDropdownMenu from 'src/lib/UI/GUI/ShDropdownMenu.svelte';
     import ShDropdownMenuTrigger from 'src/lib/UI/GUI/ShDropdownMenuTrigger.svelte';
     import ShDropdownMenuContent from 'src/lib/UI/GUI/ShDropdownMenuContent.svelte';
     import ShDropdownMenuItem from 'src/lib/UI/GUI/ShDropdownMenuItem.svelte';
-    import { selectedCharID, PlaygroundStore, createSimpleCharacter, hypaV3ModalOpen, ScrollToMessageStore, additionalChatMenu, additionalFloatingActionButtons, chatDeselected, chatPanelStore } from "../../ts/stores.svelte";
+    import { selectedCharID, PlaygroundStore, createSimpleCharacter, hypaV3ModalOpen, ScrollToMessageStore, additionalChatMenu, additionalFloatingActionButtons, chatDeselected, chatPanelStore, onboardingModalStore } from "../../ts/stores.svelte";
+    import { getActiveOnboarding, isOnboardingPending } from "src/ts/onboarding";
+    import OnboardingFloatingButton from "../Others/OnboardingFloatingButton.svelte";
     import { onDestroy, tick, untrack } from 'svelte';
     import Chat from "./Chat.svelte";
     import {
@@ -163,6 +165,74 @@ import { isMobile } from 'src/ts/platform'
     let messageInput:string = $state('')
     let messageInputTranslate:string = $state('')
     let openMenu = $state(false)
+
+    async function appendPostFileResults(results: Awaited<ReturnType<typeof postChatFile>>) {
+        if(!results) return
+        for(const res of results){
+            if(res?.type === 'asset'){
+                fileInput.push(res.data)
+            }
+            if(res?.type === 'text'){
+                messageInput += `{{file::${res.name}::${res.data}}}`
+            }
+        }
+        updateInputSizeAll()
+    }
+
+    let chatFileDragDepth = $state(0)
+    const chatFileDropOutlineClass = 'outline-2 outline-dashed -outline-offset-2 outline-borderc'
+    const chatDropFileExtensions = new Set([
+        'jpg', 'jpeg', 'png', 'webp', 'gif', 'avif',
+        'wav', 'mp3', 'ogg', 'flac',
+        'mp4', 'webm',
+    ])
+
+    function isChatDropFile(file: File) {
+        const extension = file.name.split('.').at(-1)?.toLowerCase()
+        return extension ? chatDropFileExtensions.has(extension) : false
+    }
+
+    function hasChatDropFileDrag(e: DragEvent) {
+        return Array.from(e.dataTransfer?.items ?? []).some((item) => {
+            return item.kind === 'file' && (
+                item.type.startsWith('image/') ||
+                item.type.startsWith('audio/') ||
+                item.type.startsWith('video/')
+            )
+        })
+    }
+
+    function handleChatFileDragEnter(e: DragEvent) {
+        if(!hasChatDropFileDrag(e)) return
+        e.preventDefault()
+        chatFileDragDepth += 1
+    }
+
+    function handleChatFileDragOver(e: DragEvent) {
+        if(!hasChatDropFileDrag(e)) return
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    }
+
+    function handleChatFileDragLeave(e: DragEvent) {
+        if(!hasChatDropFileDrag(e)) return
+        chatFileDragDepth = Math.max(0, chatFileDragDepth - 1)
+    }
+
+    async function handleChatFileDrop(e: DragEvent) {
+        chatFileDragDepth = 0
+        const files = Array.from(e.dataTransfer?.files ?? []).filter(isChatDropFile)
+        if(files.length === 0) return
+        e.preventDefault()
+        e.stopPropagation()
+        for(const file of files){
+            await appendPostFileResults(await postChatFile({
+                name: file.name,
+                data: new Uint8Array(await file.arrayBuffer())
+            }))
+        }
+    }
     let memoryWikiOpen = $state(false)
     let arcaChatLogOpen = $state(false)
     let chatPage = $state(0)
@@ -1550,7 +1620,16 @@ import { isMobile } from 'src/ts/platform'
                      plugins that locate the composer via div[class*="items-stretch"] (e.g. gemini-cache-keeper)
                      relied on the pre-redesign container class. Keep it so they can still find/anchor their UI,
                      and it scopes the timer re-flow rules in <style> below. -->
-                <div data-skin-part="composer-field" class="flex flex-wrap items-center gap-1 rounded-3xl border border-darkborderc bg-bgcolor px-2 py-1.5 transition-colors focus-within:border-textcolor plugin-compat-items-stretch">
+                <div
+                    role="region"
+                    aria-label="Message composer"
+                    data-skin-part="composer-field"
+                    class="flex flex-wrap items-center gap-1 rounded-3xl border border-darkborderc bg-bgcolor px-2 py-1.5 transition-colors focus-within:border-textcolor plugin-compat-items-stretch {chatFileDragDepth > 0 ? chatFileDropOutlineClass : ''}"
+                    ondragenter={handleChatFileDragEnter}
+                    ondragover={handleChatFileDragOver}
+                    ondragleave={handleChatFileDragLeave}
+                    ondrop={handleChatFileDrop}
+                >
                 {#if DBState.db.characters[$selectedCharID]?.chaId !== '§playground'}
                     <ShDropdownMenu bind:open={openMenu}>
                         <ShDropdownMenuTrigger>
@@ -1612,17 +1691,7 @@ import { isMobile } from 'src/ts/platform'
                                 <CameraIcon /><span>{language.screenshot}</span>
                             </ShDropdownMenuItem>
                             <ShDropdownMenuItem onSelect={async () => {
-                                const results = await postChatFile(messageInput)
-                                if(!results) return
-                                for(const res of results){
-                                    if(res?.type === 'asset'){
-                                        fileInput.push(res.data)
-                                    }
-                                    if(res?.type === 'text'){
-                                        messageInput += `{{file::${res.name}::${res.data}}}`
-                                    }
-                                }
-                                updateInputSizeAll()
+                                await appendPostFileResults(await postChatFile(messageInput))
                             }}>
                                 <ImagePlusIcon /><span>{language.postFile}</span>
                             </ShDropdownMenuItem>
@@ -1638,6 +1707,13 @@ import { isMobile } from 'src/ts/platform'
                             }}>
                                 <PackageIcon /><span>{language.modules}</span>
                             </ShDropdownMenuItem>
+                            {#if getActiveOnboarding(currentCharacter)}
+                                <ShDropdownMenuItem data-composer-onboarding onSelect={() => {
+                                    onboardingModalStore.open = true
+                                }}>
+                                    <CompassIcon /><span>{language.onboarding}</span>
+                                </ShDropdownMenuItem>
+                            {/if}
                             {#if DBState.db.sideMenuRerollButton}
                                 <ShDropdownMenuItem onSelect={() => { reroll() }}>
                                     <RefreshCcwIcon /><span>{language.reroll}</span>
@@ -1722,20 +1798,10 @@ import { isMobile } from 'src/ts/platform'
                                     reader.onload = async (e) => {
                                         const buf = e.target?.result as ArrayBuffer
                                         const uint8 = new Uint8Array(buf)
-                                        const results = await postChatFile({
+                                        await appendPostFileResults(await postChatFile({
                                             name: file.name,
                                             data: uint8
-                                        })
-                                        if(!results) return
-                                        for(const res of results){
-                                            if(res?.type === 'asset'){
-                                                fileInput.push(res.data)
-                                            }
-                                            if(res?.type === 'text'){
-                                                messageInput += `{{file::${res.name}::${res.data}}}`
-                                            }
-                                        }
-                                        updateInputSizeAll()
+                                        }))
                                     }
                                     reader.readAsArrayBuffer(file)
                                 }
@@ -1937,7 +2003,15 @@ import { isMobile } from 'src/ts/platform'
             {/if}
 
             {#if fileInput.length > 0}
-                <div class="flex items-center ml-4 flex-wrap p-2 m-2 border-darkborderc border rounded-md">
+                <div
+                    role="region"
+                    aria-label="Attached files"
+                    class="flex items-center ml-4 flex-wrap p-2 m-2 border-darkborderc border rounded-md {chatFileDragDepth > 0 ? chatFileDropOutlineClass : ''}"
+                    ondragenter={handleChatFileDragEnter}
+                    ondragover={handleChatFileDragOver}
+                    ondragleave={handleChatFileDragLeave}
+                    ondrop={handleChatFileDrop}
+                >
                     {#each fileInput as file, i}
                         {#await getInlayAsset(file) then inlayAsset}
                             <div class="relative">
@@ -2078,6 +2152,24 @@ import { isMobile } from 'src/ts/platform'
                 </nav>
             {/if}
             
+            {#if isOnboardingPending(currentCharacter, currentCharacter?.chats?.[currentCharacter.chatPage])}
+                <div class="mx-4 my-2 flex justify-center">
+                    <button
+                        type="button"
+                        data-onboarding-banner
+                        class="w-full max-w-xl flex items-center gap-3 px-4 py-3 rounded-lg border border-darkborderc bg-darkbg text-left text-textcolor hover:bg-selected transition-colors cursor-pointer shadow-sm"
+                        onclick={() => { onboardingModalStore.open = true }}
+                    >
+                        <CompassIcon size={20} class="shrink-0 text-textcolor2" />
+                        <span class="flex flex-col min-w-0 flex-1">
+                            <span class="text-sm font-semibold">{language.onboardingAvailable}</span>
+                            <span class="text-xs text-textcolor2">{language.onboardingAvailableDesc}</span>
+                        </span>
+                        <ChevronRightIcon size={18} class="shrink-0 text-textcolor2" />
+                    </button>
+                </div>
+            {/if}
+
             <Chats
                 bind:this={chatsInstance}
                 messages={currentChat}
@@ -2182,6 +2274,18 @@ import { isMobile } from 'src/ts/platform'
             placements={DBState.db.pluginFabPlacements}
             onPlacementChange={setPluginFabPlacement}
         />
+        {#if currentCharacter}
+            {@const activeOnboarding = getActiveOnboarding(currentCharacter)}
+            {#if activeOnboarding?.floatingButton}
+                <div class="fixed top-4 right-4 flex flex-col items-end gap-3 z-40">
+                    <OnboardingFloatingButton
+                        char={currentCharacter}
+                        onboarding={activeOnboarding}
+                        onclick={() => { onboardingModalStore.open = true }}
+                    />
+                </div>
+            {/if}
+        {/if}
     </main>
     {#if currentCharacter?.chaId && currentChatSlot?.id}
         <BardPainterSelection characterId={currentCharacter.chaId} chatId={currentChatSlot.id} />

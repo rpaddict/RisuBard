@@ -2214,7 +2214,7 @@ export interface Database{
     useExperimentalGoogleTranslator:boolean
     thinkingTokens: number
     thinkingType: 'off' | 'budget' | 'adaptive'
-    adaptiveThinkingEffort: 'low' | 'medium' | 'high' | 'max'
+    adaptiveThinkingEffort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
     antiServerOverloads: boolean
     hypaCustomSettings: {
         url: string,
@@ -2427,7 +2427,7 @@ export interface SeparateParameters{
     reasoning_effort?:number
     thinking_tokens?:number
     thinking_type?: 'off' | 'budget' | 'adaptive'
-    adaptive_thinking_effort?: 'low' | 'medium' | 'high' | 'max'
+    adaptive_thinking_effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
     outputImageModal?:boolean
     verbosity?:number
 }
@@ -2787,7 +2787,7 @@ export interface botPreset{
     reasonEffort?:number
     thinkingTokens?:number
     thinkingType?: 'off' | 'budget' | 'adaptive'
-    adaptiveThinkingEffort?: 'low' | 'medium' | 'high' | 'max'
+    adaptiveThinkingEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
     outputImageModal?:boolean
     seperateModelsForAxModels?:boolean
     seperateModels?:{
@@ -3089,6 +3089,8 @@ export interface Chat{
      * (temperature, top_p, penalties, ...). Off (or absent) => preset params only.
      * No effect in classic mode, where prompt-preset params already apply. */
     usePromptPresetParams?: boolean
+    /** Set when the user completes or skips the character's onboarding for this chat. */
+    onboardingDone?: boolean
     /** Runtime-only: true while awaiting hydration from server. Never persisted. */
     _placeholder?: boolean
 }
@@ -3119,8 +3121,7 @@ export interface OnboardingQuestion{
 
 /**
  * A creator-defined set of choices shown before a chat starts (upstream card
- * spec, `extensions.risuai.onboarding`). Kept through card import/export but
- * not shown yet.
+ * spec, `extensions.risuai.onboarding`). Each answer is written to a chat variable.
  */
 export interface CharacterOnboarding{
     enabled:boolean
@@ -3129,8 +3130,12 @@ export interface CharacterOnboarding{
     description?:string
     questions:OnboardingQuestion[]
     html?:string
+    /** When true in HTML mode, renders the popup in a frameless full-viewport canvas. */
+    fullCustomHTML?:boolean
     /** Also shows a floating button on the chat screen that opens the onboarding. */
     floatingButton?:boolean
+    /** Custom HTML rendered inside the top-right floating button when floatingButton is enabled. */
+    floatingButtonHTML?:string
 }
 
 export interface ChatFolder{

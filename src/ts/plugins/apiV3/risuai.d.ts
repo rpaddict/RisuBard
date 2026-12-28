@@ -1688,6 +1688,21 @@ interface RisuaiPluginAPI {
     nativeFetch(url: string, options?: RequestInit): Promise<Response>;
 
     /**
+     * Ranks documents against a query using the configured embedding model.
+     * Requires the `embedding` permission.
+     */
+    similaritySearchScored(query: string, documents: string[]): Promise<[string, number][]>;
+
+    /**
+     * Creates a reusable remote embedding index for repeated similarity searches.
+     * Requires the `embedding` permission.
+     */
+    createEmbeddingIndex(): Promise<{
+        addText(texts: string[]): Promise<void>;
+        similaritySearchScored(query: string): Promise<[string, number][]>;
+    } | null>;
+
+    /**
      * Saves a secret header for network requests, for protected Headers (like Authorization) that are stripped by Risuai for security.
      * To use saved secret headers, use an object `{ secretHeader: 'Header-Name' }` in the `headers` field of `nativeFetch` options,
      * Like `{ headers: {"Authorization":{ secretHeader: 'Authorization' }} }`
@@ -2184,7 +2199,7 @@ interface RisuaiPluginAPI {
 
     /**
      * Requests permission for a specific action
-     * @param permission - Permission string (e.g. 'fetchLogs'|'db'|'dbWrite'|'mainDom'|'replacer'|'provider'|'sendChat'|'inlay'|'bardWikiWrite')
+     * @param permission - Permission string (e.g. 'fetchLogs'|'db'|'dbWrite'|'mainDom'|'replacer'|'provider'|'sendChat'|'embedding'|'inlay'|'bardWikiWrite')
      * @returns True if permission granted, false otherwise
      */
     requestPluginPermission(permission: string): Promise<boolean>;
