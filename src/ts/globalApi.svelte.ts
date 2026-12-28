@@ -17,6 +17,7 @@ import { decodeRisuSave, encodeRisuSaveLegacy, findDangerousChatOps, RisuSaveEnc
 import { isHydrating, saveChatToServer, ensureChatHydrated, chatToStub, classifyChat, convertStubsToPlaceholders } from "./storage/chatStorage";
 import { AutoStorage } from "./storage/autoStorage";
 import { ConflictError, type PersistWarning } from "./storage/nodeStorage";
+import type { DestructiveWriteConfirmation } from "./storage/canonicalConflict";
 import { supportsPatchSync } from "./platform";
 import { updateAnimationSpeed } from "./gui/animation";
 import { updateColorScheme, updateTextThemeAndCSS } from "./gui/colorscheme";
@@ -707,6 +708,56 @@ export async function saveDb() {
     // Files edited outside RisuBard while this tab holds state: show the
     // differences and apply the user's decision before any save continues.
     // Called while owning saveInFlight.
+    function formatDestructiveChangeDetail(confirmation: DestructiveWriteConfirmation): string {
+        const { before, after } = confirmation.change
+        const lines: string[] = [language.destructiveWriteConfirmIntro, '']
+        if (before.characterCount !== after.characterCount) {
+            lines.push(language.destructiveWriteCountDiff(language.destructiveWriteCharacters, before.characterCount, after.characterCount))
+        }
+        if (before.chatCount !== after.chatCount) {
+            lines.push(language.destructiveWriteCountDiff(language.destructiveWriteChats, before.chatCount, after.chatCount))
+        }
+        const collectionLabels: [keyof typeof before.collections, string][] = [
+            ['botPresets', language.destructiveWritePresets],
+            ['modules', language.destructiveWriteModules],
+            ['personas', language.destructiveWritePersonas],
+            ['loreBook', language.destructiveWriteLorebooks],
+        ]
+        for (const [key, label] of collectionLabels) {
+            if (before.collections[key] !== after.collections[key]) {
+                lines.push(language.destructiveWriteCountDiff(label, before.collections[key], after.collections[key]))
+            }
+        }
+        lines.push('', language.destructiveWriteConfirmHint)
+        return lines.join('\n')
+    }
+
+    async function confirmDestructiveDatabaseWrite(confirmation: DestructiveWriteConfirmation): Promise<'confirm' | 'reload' | 'cancel'> {
+        const choice = await alertConfirmMulti(
+            language.destructiveWriteConfirmTitle,
+            [
+                { label: language.destructiveWriteKeepServer, variant: 'primary' },
+                { label: language.destructiveWriteContinueSave, variant: 'destructive' },
+            ],
+            formatDestructiveChangeDetail(confirmation),
+        )
+        if (choice === 0) return 'reload'
+        if (choice === 1) return 'confirm'
+        return 'cancel'
+    }
+
+    async function handleEmptyDatabaseRejected(): Promise<void> {
+        gotChannel = true
+        const choice = await alertConfirmMulti(
+            language.emptyDatabaseBlockedTitle,
+            [{ label: language.destructiveWriteKeepServer, variant: 'primary' }],
+            language.emptyDatabaseBlockedDetail,
+        )
+        if (choice === 0) {
+            reloadWithoutUnloadPrompt()
+        }
+    }
+
     async function reviewExternalChanges() {
         let pending = await forageStorage.getExternalChanges()
         while (pending) {
@@ -1681,7 +1732,32 @@ export async function saveDb() {
                 }
                 // Leave saved=false so the full-write path below kicks in.
             } else {
-                const patchResult = await forageStorage.patchItem('database/database.bin', patchData)
+                let patchResult = await forageStorage.patchItem('database/database.bin', patchData)
+                if (patchResult.emptyDatabaseRejected) {
+                    await handleEmptyDatabaseRejected()
+                    return 'noop'
+                }
+                if (patchResult.destructiveConfirmation) {
+                    const decision = await confirmDestructiveDatabaseWrite(patchResult.destructiveConfirmation)
+                    if (decision === 'reload') {
+                        gotChannel = true
+                        reloadWithoutUnloadPrompt()
+                        return 'noop'
+                    }
+                    if (decision === 'cancel') {
+                        return 'noop'
+                    }
+                    patchResult = await forageStorage.patchItem('database/database.bin', patchData, {
+                        confirmDestructiveToken: patchResult.destructiveConfirmation.confirmationToken,
+                    })
+                    if (patchResult.emptyDatabaseRejected) {
+                        await handleEmptyDatabaseRejected()
+                        return 'noop'
+                    }
+                    if (patchResult.destructiveConfirmation) {
+                        return 'noop'
+                    }
+                }
                 if (patchResult.externalEditMode) {
                     externalEditMode.active = true
                     return 'noop'
@@ -1755,6 +1831,32 @@ export async function saveDb() {
                 await forageStorage.setItem('database/database.bin', dbData, currentEtag ?? undefined)
             } catch (conflictErr) {
                 if (conflictErr instanceof ConflictError) {
+                    if (conflictErr.emptyDatabaseRejected) {
+                        await handleEmptyDatabaseRejected()
+                        return 'noop'
+                    }
+                    if (conflictErr.destructiveConfirmation) {
+                        const decision = await confirmDestructiveDatabaseWrite(conflictErr.destructiveConfirmation)
+                        if (decision === 'reload') {
+                            gotChannel = true
+                            reloadWithoutUnloadPrompt()
+                            return 'noop'
+                        }
+                        if (decision === 'cancel') {
+                            return 'noop'
+                        }
+                        const confirmedEtag = conflictErr.currentEtag ?? forageStorage.getDbEtag()
+                        await forageStorage.setItem('database/database.bin', dbData, confirmedEtag ?? undefined, {
+                            confirmDestructiveToken: conflictErr.destructiveConfirmation.confirmationToken,
+                        })
+                        if (supportsPatchSync) {
+                            const decodedDb = await decodeRisuSave(dbData)
+                            await patcher.init(decodedDb)
+                        }
+                        updateKnownChatsAfterSuccessfulSave(db, toSave)
+                        if (supportsPatchSync) acknowledgedDb = patcher.structuralSnapshot()
+                        return 'saved'
+                    }
                     if (conflictErr.externalEditMode) {
                         externalEditMode.active = true
                         return 'noop'

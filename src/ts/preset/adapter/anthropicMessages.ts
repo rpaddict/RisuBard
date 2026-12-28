@@ -177,9 +177,9 @@ async function prepareAnthropicBody(
     //   - model              → adapter selects the wire model id
     //   - stream             → adapter controls the transport mode
     const modelId = resolveWireModelId(preset, { vendorName: 'Anthropic' })
-    const { system, systemCachePoint, chat } = collectSystemAndChat(options.keepLaterSystemInPlace
-        ? inlineLaterSystemMessages(options.messages)
-        : options.messages)
+    const { system, systemCachePoint, chat } = collectSystemAndChat(
+        inlineLaterSystemMessages(options.messages, options.keepLaterSystemInPlace === true),
+    )
     const cacheControl: AnthropicCacheControl = options.anthropicCache1h
         ? { type: 'ephemeral', ttl: '1h' }
         : { type: 'ephemeral' }

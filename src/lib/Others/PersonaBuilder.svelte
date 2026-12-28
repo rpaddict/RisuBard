@@ -60,6 +60,8 @@
     let styleInstruction = $state('')
     let taskPresetId = $state('builtin:task-default')
     let stylePresetId = $state('')
+    let coreConcept = $state('')
+    let excludeExistingDraft = $state(false)
     let userInstruction = $state('')
     let originalDraft = $state('')
     let originalHistory = $state<string[]>([])
@@ -113,6 +115,8 @@
             styleInstruction,
             taskPresetId,
             stylePresetId,
+            coreConcept,
+            excludeExistingDraft,
             userInstruction,
             lastAutoKeywordInstruction,
             originalDraft,
@@ -184,6 +188,8 @@
             styleInstruction = saved.styleInstruction
             taskPresetId = saved.taskPresetId || 'builtin:task-default'
             stylePresetId = saved.stylePresetId
+            coreConcept = saved.coreConcept ?? ''
+            excludeExistingDraft = Boolean(saved.excludeExistingDraft)
             userInstruction = saved.userInstruction
             lastAutoKeywordInstruction = saved.lastAutoKeywordInstruction ?? ''
             // Sync untouched originalDraft when the persona description changed externally while closed.
@@ -218,6 +224,8 @@
             styleInstruction = selectedStylePreset?.content ?? ''
             taskPresetId = 'builtin:task-default'
             stylePresetId = selectedStylePreset?.id ?? ''
+            coreConcept = ''
+            excludeExistingDraft = false
             userInstruction = ''
             lastAutoKeywordInstruction = ''
             originalDraft = currentDescription
@@ -243,10 +251,15 @@
     ) {
         if (generating || !sheet.trim()) return
         error = ''
+        excludeExistingDraft = false
         const baseDraft = mode === 'append'
             ? (draft.trim() ? draft : originalDraft)
             : draft
         draft = mergePersonaKeywordSheet(baseDraft, sheet, mode)
+    }
+
+    function handleRefineModeChange(mode: PersonaKeywordRefineMode) {
+        if (mode !== 'overwrite') excludeExistingDraft = false
     }
 
     async function refineKeywordSheetWithAi(
@@ -255,35 +268,25 @@
         refineMode: PersonaKeywordRefineMode = 'preserve',
         selectedCategories: PersonaKeywordCategoryId[] = [],
     ) {
-        if (generating || !sheet.trim()) return
+        const hasCoreConcept = coreConcept.trim().length > 0
+        if (generating || (!sheet.trim() && !hasCoreConcept)) return
         error = ''
         const hasBase = Boolean(draft.trim() || originalDraft.trim())
-        if (refineMode === 'preserve' && hasBase) {
-            // Preserve the existing persona draft intact; inject selected keywords into the OOC instruction
-            // so the AI updates only the chosen sections instead of discarding untouched details.
-            const nextAutoInstruction = buildPersonaKeywordRefinementInstruction(outputLang, {
-                mode: 'preserve',
-                sheet,
-                selectedCategories,
-            })
-            userInstruction = updateKeywordRefinementInstruction(
-                userInstruction,
-                nextAutoInstruction,
-                lastAutoKeywordInstruction,
-            )
-            lastAutoKeywordInstruction = nextAutoInstruction
-        } else {
-            draft = mergePersonaKeywordSheet(draft, sheet, 'replace')
-            const nextAutoInstruction = buildPersonaKeywordRefinementInstruction(outputLang, {
-                mode: 'overwrite',
-            })
-            userInstruction = updateKeywordRefinementInstruction(
-                userInstruction,
-                nextAutoInstruction,
-                lastAutoKeywordInstruction,
-            )
-            lastAutoKeywordInstruction = nextAutoInstruction
-        }
+        const effectiveMode: PersonaKeywordRefineMode = hasBase ? refineMode : 'overwrite'
+        excludeExistingDraft = effectiveMode === 'overwrite' && hasBase
+
+        const nextAutoInstruction = buildPersonaKeywordRefinementInstruction(outputLang, {
+            mode: effectiveMode,
+            sheet,
+            selectedCategories,
+            hasCoreConcept,
+        })
+        userInstruction = updateKeywordRefinementInstruction(
+            userInstruction,
+            nextAutoInstruction,
+            lastAutoKeywordInstruction,
+        )
+        lastAutoKeywordInstruction = nextAutoInstruction
         persistSessionDraftNow()
         await tick()
         const input = document.querySelector<HTMLTextAreaElement>('[data-persona-builder-instruction]')
@@ -307,8 +310,9 @@
         const requestInput = {
             taskInstruction,
             styleInstruction,
+            coreConcept,
             userInstruction,
-            draft: draft.trim() ? draft : originalDraft,
+            draft: excludeExistingDraft ? '' : (draft.trim() ? draft : originalDraft),
             selections: { ...selections },
             sources: { ...sources, characterLorebook: '' },
         }
@@ -330,6 +334,7 @@
             if (requestInput.selections.characterLorebook) {
                 const matched = await matchPersonaBuilderCharacterLorebook({
                     character: requestCharacter,
+                    coreConcept: requestInput.coreConcept,
                     userInstruction: requestInput.userInstruction,
                     draft: requestInput.draft,
                 })
@@ -362,6 +367,7 @@
                 return
             }
             draft = result
+            excludeExistingDraft = false
             persistSessionDraftNow()
         }
         catch (cause) {
@@ -426,6 +432,8 @@
         void styleInstruction
         void taskPresetId
         void stylePresetId
+        void coreConcept
+        void excludeExistingDraft
         void userInstruction
         void originalDraft
         void originalHistory
@@ -473,10 +481,12 @@
     <div class="persona-builder-root">
         <PersonaKeywordBuilder
             bind:this={keywordBuilder}
+            bind:coreConcept
             disabled={generating}
             hasExistingDraft={hasExistingPersonaText}
             onApplySheet={(sheet, mode) => applyKeywordSheet(sheet, mode)}
             onRefineWithAi={(sheet, outputLang, refineMode, selectedCategories) => void refineKeywordSheetWithAi(sheet, outputLang, refineMode, selectedCategories)}
+            onRefineModeChange={handleRefineModeChange}
             onDraftStateChange={(snapshot) => { latestKeywordSnapshot = snapshot }}
         >
             {#snippet topToolbar()}
@@ -533,7 +543,12 @@
 
             {#snippet mainWorkspace()}
                 <section class="builder-section">
-                    <label for="persona-builder-instruction">{copy.instructionLabel}</label>
+                    <div class="instruction-header">
+                        <label for="persona-builder-instruction">{copy.instructionLabel}</label>
+                        {#if excludeExistingDraft}
+                            <span data-persona-builder-exclude-draft-badge class="exclude-draft-pill">{copy.excludeDraftBadge}</span>
+                        {/if}
+                    </div>
                     <div data-persona-builder-instruction-row class="instruction-row">
                         <textarea
                             id="persona-builder-instruction"
@@ -605,6 +620,7 @@
                                 use:persistElementHeight={'persona-builder-original'}
                                 bind:value={originalDraft}
                                 onchange={() => recordOriginalDraft()}
+                                placeholder={copy.originalDraftPlaceholder}
                                 aria-label={copy.originalDraft}
                                 disabled={generating}
                             ></textarea>
@@ -633,6 +649,7 @@
                                 class="builder-textarea draft"
                                 use:persistElementHeight={'persona-builder-revision'}
                                 bind:value={draft}
+                                oninput={() => { excludeExistingDraft = false }}
                                 placeholder={copy.draftPlaceholder}
                                 disabled={generating}
                             ></textarea>
@@ -792,11 +809,28 @@
         flex-direction: column;
         gap: .45rem;
     }
-    .builder-section > label,
     .builder-section label {
         color: var(--color-textcolor);
         font-size: .84rem;
         font-weight: 650;
+    }
+    .instruction-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: .4rem;
+    }
+    .exclude-draft-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: .12rem .52rem;
+        border: 1px solid color-mix(in srgb, var(--color-binding-border) 60%, var(--color-darkborderc));
+        border-radius: 9999px;
+        background: color-mix(in srgb, var(--color-binding) 18%, var(--color-surface-inset));
+        color: var(--color-textcolor);
+        font-size: .71rem;
+        font-weight: 600;
     }
     .instruction-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: .5rem; }
     .instruction-actions { display: flex; flex-direction: column; justify-content: space-between; gap: .45rem; }

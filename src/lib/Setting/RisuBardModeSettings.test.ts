@@ -64,7 +64,7 @@ describe('RisuBard mode settings', () => {
     test('keeps chat analysis and response-history controls together', () => {
         expect(settingsData).toContain("bindKey: 'risuBardRecentMessageCount'")
         expect(settingsData).toContain("bindKey: 'risuBardResponseMessageCount'")
-        expect(settingsData).toContain("bindKey: 'risuBardResponseExcludeUserMessages'")
+        expect(settingsData).toContain('risuBardResponseExcludeUserMessages')
         expect(processSource).toContain(
             '!resolvedRisuBardSettings(currentChat).risuBardResponseExcludeUserMessages'
         )
@@ -83,12 +83,12 @@ describe('RisuBard mode settings', () => {
         const korean = readFileSync(
             resolve(process.cwd(), 'src/lang/ko.ts'), 'utf8',
         )
-        // Global checkboxes store the exclusion directly, so their labels say "빼기";
-        // the chat panel inverts the same keys and labels them "넣기".
+        // Global and chat-level checkboxes both present positive "넣기" polarity
+        // while storing the same underlying exclusion keys.
         expect(korean).toContain('risuBardRecentMessages: "위키 분석이 읽을 최근 응답 수"')
         expect(korean).toContain('risuBardResponseRecentMessages: "답변에 그대로 넣을 최근 응답 수"')
-        expect(korean).toContain('risuBardResponseExcludeUsers: "답변에서 사용자 메시지 빼기"')
-        expect(korean).toContain('risuBardAnalysisExcludeUsers: "위키 분석에서 사용자 메시지 빼기"')
+        expect(korean).toContain('risuBardResponseExcludeUsers: "답변에 사용자 메시지 넣기"')
+        expect(korean).toContain('risuBardAnalysisExcludeUsers: "위키 분석에 사용자 메시지 넣기"')
         expect(currentChatSettings).toContain("'위키 분석이 읽을 최근 응답 수'")
         expect(currentChatSettings).toContain("'답변에 그대로 넣을 최근 응답 수'")
         expect(currentChatSettings).toContain("'답변에 사용자 메시지 넣기'")

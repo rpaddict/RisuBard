@@ -46,7 +46,13 @@ import {
     RisuBardWikiSubmenuIndex,
     RisuBardGrimoireSubmenuIndex,
     RisuBardHelperSubmenuIndex,
+    DBState,
 } from '../stores.svelte';
+import {
+    memoryBudgetPresetUi,
+    showAdvancedWikiSettings,
+    showMemoryBudgetFields,
+} from './memoryBudgetPresetUi.svelte';
 import type { Writable } from 'svelte/store';
 
 import {
@@ -196,21 +202,53 @@ export interface SettingSearchResult {
     subTab?: number;
     /** data-setting-id anchor to scroll to after navigation */
     itemId?: string;
+    /** Auto-enable BardWiki advanced view when navigating to a gated item */
+    revealWikiAdvanced?: boolean;
+    /** Auto-expand custom memory budget fields when navigating to a gated item */
+    revealMemoryBudgetCustom?: boolean;
     /** Match rank, lower = better (0 label, 1 keyword, 2 help) */
     rank: number;
 }
 
-function flattenItems(items: SettingItem[], ctx: SettingContext): SettingItem[] {
-    const out: SettingItem[] = [];
+interface FlattenedSearchItem {
+    item: SettingItem;
+    revealWikiAdvanced?: boolean;
+    revealMemoryBudgetCustom?: boolean;
+}
+
+function flattenItems(items: SettingItem[], ctx: SettingContext): FlattenedSearchItem[] {
+    const out: FlattenedSearchItem[] = [];
     for (const item of items) {
-        if (!checkCondition(item, ctx)) continue;
+        let revealWikiAdvanced = false;
+        let revealMemoryBudgetCustom = false;
+        if (!checkCondition(item, ctx)) {
+            if (item.condition === showAdvancedWikiSettings) {
+                revealWikiAdvanced = true;
+            } else if (item.condition === showMemoryBudgetFields) {
+                revealWikiAdvanced = true;
+                revealMemoryBudgetCustom = true;
+            } else if (item.id.startsWith('risubard.') && item.condition) {
+                const advancedCtx: SettingContext = {
+                    ...ctx,
+                    db: { ...ctx.db, risuBardWikiSettingsView: 'advanced' },
+                };
+                if (!item.condition(advancedCtx)) continue;
+                revealWikiAdvanced = true;
+            } else {
+                continue;
+            }
+        }
         if (item.type === 'accordion') {
             out.push(...flattenItems(item.options?.children ?? [], ctx));
             continue;
         }
         // headers are section decoration, not navigable settings
         if (item.type === 'header') continue;
-        out.push(item);
+        out.push({
+            item,
+            ...(revealWikiAdvanced ? { revealWikiAdvanced } : {}),
+            ...(revealMemoryBudgetCustom ? { revealMemoryBudgetCustom } : {}),
+        });
     }
     return out;
 }
@@ -255,7 +293,7 @@ export function searchSettings(rawQuery: string, ctx: SettingContext): SettingSe
     const results: SettingSearchResult[] = [];
 
     for (const src of declarativeSources) {
-        for (const item of flattenItems(src.items, ctx)) {
+        for (const { item, revealWikiAdvanced, revealMemoryBudgetCustom } of flattenItems(src.items, ctx)) {
             const label = getLabel(item);
             if (!label) continue;
             const help = helpText(item);
@@ -270,6 +308,8 @@ export function searchSettings(rawQuery: string, ctx: SettingContext): SettingSe
                 route: src.route,
                 subTab: src.subTab,
                 itemId: item.id,
+                ...(revealWikiAdvanced ? { revealWikiAdvanced } : {}),
+                ...(revealMemoryBudgetCustom ? { revealMemoryBudgetCustom } : {}),
                 rank,
             });
         }
@@ -324,6 +364,12 @@ const submenuStores: Partial<Record<SettingsRouteValue, Writable<number>>> = {
  * scroll to the item anchor (if any) once it has rendered.
  */
 export function navigateToSearchResult(result: SettingSearchResult) {
+    if (result.revealWikiAdvanced && DBState.db) {
+        DBState.db.risuBardWikiSettingsView = 'advanced';
+    }
+    if (result.revealMemoryBudgetCustom) {
+        memoryBudgetPresetUi.customOpen = true;
+    }
     openSettings(result.route);
     if (result.subTab !== undefined) {
         submenuStores[result.route]?.set(result.subTab);
@@ -334,13 +380,13 @@ export function navigateToSearchResult(result: SettingSearchResult) {
 }
 
 /**
- * Retry-scroll to `[data-setting-id]`: the target page mounts asynchronously
- * after the store updates, so poll a few frames before giving up. Falling
- * back silently is fine — page + tab navigation already happened.
+ * Retry-scroll to `[data-setting-id]` or `[data-setting-anchor]`: the target page
+ * mounts asynchronously after the store updates, so poll a few frames before giving up.
  */
 function scrollToSettingAnchor(itemId: string, attempt = 0) {
     if (typeof document === 'undefined') return;
-    const el = document.querySelector<HTMLElement>(`[data-setting-id="${CSS.escape(itemId)}"]`);
+    const escaped = CSS.escape(itemId);
+    const el = document.querySelector<HTMLElement>(`[data-setting-id="${escaped}"], [data-setting-anchor="${escaped}"]`);
     if (el) {
         el.scrollIntoView({ block: 'center' });
         el.animate(

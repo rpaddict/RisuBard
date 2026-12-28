@@ -69,16 +69,35 @@ export async function importRegex(o?:customscript[]):Promise<customscript[]>{
 
 let bestMatchCache = new Map<string, string>()
 let processScriptCache = new Map<string, string>()
+const compiledRegexCache = new Map<string, RegExp>()
+const MAX_COMPILED_REGEX_CACHE = 512
+const parsedScriptMetaCache = new WeakMap<customscript, {
+    sourceFlag: string | undefined
+    strippedFlag: string | undefined
+    order: number
+    actions: string[]
+}>()
+
+function hashScriptString(str: string): string {
+    let h1 = 0x811c9dc5
+    let h2 = 0x01000193
+    for (let i = 0; i < str.length; i++) {
+        const c = str.charCodeAt(i)
+        h1 = Math.imul(h1 ^ c, 0x01000193)
+        h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b)
+    }
+    return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}_${str.length}`
+}
 
 function generateScriptCacheKey(scripts: customscript[], data: string, mode: ScriptMode, chatID = -1, cbsConditions: CbsConditions = {}, characterId = '', chat?: import('../storage/database.svelte').Chat, db?:Database, chara?:character) {
-    let hash = data + '|||' + mode + '|||' + characterId + '|||' + (chat?.id ?? '') + '|||';
+    let scriptSig = ''
     for (const script of scripts) {
         if(script.type !== mode){
             continue
         }
-        hash += `${script.flag?.includes('<cbs>') ? risuChatParser(script.in, { chatID: chatID, cbsConditions, chat, db, chara }) : script.in}|||${script.out}${chatID}|||${script.flag ?? ''}|||${script.ableFlag ? 1 : 0}`;
+        scriptSig += `${script.flag?.includes('<cbs>') ? risuChatParser(script.in, { chatID: chatID, cbsConditions, chat, db, chara }) : script.in}|||${script.out}${chatID}|||${script.flag ?? ''}|||${script.ableFlag ? 1 : 0}`
     }
-    return hash;
+    return `${mode}|${characterId}|${chat?.id ?? ''}|${chatID}|${hashScriptString(data)}|${hashScriptString(scriptSig)}`
 }
 
 function cacheScript(hash:string, result:string){
@@ -95,8 +114,20 @@ function getScriptCache(hash:string){
 }
 
 function compileScriptRegex(input:string, flag:string):RegExp|null{
+    const key = `${flag}\u0000${input}`
+    const cached = compiledRegexCache.get(key)
+    if(cached){
+        cached.lastIndex = 0
+        return cached
+    }
     try{
-        return new RegExp(input, flag)
+        const compiled = new RegExp(input, flag)
+        if(compiledRegexCache.size >= MAX_COMPILED_REGEX_CACHE){
+            const oldestKey = compiledRegexCache.keys().next().value
+            if(oldestKey !== undefined) compiledRegexCache.delete(oldestKey)
+        }
+        compiledRegexCache.set(key, compiled)
+        return compiled
     }
     catch{
         return null
@@ -105,6 +136,7 @@ function compileScriptRegex(input:string, flag:string):RegExp|null{
 
 export function resetScriptCache(){
     processScriptCache = new Map()
+    compiledRegexCache.clear()
 }
 
 export async function processScriptFull(char:character|simpleCharacterArgument, data:string, mode:ScriptMode, chatID = -1, cbsConditions:CbsConditions = {}, target?:GenerationTarget, requestSettings?:Database){
@@ -168,14 +200,19 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
     if (!hasMatchingScripts && !needsDynamicAssets) {
         return { data, emoChanged }
     }
-    const hash = generateScriptCacheKey(scripts, data, mode, chatID, cbsConditions, char.chaId, targetChat, db, parserCharacter)
-    const cached = getScriptCache(hash)
-    if(cached){
-        return {data: cached, emoChanged: false}
+    const skipCache = Boolean(targetChat?.isStreaming && mode === 'editoutput')
+    const hash = skipCache
+        ? ''
+        : generateScriptCacheKey(scripts, data, mode, chatID, cbsConditions, char.chaId, targetChat, db, parserCharacter)
+    if (!skipCache) {
+        const cached = getScriptCache(hash)
+        if(cached !== undefined){
+            return {data: cached, emoChanged: false}
+        }
     }
     
     if(scripts.length === 0){
-        cacheScript(hash, data)
+        if (!skipCache) cacheScript(hash, data)
         return {data, emoChanged}
     }
     function executeScript(pscript:pScript){
@@ -218,8 +255,10 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
             if(!reg){
                 return
             }
+            reg.lastIndex = 0
             if(outScript.startsWith('@@') || pscript.actions.length > 0){
                 if(reg.test(data)){
+                    reg.lastIndex = 0
                     if(outScript.startsWith('@@emo ')){
                         const emoName = script.out.substring(6).trim()
                         let charemotions = get(CharEmotion)
@@ -344,29 +383,37 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
     let parsedScripts:pScript[] = []
     let orderChanged = false
     for (const script of scripts){
+        if(script.type !== mode){
+            continue
+        }
         if(script.ableFlag && script.flag?.includes('<')){
-            const rregex = /<(.+?)>/g
-            const scriptData = safeStructuredClone(script)
-            let order = 0
-            const actions:string[] = []
-            scriptData.flag = scriptData.flag?.replace(rregex, (v:string, p1:string) => {
-                const meta = p1.split(',').map((v) => v.trim())
-                for(const m of meta){
-                    if(m.startsWith('order ')){
-                        order = parseInt(m.substring(6))
-                        orderChanged = true
+            let metaEntry = parsedScriptMetaCache.get(script)
+            if(!metaEntry || metaEntry.sourceFlag !== script.flag){
+                const rregex = /<(.+?)>/g
+                let order = 0
+                const actions:string[] = []
+                const strippedFlag = script.flag.replace(rregex, (v:string, p1:string) => {
+                    const meta = p1.split(',').map((m) => m.trim())
+                    for(const m of meta){
+                        if(m.startsWith('order ')){
+                            order = parseInt(m.substring(6))
+                        }
+                        else{
+                            actions.push(m)
+                        }
                     }
-                    else{
-                        actions.push(m)
-                    }
-                }
-
-                return ''
-            })
+                    return ''
+                })
+                metaEntry = { sourceFlag: script.flag, strippedFlag, order, actions }
+                parsedScriptMetaCache.set(script, metaEntry)
+            }
+            if(metaEntry.order !== 0){
+                orderChanged = true
+            }
             parsedScripts.push({
-                script: scriptData,
-                order,
-                actions
+                script: { ...script, flag: metaEntry.strippedFlag },
+                order: metaEntry.order,
+                actions: metaEntry.actions
             })
             continue
         }
@@ -393,7 +440,7 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
     if(db.dynamicAssets && (char.type === 'simple' || char.type === 'character') && char.additionalAssets && char.additionalAssets.length > 0){
         if((!db.dynamicAssetsEditDisplay && mode === 'editdisplay')
             || mode === 'editinput' || mode === 'editprocess'){
-            cacheScript(hash, data)
+            if (!skipCache) cacheScript(hash, data)
             return {data, emoChanged}
         }
         const assetNames = char.additionalAssets.map((v) => v[0])
@@ -407,8 +454,8 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
 
         const matches = [...data.matchAll(assetRegex)]
         if(matches.length > 0){
-            const processer = new HypaProcesser()
-            await processer.addText(assetNames)
+            const assetNameSet = new Set(assetNames)
+            let processer: HypaProcesser | null = null
 
             for(const match of matches){
                 const type = match[1]
@@ -418,7 +465,11 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
                     if(bestMatchCache.has(cacheKey)){
                         data = data.replaceAll(match[0], `{{${type}::${bestMatchCache.get(cacheKey)}}}`)
                     }
-                    else if(!assetNames.includes(assetName)){
+                    else if(!assetNameSet.has(assetName)){
+                        if(!processer){
+                            processer = new HypaProcesser()
+                            await processer.addText(assetNames)
+                        }
                         const searched = await processer.similaritySearch(assetName)
                         const bestMatch = searched[0]
                         if(bestMatch){
@@ -431,7 +482,7 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
         }
     }
 
-    cacheScript(hash, data)
+    if (!skipCache) cacheScript(hash, data)
 
     return {data, emoChanged}
 }

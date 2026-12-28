@@ -1,4 +1,4 @@
-import { NodeStorage, type PatchItemResult, type ExportBackupOptions, type BackupImportPhase } from "./nodeStorage"
+import { NodeStorage, type PatchItemResult, type ExportBackupOptions, type BackupImportPhase, type SetItemOptions, type PatchItemOptions } from "./nodeStorage"
 
 export class AutoStorage{
     get importProgressId() { return this.realStorage?.importProgressId }
@@ -10,8 +10,8 @@ export class AutoStorage{
 
     realStorage:NodeStorage
 
-    async setItem(key:string, value:Uint8Array, etag?:string):Promise<string|null> {
-        await this.realStorage.setItem(key, value, etag)
+    async setItem(key:string, value:Uint8Array, etag?:string, options?: SetItemOptions):Promise<string|null> {
+        await this.realStorage.setItem(key, value, etag, options)
         return null
     }
     async setItemConditional(key: string, value: Uint8Array, etag: string): Promise<string | null> {
@@ -79,8 +79,8 @@ export class AutoStorage{
         return this.realStorage.importBackup(file, onProgress)
     }
 
-    async patchItem(key: string, patchData: { patch: any[], expectedHash: string }): Promise<PatchItemResult> {
-        return await this.realStorage.patchItem(key, patchData)
+    async patchItem(key: string, patchData: { patch: any[], expectedHash: string }, options?: PatchItemOptions): Promise<PatchItemResult> {
+        return await this.realStorage.patchItem(key, patchData, options)
     }
 
     /** Writer-lock state for the reload-on-return check (see NodeStorage). */

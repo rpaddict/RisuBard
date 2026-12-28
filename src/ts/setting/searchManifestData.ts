@@ -143,7 +143,7 @@ export const searchManifestEntries: ManualSearchEntry[] = [
         id: 'manual.page.prompt',
         label: () => language.promptTemplate,
         keywords: ['prompt', 'main prompt', 'jailbreak', 'global note', '프롬프트'],
-        route: SettingsRoute.Prompt,
+        route: SettingsRoute.PromptPreset,
     },
     {
         id: 'manual.page.promptPreset',

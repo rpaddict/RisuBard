@@ -26,6 +26,7 @@
         resolveShownTurn,
     } from 'src/ts/chatTurnNavigation';
     import { oocTurnIndices } from 'src/ts/risubard/oocTurns'
+    import { summarizeWikiBacklog } from 'src/ts/risubard/wikiBacklog'
     import { type Chat as ChatData, type Message, type Database, type character } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
     import { getCharImage } from "../../ts/characters";
@@ -299,6 +300,7 @@ import { isMobile } from 'src/ts/platform'
     // Turns are numbered over the whole chat, like the "턴 N" on each message.
     let chatTurnNavigation = $derived(buildChatTurnNavigation(currentChat))
     let hiddenOocTurnIndices = $derived(oocTurnIndices(currentChat, DBState.db.risuBardHideOocTurns === true, true))
+    let wikiBacklog = $derived(summarizeWikiBacklog(currentChat))
 
     $effect(() => {
         const nextKey = `${paginationKey}:${chatBounds.page}:${chatBounds.start}`
@@ -1855,13 +1857,20 @@ import { isMobile } from 'src/ts/platform'
                                 data-risubard-wiki-button
                                 onclick={() => memoryWikiOpen = !memoryWikiOpen}
                                 aria-expanded={memoryWikiOpen}
-                                aria-label={language.risuBardMemoryOpenManual}
-                                title={language.risuBardMemoryOpenManual}
+                                aria-label={wikiBacklog.count > 0 ? `${language.risuBardMemoryOpenManual} - ${language.risuBardWikiPendingTooltip}` : language.risuBardMemoryOpenManual}
+                                title={wikiBacklog.count > 0 ? `${language.risuBardMemoryOpenManual} (${language.risuBardWikiPendingTooltip})` : language.risuBardMemoryOpenManual}
                                 style="left: 5px"
                                 class="relative z-10 shrink-0 flex justify-center items-center w-9 h-9 rounded-full bg-warning text-on-warning shadow-sm hover:bg-warning/85 active:bg-warning/75 transition-colors"
                                 class:wiki-generating={$isWikiGenerating}
                         >
                             <BookOpenIcon size={18} strokeWidth={2.2} />
+                            {#if wikiBacklog.count > 0}
+                                <span
+                                    data-risubard-wiki-pending-badge
+                                    aria-hidden="true"
+                                    class="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border border-bgcolor bg-danger shadow-sm"
+                                ></span>
+                            {/if}
                         </button>
                         <button
                                 type="button"
@@ -2074,6 +2083,8 @@ import { isMobile } from 'src/ts/platform'
                 messages={currentChat}
                 pageStart={chatBounds.start}
                 pageEnd={chatBounds.end}
+                precomputedTurnNavigation={chatTurnNavigation}
+                precomputedHiddenOocIndices={hiddenOocTurnIndices}
                 onReroll={reroll}
                 onNextSwipe={nextSwipe}
                 onDeleteSwipe={deleteSwipe}

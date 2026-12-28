@@ -27,6 +27,9 @@ describe('localized startup screen', () => {
             .toBeLessThan(bootstrap.indexOf('await forageStorage.Init()'))
         expect(bootstrap).toContain('failStartupStage(LoadingStatusState, error)')
         expect(app).toContain('LoadingStatusState.error')
+        expect(app).toContain('data-startup-retry')
+        expect(languageEnglish.startupLoading.retryButton).toBeTruthy()
+        expect(languageKorean.startupLoading?.retryButton).toBeTruthy()
     })
     test('applies the saved language before mounting and localizes every bootstrap status', () => {
         expect(main.indexOf('applyEarlyLanguage()')).toBeLessThan(main.indexOf('mount(App'))

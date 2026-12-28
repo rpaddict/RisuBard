@@ -197,9 +197,11 @@ export function buildCharacterLedgers(
 export function findStaleLedgerConflict(
     canonContent: string | undefined,
     entry: Pick<LedgerEntry, 'after'> & { supersededValues?: readonly string[] },
+    preNormalizedBody?: string,
 ): string | undefined {
-    if (!canonContent || !entry.supersededValues?.length) return undefined
-    const normalizedBody = normalizedIdentity(canonContent)
+    if (!entry.supersededValues?.length) return undefined
+    const normalizedBody = preNormalizedBody ?? (canonContent ? normalizedIdentity(canonContent) : '')
+    if (!normalizedBody) return undefined
     const normalizedAfter = normalizedIdentity(entry.after)
     if (normalizedAfter.length >= 2 && normalizedBody.includes(normalizedAfter)) return undefined
     for (const stale of entry.supersededValues) {
@@ -220,11 +222,12 @@ export function formatCharacterLedger(
     canonContent?: string,
 ): string {
     if (entries.length === 0) return ''
+    const normalizedBody = canonContent ? normalizedIdentity(canonContent) : undefined
     return [
         '[Change ledger: the latest recorded value of each item, newest first. It comes from event records and outranks older wording in this canon.]',
         ...entries.map((entry) => {
             const stamp = storyTimeStamp(eventTimes.get(entry.sequence), presentTime)
-            const stale = findStaleLedgerConflict(canonContent, entry)
+            const stale = findStaleLedgerConflict(canonContent, entry, normalizedBody)
             const conflictNote = stale ? ` [reconciled: supersedes stale "${stale}" in canon]` : ''
             return `- ${entry.item}: ${entry.after} (#${entry.sequence}${stamp ? `, ${stamp}` : ''})${conflictNote}`
         }),

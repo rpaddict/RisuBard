@@ -18,7 +18,7 @@ import {
     bardLoreAnalysisDraftFromRun,
     bardLoreAnalysisSchema,
     bardLoreAtomicAnalysisSchema,
-    buildBardLoreAnalysisPrompt,
+    buildBardLoreAnalysisPromptParts,
     buildBardLoreAnalysisQualityRepairPrompt,
     buildBardLoreAtomicRetryPrompt,
     completeBardLoreAnalysisBatch,
@@ -179,7 +179,10 @@ async function executeJob(
             let attempt = 0
             try {
                 if (batch.length !== batchState.targetIds.length) throw new Error(language.lorebookWorkspace.bardAnalysisMissingEntry)
-                const requestBatch = async (prompt: string, schema = bardLoreAnalysisSchema) => {
+                const requestBatch = async (
+                    promptInput: string | { system: string; user: string },
+                    schema = bardLoreAnalysisSchema,
+                ) => {
                     if (!ownsRun()) {
                         controller.abort()
                         throw new Error(language.lorebookWorkspace.bardAnalysisRequestFailed)
@@ -192,8 +195,14 @@ async function executeJob(
                         inputTokenLimit: next.settingsSnapshot.analysisInputTokens,
                         outputTokenLimit: next.settingsSnapshot.analysisOutputTokens,
                     }
+                    const formated = typeof promptInput === 'string'
+                        ? [{ role: 'user' as const, content: promptInput }]
+                        : [
+                            { role: 'system' as const, content: promptInput.system, cachePoint: true },
+                            { role: 'user' as const, content: promptInput.user },
+                        ]
                     const response = await requestWithProviderOutputLimit<Parameters<typeof requestChatData>[0], Awaited<ReturnType<typeof requestChatData>>>({
-                        formated: [{ role: 'user', content: prompt }],
+                        formated,
                         bias: {},
                         useStreaming: false,
                         noMultiGen: true,
@@ -221,7 +230,7 @@ async function executeJob(
                     diagnosticContext.responseText = responseText
                     return responseText
                 }
-                const prompt = buildBardLoreAnalysisPrompt(
+                const promptParts = buildBardLoreAnalysisPromptParts(
                     batch,
                     batchEntries,
                     next.settingsSnapshot.router.filterFacetKeys,
@@ -231,7 +240,7 @@ async function executeJob(
                 )
                 let parsed
                 try {
-                    parsed = parseBardLoreAnalysisResponse(await requestBatch(prompt), batch, batchEntries, sourceHashes)
+                    parsed = parseBardLoreAnalysisResponse(await requestBatch(promptParts), batch, batchEntries, sourceHashes)
                 }
                 catch (cause) {
                     const message = cause instanceof Error ? cause.message : String(cause)
@@ -242,11 +251,14 @@ async function executeJob(
                     ) throw cause
                     const atomicRetry = !isBardLoreCompositeEntry(batch[0])
                     const retryPrompt = atomicRetry
-                        ? buildBardLoreAtomicRetryPrompt(prompt)
-                        : [
-                            prompt,
-                            'Previous response was not valid JSON. Regenerate the complete object from the beginning. Return exactly one JSON object matching the supplied schema, with no Markdown fence or commentary.',
-                        ].join('\n\n')
+                        ? { system: promptParts.system, user: buildBardLoreAtomicRetryPrompt(promptParts.user) }
+                        : {
+                            system: promptParts.system,
+                            user: [
+                                promptParts.user,
+                                'Previous response was not valid JSON. Regenerate the complete object from the beginning. Return exactly one JSON object matching the supplied schema, with no Markdown fence or commentary.',
+                            ].join('\n\n'),
+                        }
                     parsed = parseBardLoreAnalysisResponse(await requestBatch(
                         retryPrompt,
                         atomicRetry ? bardLoreAtomicAnalysisSchema : bardLoreAnalysisSchema,
@@ -254,7 +266,10 @@ async function executeJob(
                 }
                 let audit = auditBardLoreAnalysisDraft(parsed, batch, next.settingsSnapshot)
                 if (audit.issues.length > 0 && !controller.signal.aborted) {
-                    const repairPrompt = buildBardLoreAnalysisQualityRepairPrompt(prompt, audit.issues)
+                    const repairPrompt = {
+                        system: promptParts.system,
+                        user: buildBardLoreAnalysisQualityRepairPrompt(promptParts.user, audit.issues),
+                    }
                     parsed = parseBardLoreAnalysisResponse(await requestBatch(repairPrompt), batch, batchEntries, sourceHashes)
                     audit = auditBardLoreAnalysisDraft(parsed, batch, next.settingsSnapshot)
                 }

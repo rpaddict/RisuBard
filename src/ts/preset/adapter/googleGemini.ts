@@ -228,9 +228,9 @@ async function prepareGeminiBody(
     const modelId = resolveWireModelId(preset, { vendorName: 'Google Gemini' })
     delete prepared.body.model
 
-    const { system, chat, systemCachePoint } = collectSystemAndChat(options.keepLaterSystemInPlace
-        ? inlineLaterSystemMessages(options.messages)
-        : options.messages)
+    const { system, chat, systemCachePoint } = collectSystemAndChat(
+        inlineLaterSystemMessages(options.messages, options.keepLaterSystemInPlace === true),
+    )
     const { contents, cacheBoundary } = toGeminiContents(chat)
     // A cachePoint carried only by system messages (cache prompt card /
     // automaticCachePoint landing on the system role) used to be dropped when

@@ -124,7 +124,18 @@ export interface AnalysisInputReport {
 // raise the cost of every turn; the limit only decides what optional
 // material is dropped. These equal the former share at the 8,192 default.
 const COMPLETE_CANONICAL_TOKEN_BUDGET = 2_048
+const MAX_COMPLETE_CANONICAL_TOKEN_BUDGET = 6_144
 const ANALYSIS_NOTE_CHARACTER_BUDGET = 8_384
+
+function resolveCompleteCanonicalTokenBudget(analysisTokenLimit?: number): number {
+    if (!Number.isFinite(analysisTokenLimit) || (analysisTokenLimit ?? 0) <= 0) {
+        return MAX_COMPLETE_CANONICAL_TOKEN_BUDGET
+    }
+    return Math.min(
+        MAX_COMPLETE_CANONICAL_TOKEN_BUDGET,
+        Math.max(COMPLETE_CANONICAL_TOKEN_BUDGET, Math.floor((analysisTokenLimit as number) * 0.2)),
+    )
+}
 
 function inputReportNotes(reports: readonly AnalysisInputReport[]): string[] {
     const omitted = new Map<string, number>()
@@ -1473,7 +1484,7 @@ export function createMemoryAnalysisRunner(
                 }
             }
             const completeCanonicalDocuments = () => {
-                let remaining = COMPLETE_CANONICAL_TOKEN_BUDGET
+                let remaining = resolveCompleteCanonicalTokenBudget(snapshot.analysisTokenLimit)
                 const selected: Array<{ id: string; type: string; title: string; completeText: string }> = []
                 for (const document of candidateDocuments.slice(0, 12)) {
                     if (document.type === 'event' || isStoryArcCandidate(document)
@@ -1959,6 +1970,7 @@ export function createMemoryAnalysisRunner(
                 try {
                     const batchTargets: Array<{
                         candidate: (typeof draft.canonicalUpdateCandidates)[number]
+                        originalCandidate: (typeof draft.canonicalUpdateCandidates)[number]
                         target: LoadedCanonicalDocument | undefined
                         preparedMarkdown: string
                         identityKeys: Set<string>
@@ -2072,6 +2084,7 @@ export function createMemoryAnalysisRunner(
                         }
                         batchTargets.push({
                             candidate,
+                            originalCandidate: proposed,
                             target,
                             preparedMarkdown,
                             identityKeys: new Set([titleKey, ...aliasKeys]),
@@ -2284,7 +2297,7 @@ export function createMemoryAnalysisRunner(
                             const inlineDocuments: ReturnType<typeof parseCanonicalBatch>['documents'] = []
                             const pending: typeof canonicalTargets = []
                             for (const [candidateIndex, entry] of canonicalTargets.entries()) {
-                                let sections = inline?.get(entry.candidate)
+                                let sections = inline?.get(entry.candidate) ?? inline?.get(entry.originalCandidate)
                                 const safeTarget = entry.target
                                     ? entry.candidate.action === 'update'
                                         && entry.candidate.targetDocumentId === entry.target.id

@@ -262,9 +262,12 @@ function parseWikiHealth(value: unknown): NarrativeMemoryWikiMarkdown['health'] 
 
 /** Wiki dock table of contents: page metadata without bodies. */
 export async function loadNarrativeMemoryWikiCatalog(
-    input: WikiScopeRequest
+    input: WikiScopeRequest & { useCache?: boolean; includeHealth?: boolean }
 ): Promise<NarrativeMemoryWikiCatalog> {
-    const value = await postWikiScope(input, '/api/risubard/memory/catalog')
+    const extra: Record<string, unknown> = {}
+    if (input.useCache === true) extra.useCache = true
+    if (input.includeHealth === false) extra.includeHealth = false
+    const value = await postWikiScope(input, '/api/risubard/memory/catalog', extra)
     if (value.mode !== 'markdown' || !Array.isArray(value.documents)) {
         throw new Error('Invalid RisuBard wiki catalog')
     }

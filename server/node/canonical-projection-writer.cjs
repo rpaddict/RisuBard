@@ -15,8 +15,12 @@ function writeCanonicalProjection(options = {}) {
     }
 
     const chatState = directCollection?.kind === 'chatState';
-    const strategy = chatState ? 'chat-direct' : 'bot-presets-direct';
-    if (!chatState && directCollection !== 'botPresets' && directCollection !== 'botPresetState') {
+    const isPluginStorageOnly = directCollection === 'pluginStorage';
+    const isPresetDirect = ['botPresets', 'botPresetState', 'botPresetStateWithPluginStorage'].includes(directCollection);
+    const strategy = chatState ? 'chat-direct'
+        : isPluginStorageOnly ? 'plugin-storage-direct'
+        : 'bot-presets-direct';
+    if (!chatState && !isPluginStorageOnly && !isPresetDirect) {
         return {
             strategy: 'full-sync',
             fallbackUsed: false,
@@ -29,6 +33,10 @@ function writeCanonicalProjection(options = {}) {
             strategy,
             fallbackUsed: false,
             result: chatState ? repository.syncLegacyChatState(database, directCollection)
+                : isPluginStorageOnly
+                ? repository.syncLegacyPluginStorage(database)
+                : directCollection === 'botPresetStateWithPluginStorage'
+                ? repository.syncLegacyPresetState(database, { includePluginStorage: true })
                 : directCollection === 'botPresetState'
                 ? repository.syncLegacyPresetState(database)
                 : repository.syncLegacyCollection('botPresets', database.botPresets),

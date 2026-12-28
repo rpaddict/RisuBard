@@ -9,12 +9,12 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { refreshChecksum, resolveInside } = require('./file-store.cjs');
-const { splitSecrets, COLLECTIONS, stableId } = require('./user-data-repository.cjs');
+const { splitSecrets, COLLECTIONS, PLUGIN_STORAGE_PATH, ROOT_SETTINGS_EXCLUDED, stableId } = require('./user-data-repository.cjs');
 
 const TEXT_LIMIT = 200_000;
 const IGNORED_FIELDS = new Set(['chats', 'chatPage']);
 const COLLECTION_KINDS = { botPresets: 'preset', modules: 'module', personas: 'persona', loreBook: 'lorebook' };
-const SETTINGS_EXCLUDED = new Set(['characters', ...COLLECTIONS.map(([legacyName]) => legacyName)]);
+const SETTINGS_EXCLUDED = ROOT_SETTINGS_EXCLUDED;
 const SECRET_MASK = '••••••';
 // Collections whose edited, added or removed items update the app copy in place, without a page reload.
 const IN_PLACE = {
@@ -232,6 +232,11 @@ function createExternalChangeReview({ repository, dataRoot }) {
         if (relativePath === 'settings/app.json') {
             const { schemaVersion: _schema, ...settings } = external || {};
             return { ...base, kind: 'settings', fields: external && appDb ? diffFields(settingsOf(appDb).settings, settings) : [] };
+        }
+        if (relativePath === PLUGIN_STORAGE_PATH) {
+            const externalStorage = external?.present === true && isPlainObject(external.data) ? external.data : {};
+            const appStorage = isPlainObject(appDb?.pluginCustomStorage) ? appDb.pluginCustomStorage : {};
+            return { ...base, kind: 'settings', fields: external && appDb ? diffFields(appStorage, externalStorage) : [] };
         }
         if (relativePath === 'secrets/credentials.json') {
             // Show which credentials changed, never their values.

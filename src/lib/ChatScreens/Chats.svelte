@@ -30,6 +30,8 @@
         userIcon,
         pageStart,
         pageEnd,
+        precomputedTurnNavigation,
+        precomputedHiddenOocIndices,
         userIconPortrait,
         hasNewUnreadMessage = $bindable(false)
     }:{
@@ -45,12 +47,15 @@
         userIcon: string
         pageStart: number
         pageEnd: number
+        precomputedTurnNavigation?: ReturnType<typeof buildChatTurnNavigation>
+        precomputedHiddenOocIndices?: ReadonlySet<number>
         userIconPortrait?: boolean
         hasNewUnreadMessage?: boolean
     } = $props();
 
+    const NOOP = () => {};
     let chatBody: HTMLDivElement;
-    let hiddenOocIndices = $derived(oocTurnIndices(messages, DBState.db.risuBardHideOocTurns === true, true));
+    let hiddenOocIndices = $derived(precomputedHiddenOocIndices ?? oocTurnIndices(messages, DBState.db.risuBardHideOocTurns === true, true));
     let pageOnlyHasOoc = $derived(pageEnd > pageStart
         && messages.slice(pageStart, pageEnd).every((_, index) => hiddenOocIndices.has(pageStart + index)));
     let hashes: Set<number> = new Set();
@@ -115,7 +120,7 @@
         const activeStreamingIndex = performanceMode !== 'off' && currentChat?.isStreaming
             ? messages.length - 1
             : -1
-        const turnNavigation = buildChatTurnNavigation(messages)
+        const turnNavigation = precomputedTurnNavigation ?? buildChatTurnNavigation(messages)
 
         // Find the last real (non-comment, non-disabled) char message index
         // Only show reroll if it's the actual last non-disabled message
@@ -167,8 +172,8 @@
             const totalLength = messages.length;
             const rerollControls: RerollControlsState = {
                 rerollIcon: isRerollTarget ? 'force' : false,
-                onNextSwipe: isRerollTarget ? onNextSwipe : () => {},
-                onDeleteSwipe: isRerollTarget ? onDeleteSwipe : () => {},
+                onNextSwipe: isRerollTarget ? onNextSwipe : NOOP,
+                onDeleteSwipe: isRerollTarget ? onDeleteSwipe : NOOP,
                 currentPage: isRerollTarget ? swipeId + 1 : 1,
                 totalPages: isRerollTarget ? swipes?.length ?? 1 : 1,
             };
@@ -199,9 +204,9 @@
                         totalLength,
                         img: message.role === 'user' ? userImage : charImage,
                         onReroll: onReroll,
-                        onNextSwipe: i === lastRealCharIdx ? onNextSwipe : () => {},
+                        onNextSwipe: i === lastRealCharIdx ? onNextSwipe : NOOP,
                         unReroll: unReroll,
-                        onDeleteSwipe: i === lastRealCharIdx ? onDeleteSwipe : () => {},
+                        onDeleteSwipe: i === lastRealCharIdx ? onDeleteSwipe : NOOP,
                         onConfirmMemory,
                         onReanalyzeMemory,
                         memoryConfirmed,
@@ -322,14 +327,18 @@
 
     $effect(() => {
         void $ReloadChatPointer; // Make $effect track ReloadChatPointer changes
-        const wasAtBottom = checkIfAtBottom();
-        updateChatBody()
-
         const currentChatRoomId = getCurrentChatRoomId();
         const isSameChat = currentChatRoomId === previousChatRoomId;
+        const messageAdded = isSameChat && messages.length > previousLength;
+        // Measure scroll position only when a new message is actually being appended,
+        // avoiding a forced layout reflow on every streaming text chunk.
+        const wasAtBottom = messageAdded && DBState.db.autoScrollToNewMessage && !DBState.db.alwaysScrollToNewMessage
+            ? checkIfAtBottom()
+            : true;
+        updateChatBody()
 
         // Only auto-scroll if it's the same chat and new messages were added
-        if(isSameChat && messages.length > previousLength){
+        if(messageAdded){
             const lastMsg = messages[messages.length - 1];
             if(lastMsg && lastMsg.role === 'char' && DBState.db.autoScrollToNewMessage){
                 if(wasAtBottom || DBState.db.alwaysScrollToNewMessage){

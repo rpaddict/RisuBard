@@ -184,6 +184,47 @@ describe('personaKeywordBuilder', () => {
         expect(enInstruction).toContain('[Keywords to Apply]')
     })
 
+    test('generates transform (remodel) and overwrite (write fresh) instructions with optional core concept', () => {
+        const sheet = '- 성격: 친화적이고 편함\n- 말투: 기본 존댓말'
+        const koTransform = buildPersonaKeywordRefinementInstruction('ko', {
+            mode: 'transform',
+            sheet,
+            selectedCategories: ['personality', 'speech'],
+            hasCoreConcept: true,
+        })
+        expect(koTransform).toContain('핵심 뼈대는 유지하면서')
+        expect(koTransform).toContain('선택한 항목(성격, 말투)')
+        expect(koTransform).toContain('입력한 핵심 개성과 아래 키워드')
+        expect(koTransform).toContain('[변조 기준 키워드]')
+        expect(koTransform).toContain(sheet)
+
+        const enTransform = buildPersonaKeywordRefinementInstruction('en', {
+            mode: 'transform',
+            sheet: '- Personality: warm\n- Speech: polite speech',
+            selectedCategories: ['personality', 'speech'],
+            hasCoreConcept: false,
+        })
+        expect(enTransform).toContain('actively remodeling the character around the selected sections (Personality, Speech)')
+        expect(enTransform).toContain('[Remodel Keywords]')
+
+        const koOverwrite = buildPersonaKeywordRefinementInstruction('ko', {
+            mode: 'overwrite',
+            sheet,
+            selectedCategories: ['personality', 'speech'],
+            hasCoreConcept: true,
+        })
+        expect(koOverwrite).toContain('입력한 핵심 개성을 중심 뼈대로 삼아')
+        expect(koOverwrite).toContain('[반영할 키워드]')
+        expect(koOverwrite).toContain(sheet)
+
+        const conceptOnlyKo = buildPersonaKeywordRefinementInstruction('ko', {
+            mode: 'overwrite',
+            hasCoreConcept: true,
+        })
+        expect(conceptOnlyKo).toContain('입력한 핵심 개성을 중심으로')
+        expect(conceptOnlyKo).not.toContain('[반영할 키워드]')
+    })
+
     test('updates auto-generated keyword instructions without losing custom user notes', () => {
         const auto1 = '[반영할 키워드]\n- 외형: 흑발'
         const auto2 = '[반영할 키워드]\n- 외형: 갈발'

@@ -1,3 +1,5 @@
+import { get } from 'svelte/store'
+import { isTouchDevice } from '../stores.svelte'
 import type { SettingItem } from './types'
 import { MIN_CHAT_UPLOAD_CHUNK_MIB, MAX_CHAT_UPLOAD_CHUNK_MIB, normalizeChatUploadChunkMiB } from '../storage/chatUploadSettings'
 import { normalizeRisuBardCanonicalCustomStyle } from '../risubard/risuBardSettings'
@@ -41,6 +43,7 @@ export const risuBardCommonSettingsItems: SettingItem[] = [
         labelKey: 'requestStatusPosition',
         helpKey: 'requestStatusPosition',
         bindKey: 'requestStatusPosition',
+        condition: () => !get(isTouchDevice),
         options: {
             selectOptions: [
                 { value: 'top-right', labelKey: 'requestStatusPositionTopRight' },
@@ -96,7 +99,8 @@ export const risuBardCommonSettingsItems: SettingItem[] = [
         type: 'check',
         labelKey: 'risuBardResponseExcludeUsers',
         helpKey: 'risuBardResponseExcludeUsers',
-        bindKey: 'risuBardResponseExcludeUserMessages',
+        getValue: (db) => db.risuBardResponseExcludeUserMessages !== true,
+        setValue: (db, value) => { db.risuBardResponseExcludeUserMessages = !value },
         keywords: ['response user messages', '응답 사용자 메시지'],
     },
     {
@@ -153,6 +157,28 @@ export const risuBardCommonSettingsItems: SettingItem[] = [
         keywords: ['simple', 'advanced', 'work scale', 'analysis limit', 'recommended', 'preset', 'cost', '간단', '고급', '작업 규모', '분석 상한', '분석 입력', '공식 추천', '추천 설정', '추천값', '프리셋', '비용 절약'],
     },
     {
+        id: 'risubard.chat.autoWikiEnabled',
+        type: 'check',
+        labelKey: 'risuBardAutoWiki',
+        getValue: (db) => db.risuBardAutoWikiEnabled !== false,
+        setValue: (db, value) => { db.risuBardAutoWikiEnabled = Boolean(value) },
+        keywords: ['auto wiki', 'automatic', 'bardwiki', '자동 작성', '위키 자동'],
+    },
+    {
+        id: 'risubard.chat.modelMode',
+        type: 'select',
+        labelKey: 'risuBardModelModeLabel',
+        getValue: (db) => db.risuBardModelMode === 'model' ? 'model' : 'memory',
+        setValue: (db, value) => { db.risuBardModelMode = value === 'model' ? 'model' : 'memory' },
+        options: {
+            selectOptions: [
+                { value: 'memory', labelKey: 'modelModeSub' },
+                { value: 'model', labelKey: 'modelModeMain' },
+            ],
+        },
+        keywords: ['model', 'auxiliary', 'sub model', 'main model', '작업 모델', '보조 모델', '메인 모델'],
+    },
+    {
         id: 'risubard.chat.analysisTurnInterval',
         type: 'number',
         labelKey: 'risuBardAnalysisTurnInterval',
@@ -177,8 +203,17 @@ export const risuBardCommonSettingsItems: SettingItem[] = [
         type: 'check',
         labelKey: 'risuBardAnalysisExcludeUsers',
         helpKey: 'risuBardAnalysisExcludeUsers',
-        bindKey: 'risuBardAnalysisExcludeUserMessages',
+        getValue: (db) => db.risuBardAnalysisExcludeUserMessages !== true,
+        setValue: (db, value) => { db.risuBardAnalysisExcludeUserMessages = !value },
         keywords: ['analysis', 'analysis user messages', '분석 사용자 메시지'],
+    },
+    {
+        id: 'risubard.chat.analysisLoreIncludeAlwaysActive',
+        condition: showAdvancedWikiSettings,
+        type: 'check',
+        labelKey: 'risuBardAnalysisLoreIncludeAlwaysActive',
+        bindKey: 'risuBardAnalysisLoreIncludeAlwaysActive',
+        keywords: ['analysis lorebook', 'always active', '분석용 로어북', '항상 활성'],
     },
     {
         id: 'risubard.common.embedding',

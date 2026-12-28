@@ -73,6 +73,7 @@ export interface MemoryAnalysisModelCall {
     formated: Array<{
         role: 'system' | 'user' | 'assistant'
         content: string
+        cachePoint?: boolean
     }>
     useStreaming: false
     noMultiGen: true
@@ -559,7 +560,11 @@ export function createStoredResponseMemoryAnalysis(
             // Each turn reads the body-less catalog and fetches only pages whose
             // hash changed, so the transfer follows changes, not the wiki's size.
             try {
-                const catalog = await loadNarrativeMemoryWikiCatalog(scope)
+                const catalog = await loadNarrativeMemoryWikiCatalog({
+                    ...scope,
+                    useCache: true,
+                    includeHealth: false,
+                })
                 const key = JSON.stringify([characterId, chatId])
                 const cached = documentBodyCache.get(key) ?? new Map<string, NarrativeMemoryWikiDocument>()
                 const stale = catalog.documents.filter((document) =>
@@ -690,7 +695,7 @@ export function createStoredResponseMemoryAnalysis(
             const boundedInput = fitted.input
             const modelCall: MemoryAnalysisModelCall = {
                 formated: [
-                    { role: 'system', content: requestSystem },
+                    { role: 'system', content: requestSystem, cachePoint: true },
                     { role: 'user', content: boundedInput },
                     ...trailing,
                 ],
@@ -722,7 +727,8 @@ export function createStoredResponseMemoryAnalysis(
                     let response = await requestMemoryModel({
                         ...modelCall,
                         formated: [{ role: 'system', content: requestSystem
-                            + (feedback ? `\n\n${modelOutputRepairInstruction(feedback)}` : '') },
+                            + (feedback ? `\n\n${modelOutputRepairInstruction(feedback)}` : ''),
+                            cachePoint: true },
                         ...modelCall.formated.slice(1)],
                     }, signal)
                     if (nativeDraft && modelCall.schema

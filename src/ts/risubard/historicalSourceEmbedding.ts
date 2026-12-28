@@ -41,22 +41,31 @@ export class HistoricalSourceEmbeddingIndex {
     }
     dispose(): void { this.disposed = true; this.generation++; this.index.dispose() }
 
-    refresh(messages: readonly HistoricalSourceMessage[], ignoreOocTurns = true): Promise<void> {
+    refresh(
+        messages: readonly HistoricalSourceMessage[],
+        ignoreOocTurns = true,
+        excludeRecentMessages = 0,
+    ): Promise<void> {
         const generation = ++this.generation
-        const excluded = oocTurnIndices(messages, ignoreOocTurns)
-        const boundary = messages.findLastIndex(message => message.disabled === 'allBefore')
         const snapshots = new Map<string, { data: string; role: unknown; chunks: WikiEmbeddingChunk[] }>()
-        messages.forEach((message, i) => {
-            if (i <= boundary || excluded.has(i) || message.disabled || message.isComment
-                || !['user', 'char'].includes(message.role as string) || typeof message.data !== 'string'
-                || typeof message.chatId !== 'string' || !message.chatId.trim()) return
+        const candidates: HistoricalSourceMessage[] = excludeRecentMessages > 0
+            ? eligibleHistoricalSources(messages, ignoreOocTurns, excludeRecentMessages).map(({ message }) => message)
+            : (() => {
+                const excluded = oocTurnIndices(messages, ignoreOocTurns)
+                const boundary = messages.findLastIndex(message => message.disabled === 'allBefore')
+                return messages.filter((message, i) => !(i <= boundary || excluded.has(i) || message.disabled || message.isComment
+                    || !['user', 'char'].includes(message.role as string) || typeof message.data !== 'string'
+                    || typeof message.chatId !== 'string' || !message.chatId.trim()))
+            })()
+        for (const message of candidates) {
+            if (typeof message.data !== 'string' || typeof message.chatId !== 'string' || !message.chatId.trim()) continue
             const old = this.snapshots.get(message.chatId)
             snapshots.set(message.chatId, old?.data === message.data && old.role === message.role ? old : {
                 data: message.data, role: message.role,
                 chunks: chunkWikiDocument({id:message.chatId, title:message.role === 'user' ? 'User source' : 'Assistant source',
                     contentHash:String(generation), content:message.data}),
             })
-        })
+        }
         const active = () => !this.disposed && generation === this.generation
         this.pending = this.pending.catch(() => {}).then(async () => {
             if (!active()) return

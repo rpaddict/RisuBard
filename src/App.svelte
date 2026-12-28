@@ -275,10 +275,12 @@
                 class="mb-5 text-sm font-semibold tracking-[0.18em] text-textcolor2"
             >v{nodeOnlyVer}</span>
             <div class="flex flex-row items-center">
-                <svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-textcolor" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-                </svg>
+                {#if !LoadingStatusState.error}
+                    <svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-textcolor" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+                    </svg>
+                {/if}
                 <span role="status" aria-live="polite">{LoadingStatusState.text || language.startupLoading.starting}</span>
             </div>
 
@@ -287,6 +289,16 @@
             {/if}
             {#if LoadingStatusState.checksumMismatch}
                 <StartupChecksumPanel mismatch={LoadingStatusState.checksumMismatch} />
+            {:else if LoadingStatusState.error}
+                <div class="mt-4 flex flex-col items-center gap-2 max-w-[90vw] text-center">
+                    <p class="text-xs text-textcolor2">{language.startupLoading.retryHint}</p>
+                    <button
+                        type="button"
+                        data-startup-retry
+                        class="rounded-md border border-darkborderc bg-bgcolor px-4 py-2 text-sm text-textcolor hover:bg-selected transition-colors cursor-pointer"
+                        onclick={() => location.reload()}
+                    >{language.startupLoading.retryButton}</button>
+                </div>
             {/if}
         </div>
     {:else if $settingsOpen}

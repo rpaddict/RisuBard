@@ -130,7 +130,26 @@ function cleanEdges(edges: BardLoreCompiledEdge[]): BardLoreCompiledEdge[] {
     )
 }
 
+const compiledBardLoreIndexCache: Array<{
+    entries: readonly BardLoreEntry[]
+    index: BardLoreCompiledIndex
+}> = []
+const MAX_COMPILED_BARD_LORE_CACHE = 8
+
+function sameEntryReferences(left: readonly BardLoreEntry[], right: readonly BardLoreEntry[]): boolean {
+    if (left.length !== right.length) return false
+    for (let i = 0; i < left.length; i++) {
+        if (left[i] !== right[i]) return false
+    }
+    return true
+}
+
 export function compileBardLoreIndex(entries: BardLoreEntry[]): BardLoreCompiledIndex {
+    for (let i = compiledBardLoreIndexCache.length - 1; i >= 0; i--) {
+        if (sameEntryReferences(compiledBardLoreIndexCache[i].entries, entries)) {
+            return compiledBardLoreIndexCache[i].index
+        }
+    }
     const stableEntries = [...entries].sort((left, right) => left.id.localeCompare(right.id))
     const byId = new Map(stableEntries.map((entry) => [entry.id, entry]))
     const outgoing = new Map<string, BardLoreCompiledEdge[]>()
@@ -150,7 +169,12 @@ export function compileBardLoreIndex(entries: BardLoreEntry[]): BardLoreCompiled
     }
     for (const [id, edges] of outgoing) outgoing.set(id, cleanEdges(edges))
     for (const [id, edges] of incoming) incoming.set(id, cleanEdges(edges))
-    return { entries: stableEntries, byId, outgoing, incoming }
+    const compiled = { entries: stableEntries, byId, outgoing, incoming }
+    compiledBardLoreIndexCache.push({ entries: [...entries], index: compiled })
+    if (compiledBardLoreIndexCache.length > MAX_COMPILED_BARD_LORE_CACHE) {
+        compiledBardLoreIndexCache.shift()
+    }
+    return compiled
 }
 
 function intentFor(query: string, settings: BardLoreSettings, hasLocationAnchor: boolean): BardLoreQueryIntent {

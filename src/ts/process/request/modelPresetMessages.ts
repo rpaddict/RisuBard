@@ -116,6 +116,7 @@ export function toAdapterMessage(m: OpenAIChat, includeImages = false): AdapterC
     // Preserve the native prompt-cache boundary flag (cache card /
     // automaticCachePoint) so the google-gemini adapter can consume it.
     if (m.cachePoint) msg.cachePoint = true
+    if (m.keepInPlace) msg.keepInPlace = true
     // Vision: classic only attaches images to user turns (openAI/requests.ts),
     // so mirror that — assistant/system image parts are dropped.
     if (includeImages && role === 'user') {

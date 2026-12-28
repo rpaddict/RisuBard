@@ -578,6 +578,48 @@ export function bardLoreAnalysisDraftFromRun(run: BardLoreAnalysisRun): BardLore
     }
 }
 
+export function buildBardLoreAnalysisPromptParts(
+    targets: BardLoreEntry[],
+    catalog: BardLoreEntry[],
+    characterFilterFacetKeys: string[] = ['work', 'gender'],
+    language: BardLoreAnalysisLanguage = 'follow-bardwiki',
+    wikiLanguage: WikiWritingLanguage = 'ko',
+    instructionPreset: BardLoreInstructionPreset = createDefaultBardLoreInstructionPreset(),
+): { system: string; user: string } {
+    const refs = new Map(catalog.map((entry, index) => [entry.id, index]))
+    const payload = targets.map((entry) => ({
+        ref: refs.get(entry.id),
+        name: entry.comment,
+        keys: entry.key,
+        secondaryKeys: entry.secondkey,
+        content: entry.content,
+        currentMetadata: {
+            kind: entry.bard.kind,
+            activation: entry.bard.activation,
+            aliases: entry.bard.aliases,
+            tags: entry.bard.tags,
+            summary: entry.bard.summary,
+            facets: entry.bard.facets ?? [],
+            injection: entry.bard.injection ?? 'full',
+            links: entry.bard.links.flatMap((link) => {
+                const targetRef = refs.get(link.targetId)
+                return targetRef === undefined
+                    ? []
+                    : [[targetRef, link.relation, link.retrieval]]
+            }),
+        },
+    }))
+    const linkCatalog = catalog.map((entry, ref) => [ref, entry.comment, entry.bard.kind])
+    const system = [
+        buildBardLoreAnalysisInstructions(characterFilterFacetKeys, language, wikiLanguage, instructionPreset),
+        JSON.stringify({ linkCatalog }),
+    ].join('\n')
+    return {
+        system,
+        user: JSON.stringify({ targets: payload }),
+    }
+}
+
 export function buildBardLoreAnalysisPrompt(
     targets: BardLoreEntry[],
     catalog: BardLoreEntry[],

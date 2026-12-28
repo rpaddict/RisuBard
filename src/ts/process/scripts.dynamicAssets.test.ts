@@ -9,17 +9,19 @@ describe('dynamic asset post-processing', () => {
             'utf8'
         )
         const blockStart = source.indexOf('if(db.dynamicAssets &&')
-        const blockEnd = source.indexOf('\n    cacheScript(hash, data)', blockStart)
+        const blockEnd = source.indexOf('\n    if (!skipCache) cacheScript(hash, data)', blockStart)
         expect(blockStart).toBeGreaterThanOrEqual(0)
         expect(blockEnd).toBeGreaterThan(blockStart)
         const block = source.slice(blockStart, blockEnd)
         const matchCheck = block.indexOf('const matches = [...data.matchAll(assetRegex)]')
         const nonEmptyGuard = block.indexOf('if(matches.length > 0)')
-        const embeddingInit = block.indexOf('const processer = new HypaProcesser()')
+        const missGuard = block.indexOf('!assetNameSet.has(assetName)')
+        const embeddingInit = block.indexOf('processer = new HypaProcesser()')
 
         expect(matchCheck).toBeGreaterThanOrEqual(0)
         expect(nonEmptyGuard).toBeGreaterThan(matchCheck)
-        expect(embeddingInit).toBeGreaterThan(nonEmptyGuard)
+        expect(missGuard).toBeGreaterThan(nonEmptyGuard)
+        expect(embeddingInit).toBeGreaterThan(missGuard)
     })
 
     it('skips repeat-back actions when the prior message does not match', () => {

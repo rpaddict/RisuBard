@@ -11,6 +11,7 @@ import { alertError, alertMd, alertTOS, waitAlert, alertConfirm, alertInput } fr
 import { characterURLImport } from "./characterCards";
 import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from "./storage/defaultPrompts";
 import { decodeRisuSave, encodeRisuSaveLegacy } from "./storage/risuSave";
+import { ConflictError } from "./storage/nodeStorage";
 import { updateAnimationSpeed } from "./gui/animation";
 import { updateColorScheme, updateTextThemeAndCSS } from "./gui/colorscheme";
 import { applyEarlyLanguage, changeLanguage, language } from "src/lang";
@@ -45,30 +46,50 @@ export async function loadData() {
         const stage = (label: string) => advanceStartupStage(LoadingStatusState, label)
         try {
             applyEarlyLanguage()
-            // A started RisuAI account import will replace all data, so the
-            // app shows only its screen until it ends. Without one (or when
-            // the status cannot be read) the boot goes on as before; the
-            // server still refuses every write during an import.
-            try {
-                if ((await forageStorage.getRisuAccountImportStatus()).blocking) {
-                    accountImportBlocking.set(true)
-                    return
-                }
-            } catch (error) {
-                console.warn('[bootstrap] account import status failed:', error)
+            await stage(language.startupLoading.storage)
+            await forageStorage.Init()
+
+            await stage(language.startupLoading.localSave)
+            // Overlap the account-import check with the initial database read to
+            // remove a serial cold-start RTT; if an import is blocking, abort
+            // before touching the returned database bytes.
+            const importStatusPromise = forageStorage.getRisuAccountImportStatus()
+                .catch((error) => {
+                    console.warn('[bootstrap] account import status failed:', error)
+                    return { blocking: false }
+                })
+            const storageReadPromise = forageStorage.getItem('database/database.bin')
+                .catch((error) => ({ __readError: error }))
+            const importStatus = await importStatusPromise
+            if (importStatus.blocking) {
+                accountImportBlocking.set(true)
+                return
             }
             let createdFreshDatabase = false
             {
-                await stage(language.startupLoading.storage)
-                await forageStorage.Init()
-
-                await stage(language.startupLoading.localSave)
-                let gotStorage: Uint8Array = await forageStorage.getItem('database/database.bin') as unknown as Uint8Array
+                const readResult = await storageReadPromise
+                if (readResult && typeof readResult === 'object' && '__readError' in readResult) {
+                    throw (readResult as { __readError: unknown }).__readError
+                }
+                let gotStorage: Uint8Array = readResult as unknown as Uint8Array
                 if (checkNullish(gotStorage)) {
                     await stage(language.startupLoading.creatingSave)
                     createdFreshDatabase = true
                     gotStorage = encodeRisuSaveLegacy({})
-                    await forageStorage.setItem('database/database.bin', gotStorage)
+                    try {
+                        await forageStorage.setItem('database/database.bin', gotStorage, undefined, { createOnly: true })
+                    } catch (createErr) {
+                        if (createErr instanceof ConflictError && createErr.databaseAlreadyExists) {
+                            createdFreshDatabase = false
+                            const reloaded = await forageStorage.getItem('database/database.bin') as unknown as Uint8Array
+                            if (checkNullish(reloaded)) {
+                                throw new Error(language.databaseAlreadyExistsReadFailed)
+                            }
+                            gotStorage = reloaded
+                        } else {
+                            throw createErr
+                        }
+                    }
                 }
                 try {
                     await stage(language.startupLoading.decodingLocalSave)

@@ -200,7 +200,7 @@ describe('persona builder UI connections', () => {
         const builder = source('src/lib/Others/PersonaBuilder.svelte')
 
         expect(builder).toContain("async function initializeBuilder(initialDraft = '')")
-        expect(builder).toContain('draft: draft.trim() ? draft : originalDraft')
+        expect(builder).toContain("draft: excludeExistingDraft ? '' : (draft.trim() ? draft : originalDraft)")
     })
 
     test('dismisses only the persona manager backdrop layer', () => {
@@ -248,15 +248,18 @@ describe('persona builder UI connections', () => {
         expect(keywordBuilder).toContain('export function restoreSnapshot(')
     })
 
-    test('provides explicit preserve vs overwrite refine mode when editing an existing persona', () => {
+    test('provides explicit preserve, transform, and overwrite refine modes plus core concept anchor', () => {
         const builder = source('src/lib/Others/PersonaBuilder.svelte')
         const keywordBuilder = source('src/lib/Others/PersonaKeywordBuilder.svelte')
 
         expect(builder).toContain('hasExistingDraft={hasExistingPersonaText}')
-        expect(builder).toContain("if (refineMode === 'preserve' && hasBase)")
+        expect(builder).toContain('bind:coreConcept')
+        expect(builder).toContain('excludeExistingDraft = effectiveMode === \'overwrite\' && hasBase')
         expect(builder).toContain('updateKeywordRefinementInstruction')
+        expect(keywordBuilder).toContain('data-persona-builder-core-concept')
         expect(keywordBuilder).toContain('data-persona-keyword-refine-mode-bar')
         expect(keywordBuilder).toContain('data-persona-keyword-refine-mode="preserve"')
+        expect(keywordBuilder).toContain('data-persona-keyword-refine-mode="transform"')
         expect(keywordBuilder).toContain('data-persona-keyword-refine-mode="overwrite"')
         expect(keywordBuilder).toContain("hasExistingDraft ? (refineModeChoice ?? 'preserve') : 'overwrite'")
     })

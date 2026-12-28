@@ -64,6 +64,7 @@ function cosine(left: number[], right: number[]): number {
 
 export class WikiEmbeddingIndex {
     private entries: IndexedChunk[] = []
+    private indexedRevision?: string
     private refreshPromise?: Promise<void>
     private controller = new AbortController()
     ready = false
@@ -117,6 +118,22 @@ export class WikiEmbeddingIndex {
         do {
             if (!active()) return
             const page = await loadPage(offset, revision)
+            if (offset === 0 && this.ready && !this.buildFailed
+                && this.indexedRevision !== undefined && page.revision === this.indexedRevision) {
+                const sameCount = page.nextOffset === null
+                    ? page.chunks.length === this.entries.length
+                    : page.chunks.length <= this.entries.length
+                const sameHead = sameCount && page.chunks.every((chunk, idx) => {
+                    const prev = this.entries[idx]?.chunk
+                    return prev !== undefined
+                        && prev.documentId === chunk.documentId
+                        && prev.contentHash === chunk.contentHash
+                        && prev.start === chunk.start
+                        && prev.end === chunk.end
+                        && prev.text === chunk.text
+                })
+                if (sameHead) return
+            }
             if (revision !== undefined && page.revision !== revision) throw new Error('Changed catalog')
             revision = page.revision
             const pageKeys = page.chunks.map(chunk => JSON.stringify([
@@ -166,6 +183,7 @@ export class WikiEmbeddingIndex {
         } while (active())
         if (!active()) return
         this.entries = entries
+        this.indexedRevision = revision
         this.ready = true
     }
 

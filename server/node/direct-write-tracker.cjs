@@ -3,7 +3,14 @@
 const NON_ROOT_COLLECTIONS = ['/characters', '/modules', '/personas', '/loreBook'];
 
 function emptyState() {
-    return { hasBotPresets: false, hasRootSettings: false, unsafe: false, chats: new Map(), characterIds: new Set() };
+    return {
+        hasBotPresets: false,
+        hasRootSettings: false,
+        hasPluginStorage: false,
+        unsafe: false,
+        chats: new Map(),
+        characterIds: new Set(),
+    };
 }
 
 function addChat(state, characterId, chatId) {
@@ -34,6 +41,10 @@ function inspectOperations(operations, database) {
             result.hasBotPresets = true;
             continue;
         }
+        if (operation.path === '/pluginCustomStorage' || operation.path.startsWith('/pluginCustomStorage/')) {
+            result.hasPluginStorage = true;
+            continue;
+        }
         const characterField = operation.path.match(/^\/characters\/(0|[1-9]\d*)\/([^/]+)(?:\/|$)/);
         if (characterField && database) {
             const character = database.characters?.[Number(characterField[1])];
@@ -62,6 +73,7 @@ function inspectOperations(operations, database) {
 function patchCollection(operations) {
     const state = inspectOperations(operations);
     if (state.unsafe || !state.hasBotPresets) return null;
+    if (state.hasPluginStorage) return 'botPresetStateWithPluginStorage';
     return state.hasRootSettings ? 'botPresetState' : 'botPresets';
 }
 
@@ -74,6 +86,7 @@ function createDirectWriteTracker() {
             pending.set(key, {
                 hasBotPresets: previous.hasBotPresets || next.hasBotPresets,
                 hasRootSettings: previous.hasRootSettings || next.hasRootSettings,
+                hasPluginStorage: previous.hasPluginStorage || next.hasPluginStorage,
                 unsafe: previous.unsafe || next.unsafe,
                 chats: new Map([...previous.chats, ...next.chats]),
                 characterIds: new Set([...previous.characterIds, ...next.characterIds]),
@@ -89,11 +102,20 @@ function createDirectWriteTracker() {
             pending.delete(key);
             if (!state || state.unsafe) return null;
             if ((state.chats.size > 0 || state.characterIds.size > 0) && !state.hasBotPresets) {
-                return { kind: 'chatState', chats: [...state.chats.values()],
-                    characterIds: [...state.characterIds], includeRootSettings: state.hasRootSettings };
+                return {
+                    kind: 'chatState',
+                    chats: [...state.chats.values()],
+                    characterIds: [...state.characterIds],
+                    includeRootSettings: state.hasRootSettings,
+                    ...(state.hasPluginStorage ? { includePluginStorage: true } : {}),
+                };
             }
             if (state.characterIds.size > 0) return null;
-            if (!state.hasBotPresets) return state.hasRootSettings ? 'botPresetState' : null;
+            if (!state.hasBotPresets && !state.hasRootSettings) {
+                return state.hasPluginStorage ? 'pluginStorage' : null;
+            }
+            if (state.hasPluginStorage) return 'botPresetStateWithPluginStorage';
+            if (!state.hasBotPresets) return 'botPresetState';
             return state.hasRootSettings ? 'botPresetState' : 'botPresets';
         },
         clear(key) {

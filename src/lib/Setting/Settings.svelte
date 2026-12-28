@@ -174,7 +174,7 @@
                         {:else if $SettingsMenuIndex === SettingsRoute.Module}
                             <ModuleSettings />
                         {:else if $SettingsMenuIndex === SettingsRoute.Prompt}
-                            <PromptSettings onGoBack={() => { $SettingsMenuIndex = SettingsRoute.ChatBot }} />
+                            <PromptSettings onGoBack={() => { $SettingsMenuIndex = SettingsRoute.PromptPreset }} />
                         {:else if $SettingsMenuIndex === SettingsRoute.Hotkey && isDesktop}
                             <HotkeySettings />
                         {:else if $SettingsMenuIndex === SettingsRoute.InlayImageGallery}

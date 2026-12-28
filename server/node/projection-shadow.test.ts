@@ -172,7 +172,33 @@ describe('S1 projection shadow', () => {
         expect(rows).toEqual([expect.objectContaining({ outcome: 'success', semanticMatch: true })])
     })
 
-    it('reports only a content-free mismatch result and never throws into saving', async () => {
+    it('treats stripped historical scriptstate checkpoints as semantically matching', async () => {
+        expect(createProjectionShadow).toBeTypeOf('function')
+        if (!createProjectionShadow) return
+
+        const repository = createUserDataRepository({ dataRoot: tempRoot() })
+        const database: any = legacyDatabase()
+        database.characters[0].chats[0].message = [
+            { role: 'assistant', data: 'Turn 1', scriptstateCheckpoint: { hp: 100 }, scriptstateSwipeCheckpoints: [{ hp: 90 }] },
+            { role: 'user', data: 'Turn 2' },
+            { role: 'assistant', data: 'Turn 3', scriptstateCheckpoint: { hp: 80 } },
+        ]
+        const imported = repository.importLegacyDatabase(database, { mode: 'sync' })
+        const tasks: Array<() => Promise<void>> = []
+        const rows: any[] = []
+        const shadow = createProjectionShadow({
+            repository,
+            observation: { record: (row: any) => rows.push(row) },
+            scheduleTask: (task: () => Promise<void>) => { tasks.push(task) },
+        })
+
+        shadow.schedule({ database, trigger: 'chat-debounce', plannedFiles: imported.files })
+        await tasks[0]()
+
+        expect(rows).toEqual([expect.objectContaining({ outcome: 'success', semanticMatch: true })])
+    })
+
+    it('reports only a content-free mismatch result with mismatchPath and never throws into saving', async () => {
         expect(createProjectionShadow).toBeTypeOf('function')
         if (!createProjectionShadow) return
 
@@ -199,6 +225,7 @@ describe('S1 projection shadow', () => {
             kind: 'projection-shadow',
             outcome: 'mismatch',
             errorStage: 'semantic-compare',
+            mismatchPath: 'language (string!=string)',
             semanticMatch: false,
         })])
         expect(JSON.stringify(rows)).not.toContain('Private')

@@ -89,10 +89,12 @@ describe('PersonaBuilder interactive flows', () => {
         await tick()
         await new Promise((r) => setTimeout(r, 20))
 
-        // 1. Existing persona is present -> refine mode bar is visible and defaults to 'preserve'
+        // 1. Existing persona is present -> refine mode bar is visible with 3 modes and defaults to 'preserve'
         const preserveBtn = document.querySelector<HTMLButtonElement>('[data-persona-keyword-refine-mode="preserve"]')
+        const transformBtn = document.querySelector<HTMLButtonElement>('[data-persona-keyword-refine-mode="transform"]')
         const overwriteBtn = document.querySelector<HTMLButtonElement>('[data-persona-keyword-refine-mode="overwrite"]')
         expect(preserveBtn?.getAttribute('aria-checked')).toBe('true')
+        expect(transformBtn?.getAttribute('aria-checked')).toBe('false')
         expect(overwriteBtn?.getAttribute('aria-checked')).toBe('false')
 
         // 1b. Context defaults: characterLorebook and moduleLorebook start unchecked
@@ -165,21 +167,87 @@ describe('PersonaBuilder interactive flows', () => {
         expect(restoredInstruction.value).toContain('갈발')
         expect(document.querySelector('[data-persona-keyword-count]')?.textContent).toContain('2')
 
-        // 6. Explicit overwrite mode replaces draft with the keyword sheet as requested
+        // 6. Transform (remodel) mode keeps existing draft intact and fills remodel instruction
+        document.querySelector<HTMLButtonElement>('[data-persona-keyword-refine-mode="transform"]')?.click()
+        await tick()
+        document.querySelector<HTMLButtonElement>('[data-persona-keyword-refine-ai]')?.click()
+        await tick()
+        const transformInstruction = document.querySelector<HTMLTextAreaElement>('[data-persona-builder-instruction]')!.value
+        expect(transformInstruction).toContain('핵심 뼈대는 유지하면서')
+        expect(transformInstruction).toContain('[변조 기준 키워드]')
+        expect(document.querySelector<HTMLTextAreaElement>('[data-persona-builder-draft]')!.value).toContain('183cm, 탄탄한 근육질')
+
+        // 7. Overwrite (write fresh) mode preserves visible revision while excluding original/draft on next send, and sends coreConcept
+        const conceptInput = document.querySelector<HTMLTextAreaElement>('[data-persona-builder-core-concept]')!
+        conceptInput.value = '하츠보시 학원 최연소 월반 프로듀서'
+        conceptInput.dispatchEvent(new Event('input', { bubbles: true }))
+        await tick()
+
         document.querySelector<HTMLButtonElement>('[data-persona-keyword-refine-mode="overwrite"]')?.click()
         await tick()
         document.querySelector<HTMLButtonElement>('[data-persona-keyword-refine-ai]')?.click()
         await tick()
-        expect(document.querySelector<HTMLTextAreaElement>('[data-persona-builder-draft]')!.value).toContain('- 외형: 장신, 갈발')
 
-        // 7. Click reset -> clears temporary saved draft and resets UI cleanly
+        expect(document.querySelector('[data-persona-builder-exclude-draft-badge]')).not.toBeNull()
+        expect(document.querySelector<HTMLTextAreaElement>('[data-persona-builder-draft]')!.value).toContain('183cm, 탄탄한 근육질')
+        expect(document.querySelector<HTMLTextAreaElement>('[data-persona-builder-instruction]')!.value).toContain('핵심 개성을 중심 뼈대로 삼아')
+
+        document.querySelector<HTMLButtonElement>('[data-persona-builder-send]')?.click()
+        await tick()
+        await new Promise((r) => setTimeout(r, 20))
+
+        expect(mocks.requestChatData).toHaveBeenCalledTimes(2)
+        const secondUserMessage: string = (mocks.requestChatData.mock.calls[1] as any)[0].formated[1].content
+        expect(secondUserMessage).toContain('<concept name="core_concept" title="핵심 개성 및 설정">')
+        expect(secondUserMessage).toContain('하츠보시 학원 최연소 월반 프로듀서')
+        expect(secondUserMessage).not.toContain('<draft name="draft"')
+        expect(document.querySelector('[data-persona-builder-exclude-draft-badge]')).toBeNull()
+
+        // 8. Click reset -> clears temporary saved draft, core concept, and resets UI cleanly
         document.querySelector<HTMLButtonElement>('[data-persona-builder-reset]')?.click()
         await tick()
         await new Promise((r) => setTimeout(r, 20))
 
         expect(document.querySelector<HTMLTextAreaElement>('[data-persona-builder-draft]')!.value).toBe('')
         expect(document.querySelector<HTMLTextAreaElement>('[data-persona-builder-instruction]')!.value).toBe('')
+        expect(document.querySelector<HTMLTextAreaElement>('[data-persona-builder-core-concept]')!.value).toBe('')
         expect(document.querySelector('[data-persona-keyword-count]')).toBeNull()
         expect(localStorage.getItem(key)).toBeNull()
+    })
+
+    test('enables AI instruction fill with core concept alone on a blank persona', async () => {
+        const state = $state({ open: true })
+        mounted = mount(PersonaBuilder, {
+            target: document.body,
+            props: {
+                get open() { return state.open },
+                set open(v: boolean) { state.open = v },
+                personaId: 'blank-1',
+                personaName: '새 페르소나',
+                currentDescription: '',
+                onCopyDraft: vi.fn(),
+            },
+        })
+        await tick()
+        await new Promise((r) => setTimeout(r, 20))
+
+        const refineBtn = document.querySelector<HTMLButtonElement>('[data-persona-keyword-refine-ai]')!
+        expect(refineBtn.disabled).toBe(true)
+
+        const conceptInput = document.querySelector<HTMLTextAreaElement>('[data-persona-builder-core-concept]')!
+        conceptInput.value = '데이터 분석에 능한 14세 월반 프로듀서'
+        conceptInput.dispatchEvent(new Event('input', { bubbles: true }))
+        await tick()
+
+        document.querySelector<HTMLButtonElement>('[data-persona-keyword-lang="ko"]')?.click()
+        await tick()
+
+        expect(refineBtn.disabled).toBe(false)
+        refineBtn.click()
+        await tick()
+
+        const instructionArea = document.querySelector<HTMLTextAreaElement>('[data-persona-builder-instruction]')!
+        expect(instructionArea.value).toContain('핵심 개성을 중심으로')
+        expect(document.querySelector('[data-persona-builder-exclude-draft-badge]')).toBeNull()
     })
 })

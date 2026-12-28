@@ -2000,6 +2000,7 @@ export interface OpenAIChat{
     multimodals?: MultiModal[]
     thoughts?: string[]
     cachePoint?: boolean
+    keepInPlace?: boolean
     requestStatusSources?: RequestInjectionSource[]
 }
 
@@ -2599,8 +2600,9 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                 try {
                     const inquirySettings = resolvedRisuBardSettings(currentChat, true)
                     activateWikiEmbeddings(currentChar.chaId, narrativeSessionChatId, DBState.db)
+                    const excludeRecentMessages = normalizeNarrativeWorkingMessageLimit(inquirySettings.risuBardResponseMessageCount)
                     if (inquirySettings.risuBardHistoricalSourceMatchLimit > 0) refreshHistoricalSourceEmbeddings(currentChar.chaId, narrativeSessionChatId, DBState.db,
-                        currentChat.message, true)
+                        currentChat.message, true, excludeRecentMessages)
                     else stopHistoricalSourceEmbeddings()
                     const retrievalRecentContext = buildBoundedNarrativeInquiryFallback(projectRecentMemoryMessages(
                             currentChat.message.slice(currentChat.message.findLastIndex(
@@ -3094,7 +3096,9 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     if (volatileRequiredWikiMessage) currentTokens += await tokenizer.tokenizeChat(volatileRequiredWikiMessage)
     if (cacheFriendlyNarrativeMessage) currentTokens += await tokenizer.tokenizeChat(cacheFriendlyNarrativeMessage)
     const cacheFriendlyWikiMessages = cacheFriendlyContext
-        ? [volatileRequiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null)
+        ? [volatileRequiredWikiMessage, cacheFriendlyNarrativeMessage]
+            .filter((message): message is OpenAIChat => message !== null)
+            .map((message) => ({ ...message, keepInPlace: true }))
         : []
     let supaMemoryCardUsed = false
     
@@ -3987,7 +3991,9 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     let wikiPlacement: WikiPromptPlacement | undefined = undefined
     let cachePrefixRisk: boolean | undefined = undefined
     if (staticRequiredWikiMessage) {
-        formated.unshift(staticRequiredWikiMessage)
+        const insertAt = formated.findIndex((message) => message.role !== 'system')
+        if (insertAt >= 0) formated.splice(insertAt, 0, staticRequiredWikiMessage)
+        else formated.push(staticRequiredWikiMessage)
         wikiPlacement = 'static-prefix'
     }
     if (cacheFriendlyWikiMessages.length) {

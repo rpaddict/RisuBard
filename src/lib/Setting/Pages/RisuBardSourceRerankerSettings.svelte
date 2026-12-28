@@ -182,6 +182,18 @@
         </SelectInput>
     </div>
 
+    {#if DBState.db.risuBardSourceRerank !== true}
+        <p data-testid="source-reranker-inactive-notice" class="rounded-md border border-darkborderc bg-darkbg/60 px-3 py-2 text-xs text-textcolor2">
+            위쪽 '과거 원문 재순위' 옵션이 꺼져 있어 현재는 과거 원문 재순위가 실행되지 않습니다.
+        </p>
+    {/if}
+
+    {#if selectedMode.startsWith('decisions:')}
+        <p data-testid="source-reranker-shared-decisions-notice" class="rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-xs text-textcolor2">
+            이 Decisions API 설정은 감정 분석, 바드페인터 장면 제안, BGM DJ에서도 함께 사용됩니다.
+        </p>
+    {/if}
+
     {#if activeBucket}
         <div class="grid items-start gap-2 sm:grid-cols-[10rem_minmax(0,1fr)]" data-testid="source-reranker-presets">
             <span class="pt-2 text-sm text-textcolor">프리셋</span>

@@ -64,7 +64,7 @@ type ScriptingEngineState = LuaScriptingEngineState | PythonScriptingEngineState
 let ScriptingEngines = new Map<string, ScriptingEngineState>()
 let luaFactoryPromise: Promise<void> | null = null;
 let pendingEngineCreations = new Map<string, Promise<ScriptingEngineState>>();
-const MAX_SCRIPTING_ENGINES = 8
+export const MAX_SCRIPTING_ENGINES = 20
 
 const DYNAMIC_LUA_GLOBAL_RE = /\b(?:_G|_ENV|rawget|rawset|load|loadstring)\b/
 const INSPECTED_LUA_HANDLERS = ['display', 'onButtonClick', 'onFormSubmit', 'onInput', 'onOutput', 'onStart'] as const
@@ -115,9 +115,15 @@ export function buildTriggerEngineKey(
     trigger: { moduleId?: string },
     slotIndex: number,
 ): string {
+    // Group into two lanes so render-time display scripts never contend with
+    // slow turn/action triggers (e.g. async LLM() calls), while avoiding a
+    // separate WASM VM per trigger mode for the exact same Lua script.
+    const lane = mode === 'editDisplay' || mode === 'editdisplay' || mode === 'display'
+        ? 'display'
+        : 'action'
     return trigger.moduleId
-        ? `${mode}:module:${trigger.moduleId}:${slotIndex}`
-        : `${mode}:char:${slotIndex}`
+        ? `${lane}:module:${trigger.moduleId}:${slotIndex}`
+        : `${lane}:char:${slotIndex}`
 }
 
 export function mightUseLuaListenEdit(code: string): boolean {

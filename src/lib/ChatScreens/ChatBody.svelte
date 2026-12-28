@@ -117,7 +117,7 @@
                     // causing redundant translation attempts. Return the raw
                     // message so the {#await} block never resolves undefined.
                     if (lastTranslated !== translateText) {
-                        return data
+                        return trimMarkdown(data)
                     }
                 } catch (error) {
                     console.error(error)
@@ -135,7 +135,7 @@
                     translating = true
                     data = await translateHTML(data, false, charArg, chatID, retranslate)
                     translating = false
-                    const marked = await ParseMarkdown(data, charArg, mode, chatID, getCbsCondition())
+                    const marked = await ParseMarkdown(data, charArg, 'normal', chatID, getCbsCondition())
                     lastParsedQueue = marked
                     lastCharId = nextCharId
                     transResult = marked
@@ -143,7 +143,7 @@
                 else if(!DBState.db.legacyTranslation){
                     const marked = await ParseMarkdown(data, charArg, 'pretranslate', chatID, getCbsCondition())
                     translating = true
-                    const translated = await postTranslationParse(await translateHTML(marked, false, charArg, chatID, retranslate))
+                    const translated = trimMarkdown(await postTranslationParse(await translateHTML(marked, false, charArg, chatID, retranslate)))
                     translating = false
                     lastParsedQueue = translated
                     lastCharId = nextCharId
@@ -152,7 +152,7 @@
                 else{
                     const marked = await ParseMarkdown(data, charArg, mode, chatID, getCbsCondition())
                     translating = true
-                    const translated = await translateHTML(marked, false, charArg, chatID, retranslate)
+                    const translated = trimMarkdown(await translateHTML(marked, false, charArg, chatID, retranslate))
                     translating = false
                     lastParsedQueue = translated
                     lastCharId = nextCharId
@@ -167,7 +167,9 @@
             }
             else{
                 const timingStart = performance.now()
-                const marked = await ParseMarkdown(data, charArg, mode, chatID, getCbsCondition())
+                // Use 'normal' so ParseMarkdown keeps style blocks in its ephemeral
+                // styleTokens map instead of 2x hex encoding/decoding via 'notrim'.
+                const marked = await ParseMarkdown(data, charArg, 'normal', chatID, getCbsCondition())
                 debugTiming.render(idx, performance.now() - timingStart)
                 lastParsedQueue = marked
                 lastCharId = nextCharId
@@ -182,7 +184,7 @@
                     wrapped.stack = error.stack
                 }
                 alertError(wrapped)
-                return data
+                return trimMarkdown(data)
             }
             return await markParsing(data, charArg, chatID, (tries ?? 0) + 1)
         }
@@ -279,7 +281,7 @@
 {:else}
     <span data-painter-body style="display: contents" use:inlayImageControls={onRemoveInlay} use:retainedChatHtml={{
         content: markParsingResult,
-        format: (html) => addMetadataToElement(trimMarkdown(html), modelShortName),
+        format: (html) => addMetadataToElement(html, modelShortName),
         onRender: onHtmlRendered,
         pendingHtml: (translated || retranslate) && DBState.db.showTranslationLoading ? lastParsed : undefined,
         initialPendingHtml: INITIAL_PENDING_HTML,

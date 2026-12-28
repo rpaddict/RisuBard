@@ -12,5 +12,7 @@
 </script>
 
 {#if CustomComponent}
-    <CustomComponent {...item.componentProps} />
+    <div data-setting-anchor={item.id}>
+        <CustomComponent {...item.componentProps} />
+    </div>
 {/if}

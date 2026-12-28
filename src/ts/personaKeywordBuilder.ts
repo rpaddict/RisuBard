@@ -3,7 +3,7 @@ export type SpectrumLevel = -2 | -1 | 0 | 1 | 2
 export type ActiveSpectrumLevel = Exclude<SpectrumLevel, 0>
 export type PersonaKeywordTabId = 'spectrum' | 'drive' | 'tone' | 'appearance'
 export type PersonaKeywordCategoryId = 'appearance' | 'personality' | 'coreDrive' | 'counterweight' | 'speech'
-export type PersonaKeywordRefineMode = 'preserve' | 'overwrite'
+export type PersonaKeywordRefineMode = 'preserve' | 'transform' | 'overwrite'
 
 export interface PersonaKeywordBuilderUiSnapshot {
     keywordState: PersonaKeywordState
@@ -1081,49 +1081,131 @@ export function buildPersonaKeywordRefinementInstruction(
         mode?: PersonaKeywordRefineMode
         sheet?: string
         selectedCategories?: readonly PersonaKeywordCategoryId[]
+        hasCoreConcept?: boolean
     },
 ): string {
     const mode = options?.mode ?? 'overwrite'
     const cleanSheet = options?.sheet?.trim() ?? ''
+    const hasCoreConcept = Boolean(options?.hasCoreConcept)
+    const categories = options?.selectedCategories ?? []
+    const categoryLabels: Record<PersonaKeywordCategoryId, LocalizedText> = {
+        appearance: { ko: '외형', en: 'Appearance' },
+        personality: { ko: '성격', en: 'Personality' },
+        coreDrive: { ko: '행동 원리', en: 'Core Drive' },
+        counterweight: { ko: '빈틈과 양면성', en: 'Counterweight' },
+        speech: { ko: '말투', en: 'Speech' },
+    }
+    const selectedNames = categories.map((id) => categoryLabels[id][lang])
+    const allCategoryIds: PersonaKeywordCategoryId[] = ['appearance', 'personality', 'coreDrive', 'counterweight', 'speech']
+    const unselectedNames = allCategoryIds
+        .filter((id) => !categories.includes(id))
+        .map((id) => categoryLabels[id][lang])
 
-    if (mode === 'preserve' && cleanSheet) {
-        const categories = options?.selectedCategories ?? []
-        const categoryLabels: Record<PersonaKeywordCategoryId, LocalizedText> = {
-            appearance: { ko: '외형', en: 'Appearance' },
-            personality: { ko: '성격', en: 'Personality' },
-            coreDrive: { ko: '행동 원리', en: 'Core Drive' },
-            counterweight: { ko: '빈틈과 양면성', en: 'Counterweight' },
-            speech: { ko: '말투', en: 'Speech' },
-        }
-        const selectedNames = categories.map((id) => categoryLabels[id][lang])
-        const allCategoryIds: PersonaKeywordCategoryId[] = ['appearance', 'personality', 'coreDrive', 'counterweight', 'speech']
-        const unselectedNames = allCategoryIds
-            .filter((id) => !categories.includes(id))
-            .map((id) => categoryLabels[id][lang])
+    if (mode === 'preserve') {
+        if (cleanSheet) {
+            if (lang === 'ko') {
+                const targetScope = selectedNames.length > 0 ? `(${selectedNames.join(', ')})` : ''
+                const keepItems = ['기본 정보', '소속과 신분', ...unselectedNames, '일상', '배경', '대사']
+                const basis = hasCoreConcept ? '입력한 핵심 개성과 아래 키워드' : '아래 키워드'
+                return [
+                    `기존 페르소나 원문을 그대로 유지하면서, 선택한 항목${targetScope}만 ${basis}에 맞게 반영해 줘.`,
+                    `선택하지 않은 항목(${keepItems.join(', ')} 등)과 기존 고유명사, 핵심 디테일은 임의로 변경하거나 새로 지어내지 말고 그대로 보존해 줘.`,
+                    '선택한 항목 안에서 원문과 직접 충돌하는 부분만 새 기준에 맞게 고치고, 비어 있는 부분만 자연스럽게 보완해 줘.',
+                    '',
+                    '[반영할 키워드]',
+                    cleanSheet,
+                ].join('\n')
+            }
 
-        if (lang === 'ko') {
-            const targetScope = selectedNames.length > 0 ? `(${selectedNames.join(', ')})` : ''
-            const keepItems = ['기본 정보', '소속과 신분', ...unselectedNames, '일상', '배경', '대사']
+            const targetScope = selectedNames.length > 0 ? ` (${selectedNames.join(', ')})` : ''
+            const keepItems = ['basic info', 'occupation/role', ...unselectedNames.map((n) => n.toLowerCase()), 'daily life', 'background', 'sample lines']
+            const basis = hasCoreConcept ? 'the core concept and the keywords below' : 'the keywords below'
             return [
-                `기존 페르소나 원문을 그대로 유지하면서, 선택한 항목${targetScope}만 아래 키워드에 맞게 반영해 줘.`,
-                `선택하지 않은 항목(${keepItems.join(', ')} 등)과 기존 고유명사, 핵심 디테일은 임의로 변경하거나 새로 지어내지 말고 그대로 보존해 줘.`,
-                '선택한 항목 안에서 원문과 직접 충돌하는 부분만 새 키워드에 맞게 고치고, 비어 있는 부분만 자연스럽게 보완해 줘.',
+                `Keep the existing persona draft intact and update only the selected sections${targetScope} using ${basis}.`,
+                `Preserve every unselected section (${keepItems.join(', ')}, etc.), proper nouns, and established details without rewriting or inventing replacements.`,
+                'Within the selected sections, replace only details that directly conflict with the new criteria and fill any gaps naturally.',
+                '',
+                '[Keywords to Apply]',
+                cleanSheet,
+            ].join('\n')
+        }
+
+        if (hasCoreConcept) {
+            return lang === 'ko'
+                ? '기존 페르소나 원문을 최대한 유지하면서, 입력한 핵심 개성과 직접 충돌하는 부분만 수정하고 빠진 내용만 자연스럽게 보완해 줘. 관련 없는 기존 설정, 고유명사, 핵심 디테일은 그대로 보존해 줘.'
+                : 'Keep the existing persona draft intact, updating only details that conflict with the core concept and filling clear gaps while preserving unrelated facts, proper nouns, and established details.'
+        }
+    }
+
+    if (mode === 'transform') {
+        if (cleanSheet) {
+            if (lang === 'ko') {
+                const targetScope = selectedNames.length > 0 ? `(${selectedNames.join(', ')})` : ''
+                const keepBackbone = ['소속과 신분', '세계관 배경', ...unselectedNames]
+                const basis = hasCoreConcept ? '입력한 핵심 개성과 아래 키워드' : '아래 키워드'
+                return [
+                    `기존 페르소나의 세계관, 소속, 신분, 배경 같은 핵심 뼈대는 유지하면서, 선택한 항목${targetScope}을 중심으로 캐릭터를 ${basis}에 맞게 적극적으로 변조해 줘.`,
+                    '기존 원문의 성격이나 분위기에 얽매이지 말고, 선택한 항목과 충돌하거나 결이 다른 묘사는 새 기준에 맞춰 과감히 재구성해 줘.',
+                    '캐릭터성이 바뀌면서 자연스럽게 달라져야 하는 인상, 행동 습관, 대사 샘플도 새 인물상에 맞게 일관되게 다시 써 줘.',
+                    `선택하지 않은 항목(${keepBackbone.join(', ')} 등)의 핵심 사실과 고유명사는 유지하되, 새 인물상과 어긋나지 않게 자연스럽게 연결해 줘.`,
+                    '',
+                    '[변조 기준 키워드]',
+                    cleanSheet,
+                ].join('\n')
+            }
+
+            const targetScope = selectedNames.length > 0 ? ` (${selectedNames.join(', ')})` : ''
+            const keepBackbone = ['affiliation/role', 'world background', ...unselectedNames.map((n) => n.toLowerCase())]
+            const basis = hasCoreConcept ? 'the core concept and the keywords below' : 'the keywords below'
+            return [
+                `Keep the core backbone of the existing persona (setting, affiliation, role, and background), while actively remodeling the character around the selected sections${targetScope} to match ${basis}.`,
+                'Do not stay tied to the original tone or temperament; boldly rewrite traits and descriptions within the selected sections that clash with the new direction.',
+                'Update impressions, everyday habits, and sample dialogue lines so the entire sheet reads consistently as this remodeled persona.',
+                `Preserve established proper nouns and factual anchors in unselected areas (${keepBackbone.join(', ')}, etc.), tying them naturally into the new characterization.`,
+                '',
+                '[Remodel Keywords]',
+                cleanSheet,
+            ].join('\n')
+        }
+
+        if (hasCoreConcept) {
+            return lang === 'ko'
+                ? '기존 페르소나의 세계관, 소속, 신분, 배경 같은 핵심 뼈대는 유지하면서, 입력한 핵심 개성을 중심으로 캐릭터를 적극적으로 변조해 줘. 기존 캐릭터성에 얽매이지 말고 인상, 성격, 행동 습관, 대사 샘플을 새 인물상에 맞게 일관되게 재구성해 줘.'
+                : 'Keep the core backbone of the existing persona (setting, affiliation, role, and background), while actively remodeling the character around the core concept. Rewrite traits, impressions, habits, and sample lines consistently to fit the new characterization.'
+        }
+    }
+
+    // overwrite (write fresh)
+    if (cleanSheet) {
+        if (lang === 'ko') {
+            const lead = hasCoreConcept
+                ? '기존 초안에 얽매이지 말고, 입력한 핵심 개성을 중심 뼈대로 삼아 아래 키워드와 행동 원리를 유기적으로 결합해 완성된 페르소나 시트를 새로 작성해 줘.'
+                : '기존 초안에 얽매이지 말고, 아래 키워드와 행동 원리를 중심으로 완성된 페르소나 시트를 새로 작성해 줘.'
+            return [
+                lead,
+                '키워드를 기계적으로 나열하지 말고, 성격 축과 행동 원리, 빈틈과 양면성이 일상 행동과 말투에 자연스럽게 배어나게 구성하며 서로 다른 상황의 짧은 대사 샘플 2개를 추가해 줘.',
                 '',
                 '[반영할 키워드]',
                 cleanSheet,
             ].join('\n')
         }
 
-        const targetScope = selectedNames.length > 0 ? ` (${selectedNames.join(', ')})` : ''
-        const keepItems = ['basic info', 'occupation/role', ...unselectedNames.map((n) => n.toLowerCase()), 'daily life', 'background', 'sample lines']
+        const lead = hasCoreConcept
+            ? 'Write a fresh, complete persona sheet from scratch using the core concept as the central identity and weaving in the keywords and core drives below.'
+            : 'Write a fresh, complete persona sheet from scratch built around the selected keywords and core drives below.'
         return [
-            `Keep the existing persona draft intact and update only the selected sections${targetScope} using the keywords below.`,
-            `Preserve every unselected section (${keepItems.join(', ')}, etc.), proper nouns, and established details without rewriting or inventing replacements.`,
-            'Within the selected sections, replace only details that directly conflict with the new keywords and fill any gaps naturally.',
+            lead,
+            'Avoid mechanically listing tags; integrate the traits, drives, and counterweights into concrete daily behavior and voice, and include two short sample lines from contrasting moods.',
             '',
             '[Keywords to Apply]',
             cleanSheet,
         ].join('\n')
+    }
+
+    if (hasCoreConcept) {
+        return lang === 'ko'
+            ? '입력한 핵심 개성을 중심으로 간결하고 선명한 페르소나 시트를 새로 작성해 줘. 핵심 개성이 드러나는 성격 키워드, 반대 무게추, 관찰 가능한 행동과 일상 재료, 서로 다른 상황의 짧은 대사 샘플 2개를 포함해 줘.'
+            : 'Write a fresh, concise persona sheet centered on the core concept, including vivid personality keywords, a counterweight, observable everyday habits, and two short sample lines from contrasting moods.'
     }
 
     return lang === 'ko'

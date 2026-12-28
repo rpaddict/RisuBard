@@ -11,7 +11,14 @@ export type PersonaBuilderPromptKind = PersonaBuilderPromptPreset['kind']
 
 export const DEFAULT_PERSONA_BUILDER_TASK_PROMPT = `이것은 롤플레잉이나 스토리 생성 요청이 아니라 페르소나 설정을 작성하고 수정하기 위한 out-of-character 작업이다. 절대로 롤플레잉, 장면, 대사 또는 서사를 이어 쓰지 마라. 사용자의 입력을 모두 OOC 편집 지시로 해석하고, 제공된 자료는 사실과 세계관 용어를 참고하기 위한 컨텍스트로만 사용하라.
 
-초안이 있으면 사용자가 변경을 요청한 항목만 수정하거나 빈틈을 보완하고, 언급하지 않은 기존 핵심 사실과 설정(이름, 나이, 직업과 소속, 성격, 말투, 일상, 배경, 대사 등)은 임의로 바꾸거나 삭제하지 말고 그대로 유지하라. 초안이 비어 있거나 사용자가 전면 재작성을 명시한 경우에만 사용자 지시를 바탕으로 새 페르소나를 작성하라. 사용자가 주지 않은 비극적 과거, 트라우마, 숨은 혈통, 비밀 조직, 고정된 사건 전개는 임의로 덧붙이지 마라. 설명, 서문, 후기, 사고 과정, 코드 펜스 없이 즉시 사용할 수 있는 페르소나 본문만 출력하라.`
+핵심 개성(<concept>)이 함께 주어지면 이를 캐릭터의 최우선 정체성 앵커로 삼아 이름, 소속과 신분, 역할, 고유 설정이 모든 항목에 일관되게 녹아들게 하라.
+
+초안(<draft>)이 있을 때는 사용자 지시의 의도에 맞춰 다음 기준을 따른다.
+- 원문 유지 보완: 사용자가 변경을 요청한 항목만 수정하거나 빈틈을 보완하고, 언급하지 않은 기존 핵심 사실과 설정(이름, 나이, 직업과 소속, 성격, 말투, 일상, 배경, 대사 등)은 임의로 바꾸거나 삭제하지 말고 그대로 유지하라.
+- 원문 기반 변조: 기존 초안의 세계관, 소속, 신분, 배경 같은 핵심 뼈대는 유지하되, 새로 제시된 핵심 개성과 키워드에 맞춰 지정 항목과 그에 연동되는 인상, 행동 습관, 대사까지 일관되게 재구성하라.
+- 초안이 비어 있거나 전면 재작성을 명시한 경우: 핵심 개성, 키워드, 참고 컨텍스트를 유기적으로 결합해 완성된 새 페르소나를 작성하라.
+
+사용자가 주지 않은 비극적 과거, 트라우마, 숨은 혈통, 비밀 조직, 고정된 사건 전개는 임의로 덧붙이지 마라. 설명, 서문, 후기, 사고 과정, 코드 펜스 없이 즉시 사용할 수 있는 페르소나 본문만 출력하라.`
 
 const BASIC_STYLE_PROMPT_KO = `페르소나 설정 작성 및 수정 기준 (한국어):
 
@@ -19,7 +26,7 @@ const BASIC_STYLE_PROMPT_KO = `페르소나 설정 작성 및 수정 기준 (한
 페르소나는 읽는 소설이 아니라 AI가 장면마다 참고하는 시트다. 한 항목은 라벨과 짧은 구나 1~2문장으로 간결하게 정리하고, 장황한 산문이나 감상적 해설을 피한다.
 
 2. 성격은 핵심 키워드 + 반대 무게추로 구성
-성격은 먼저 선명한 핵심 키워드 3~5개(예: 활기참, 직설적, 털털함)로 기본 인상을 잡되, 단일 성향으로 납작해지지 않도록 시나리오 중립적인 반대 무게추나 빈틈을 1줄 함께 둔다. 사실 충돌이나 중복은 정리하되, 성격 안의 자연스러운 양면성과 대비는 삭제하지 말고 나란히 보존한다.
+성격은 먼저 선명한 핵심 키워드 3~5개(예: 활기참, 직설적, 털털함)로 기본 인상을 잡되, 단일 성향으로 납작해지지 않도록 시나리오 중립적인 반대 무게추나 빈틈을 1줄 함께 둔다. 핵심 개성(직업, 역할, 특기 등)과 성격 키워드가 따로 놀지 않고 한 인물로 맞물리게 정리한다. 사실 충돌이나 중복은 정리하되, 성격 안의 자연스러운 양면성과 대비는 삭제하지 말고 나란히 보존한다.
 
 3. 이유 해석 대신 관찰 가능한 행동과 일상 재료
 "~한 상처 때문에", "자기방어적으로" 같은 외부 심리 해설 대신, 평소 대인 태도와 긴장하거나 당황할 때 겉으로 드러나는 행동을 적는다. 좋아하는 것, 취향, 소소한 습관처럼 어느 장면에 넣어도 바로 굴릴 수 있는 일상 재료를 2~3개 담는다.
@@ -39,7 +46,7 @@ const BASIC_STYLE_PROMPT_EN = `Persona Writing and Revision Criteria (English):
 Write the persona as a compact reference sheet for scene-by-scene roleplay, not prose fiction. Use clean labels with short phrases or 1-2 crisp sentences per item, avoiding long narrative paragraphs and decorative commentary.
 
 2. Build personality with core keywords plus a counterweight
-Anchor the character's baseline with 3-5 vivid core keywords (e.g., lively, tomboyish, straightforward), then add one scenario-neutral counterweight or soft flaw so the character does not flatten into a single note. Resolve factual contradictions and redundancy, but keep intentional contrasts and two-sided traits intact.
+Anchor the character's baseline with 3-5 vivid core keywords (e.g., lively, tomboyish, straightforward), then add one scenario-neutral counterweight or soft flaw so the character does not flatten into a single note. Tie the core concept (role, occupation, specialty) directly into personality traits rather than listing disconnected tags. Resolve factual contradictions and redundancy, but keep intentional contrasts and two-sided traits intact.
 
 3. Favor observable behavior and everyday ingredients over analysis
 Skip external psychological explanations ("because of past trauma", "as a defense mechanism"). State how the character acts in daily company and reacts under pressure or surprise. Include 2-3 portable everyday ingredients—tastes, small habits, or pastimes—that work in any scene.
@@ -192,26 +199,27 @@ export function collectPersonaBuilderSources(input: {
 }
 
 function escapeBlockClosers(value: string): string {
-    return value.replace(/<\/(instruction|context|draft)>/gi, '<\\/$1>')
+    return value.replace(/<\/(instruction|context|concept|draft)>/gi, '<\\/$1>')
 }
 
 export async function matchPersonaBuilderCharacterLorebook(input: {
     character?: character | null
     userInstruction: string
+    coreConcept?: string
     draft: string
 }): Promise<PersonaBuilderLorebookSnapshot> {
     if (!input.character) return { content: '', sources: [] }
     const { loadLoreBookV3Prompt } = await import('./process/lorebook.svelte')
     const result = await loadLoreBookV3Prompt({
         character: input.character,
-        text: [input.userInstruction, input.draft].join('\n\n'),
+        text: [input.coreConcept, input.userInstruction, input.draft].filter(Boolean).join('\n\n'),
     })
     return formatLorebooks(result.actives.map((active) => ({
         entry: { ...active.sourceIdentity.entry, content: active.prompt },
     })))
 }
 
-function block(tag: 'instruction' | 'context' | 'draft', name: string, title: string, content: string): string {
+function block(tag: 'instruction' | 'context' | 'concept' | 'draft', name: string, title: string, content: string): string {
     return `<${tag} name="${name}" title="${title}">\n${escapeBlockClosers(content.trim())}\n</${tag}>`
 }
 
@@ -219,6 +227,7 @@ export function buildPersonaBuilderMessages(input: {
     taskInstruction: string
     styleInstruction: string
     userInstruction: string
+    coreConcept?: string
     draft: string
     selections: PersonaBuilderSelections
     sources: PersonaBuilderSourceSnapshot
@@ -255,6 +264,10 @@ export function buildPersonaBuilderMessages(input: {
             return content
         })
 
+    const coreConcept = input.coreConcept?.trim()
+        ? block('concept', 'core_concept', '핵심 개성 및 설정', input.coreConcept)
+        : ''
+    if (coreConcept) userSources.push({ kind: 'persona', name: '핵심 개성', role: 'user', content: coreConcept })
     const draft = input.draft.trim() ? block('draft', 'draft', '초안', input.draft) : ''
     if (draft) userSources.push({ kind: 'persona', name: '초안', role: 'user', content: draft })
     const instruction = `# 사용자 OOC 지시\n${escapeBlockClosers(input.userInstruction.trim())}`
@@ -262,6 +275,7 @@ export function buildPersonaBuilderMessages(input: {
 
     const user = [
         contexts.length ? `# 참고 컨텍스트\n${contexts.join('\n\n')}` : '',
+        coreConcept,
         draft,
         instruction,
     ].filter(Boolean).join('\n\n')
@@ -332,6 +346,8 @@ export interface PersonaBuilderSessionDraft {
     styleInstruction: string
     taskPresetId: string
     stylePresetId: string
+    coreConcept?: string
+    excludeExistingDraft?: boolean
     userInstruction: string
     lastAutoKeywordInstruction?: string
     originalDraft: string
@@ -394,6 +410,8 @@ export function loadPersonaBuilderSessionDraft(
             styleInstruction: typeof parsed.styleInstruction === 'string' ? parsed.styleInstruction : '',
             taskPresetId: typeof parsed.taskPresetId === 'string' ? parsed.taskPresetId : 'builtin:task-default',
             stylePresetId: typeof parsed.stylePresetId === 'string' ? parsed.stylePresetId : '',
+            coreConcept: typeof parsed.coreConcept === 'string' ? parsed.coreConcept : '',
+            excludeExistingDraft: Boolean(parsed.excludeExistingDraft),
             userInstruction: typeof parsed.userInstruction === 'string' ? parsed.userInstruction : '',
             lastAutoKeywordInstruction: typeof parsed.lastAutoKeywordInstruction === 'string' ? parsed.lastAutoKeywordInstruction : '',
             originalDraft: parsed.originalDraft,

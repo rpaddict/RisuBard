@@ -2325,15 +2325,20 @@ export function createMarkdownNarrativeWiki(
          */
         async loadCatalog(
             characterId: string,
-            chatId: string
+            chatId: string,
+            options: { useCache?: boolean; includeHealth?: boolean } = {},
         ): Promise<MarkdownWikiCatalog> {
             const workspace = workspaceFor(characterId, chatId)
-            const documents = await refreshDocuments(characterId, chatId)
+            const documents = options.useCache
+                ? await loadDocuments(characterId, chatId)
+                : await refreshDocuments(characterId, chatId)
             return {
                 mode: 'markdown' as const,
                 wikiPath: workspace.directory,
                 documents: documents.map(catalogEntry),
-                health: cachedHealth(workspace.directory, documents),
+                health: options.includeHealth === false
+                    ? { danglingLinks: [], unlinkedDocumentIds: [], duplicatePassages: [] }
+                    : cachedHealth(workspace.directory, documents),
             }
         },
         /** Full pages for the given IDs; unknown IDs are omitted. */

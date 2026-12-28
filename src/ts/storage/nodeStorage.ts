@@ -16,7 +16,14 @@ import {
     type ChatContentPageEnvelope,
     type ChatPreviewPayload,
 } from './chatContentPage'
-import { isCanonicalFilesChangedResponse, isExternalChangesPendingResponse } from './canonicalConflict'
+import {
+    isCanonicalFilesChangedResponse,
+    isDatabaseAlreadyExistsResponse,
+    isEmptyDatabaseRejectedResponse,
+    isExternalChangesPendingResponse,
+    readDestructiveWriteConfirmation,
+    type DestructiveWriteConfirmation,
+} from './canonicalConflict'
 import { uploadChatContent } from './chatContentUpload'
 import { subscribeLiveFileEvents } from './liveFileEvents'
 
@@ -41,18 +48,40 @@ function isUserActive(): boolean {
     return hasUserGesture
 }
 
+export interface SetItemOptions {
+    /** Reject the write if the server already has saved database data. */
+    createOnly?: boolean
+    /** Single-use token returned by the server after a destructive-write prompt. */
+    confirmDestructiveToken?: string
+}
+
+export interface PatchItemOptions {
+    /** Single-use token returned by the server after a destructive-write prompt. */
+    confirmDestructiveToken?: string
+}
+
 // Custom error class for database conflict detection
 export class ConflictError extends Error {
     currentEtag: string | null
     canonicalFilesChanged: boolean
     externalEditMode: boolean
     externalChangesPending: boolean
+    code: string | null
+    emptyDatabaseRejected: boolean
+    databaseAlreadyExists: boolean
+    destructiveConfirmation: DestructiveWriteConfirmation | null
     constructor(
         message: string,
         currentEtag: string | null,
         canonicalFilesChanged = false,
         externalEditMode = false,
         externalChangesPending = false,
+        extra?: {
+            code?: string | null
+            emptyDatabaseRejected?: boolean
+            databaseAlreadyExists?: boolean
+            destructiveConfirmation?: DestructiveWriteConfirmation | null
+        },
     ) {
         super(message)
         this.name = 'ConflictError'
@@ -60,6 +89,10 @@ export class ConflictError extends Error {
         this.canonicalFilesChanged = canonicalFilesChanged
         this.externalEditMode = externalEditMode
         this.externalChangesPending = externalChangesPending
+        this.code = extra?.code ?? null
+        this.emptyDatabaseRejected = extra?.emptyDatabaseRejected === true
+        this.databaseAlreadyExists = extra?.databaseAlreadyExists === true
+        this.destructiveConfirmation = extra?.destructiveConfirmation ?? null
     }
 }
 
@@ -84,6 +117,10 @@ export interface PatchItemResult {
     externalEditMode?: boolean
     /** Set when files edited outside RisuBard await the user's review. */
     externalChangesPending?: boolean
+    /** Set when the server rejected an empty/incomplete database overwrite. */
+    emptyDatabaseRejected?: boolean
+    /** Set when the server paused a destructive change pending user confirmation. */
+    destructiveConfirmation?: DestructiveWriteConfirmation
 }
 
 export interface ExternalChangeText {
@@ -505,13 +542,19 @@ export class NodeStorage{
         return response
     }
 
-    async setItem(key:string, value:Uint8Array, etag?:string): Promise<string | null> {
+    async setItem(key:string, value:Uint8Array, etag?:string, options?: SetItemOptions): Promise<string | null> {
         const headers: Record<string, string> = {
             'content-type': 'application/octet-stream',
             'file-path': Buffer.from(key, 'utf-8').toString('hex')
         }
         if (etag) {
             headers['x-if-match'] = etag
+        }
+        if (options?.createOnly) {
+            headers['x-create-only'] = '1'
+        }
+        if (options?.confirmDestructiveToken) {
+            headers['x-confirm-destructive-write'] = options.confirmDestructiveToken
         }
         const da = await this.saveRequest('/api/write', {
             method: "POST",
@@ -526,6 +569,12 @@ export class NodeStorage{
                 isCanonicalFilesChangedResponse(data),
                 data.code === 'EXTERNAL_EDIT_MODE' || data.externalEditMode === true,
                 isExternalChangesPendingResponse(data),
+                {
+                    code: typeof data.code === 'string' ? data.code : null,
+                    emptyDatabaseRejected: isEmptyDatabaseRejectedResponse(data),
+                    databaseAlreadyExists: isDatabaseAlreadyExistsResponse(data),
+                    destructiveConfirmation: readDestructiveWriteConfirmation(data),
+                },
             )
         }
         if(da.status < 200 || da.status >= 300){
@@ -572,6 +621,9 @@ export class NodeStorage{
 
         const data = Buffer.from(await da.arrayBuffer())
         if (data.length === 0){
+            if (key === 'database/database.bin' && da.headers.get('x-storage-missing') !== '1') {
+                throw new Error(language.unexpectedEmptyDatabaseRead)
+            }
             return { value: null, etag: null }
         }
 
@@ -730,7 +782,9 @@ export class NodeStorage{
                 this.authChecked = true
             }
         }
-        await this.initSession()
+        // Issue the asset session cookie in the background so it does not add a
+        // serial round-trip before the initial database.bin read completes.
+        void this.initSession().catch(() => {})
     }
 
     listItem = this.keys
@@ -910,14 +964,18 @@ export class NodeStorage{
         return await this.externalEditRequest('/api/external-edit/finish', 'POST')
     }
 
-    async patchItem(key: string, patchData: { patch: any[], expectedHash: string }): Promise<PatchItemResult> {
+    async patchItem(key: string, patchData: { patch: any[], expectedHash: string }, options?: PatchItemOptions): Promise<PatchItemResult> {
+        const headers: Record<string, string> = {
+            'content-type': 'application/json',
+            'file-path': Buffer.from(key, 'utf-8').toString('hex')
+        }
+        if (options?.confirmDestructiveToken) {
+            headers['x-confirm-destructive-write'] = options.confirmDestructiveToken
+        }
         const da = await this.saveRequest('/api/patch', {
             method: "POST",
             body: JSON.stringify(patchData),
-            headers: {
-                'content-type': 'application/json',
-                'file-path': Buffer.from(key, 'utf-8').toString('hex')
-            }
+            headers
         })
 
         if (da.status === 409) {
@@ -932,6 +990,7 @@ export class NodeStorage{
             const rejectedByChatGuard = data.chatGuardRejected === true
                 || data.code === 'CHAT_GUARD_REJECTED'
                 || (typeof data.error === 'string' && data.error.includes('chat-internal field ops'))
+            const destructiveConfirmation = readDestructiveWriteConfirmation(data) ?? undefined
             return {
                 success: false,
                 etag: currentEtag,
@@ -939,6 +998,8 @@ export class NodeStorage{
                 canonicalFilesChanged: isCanonicalFilesChangedResponse(data),
                 externalEditMode: data.code === 'EXTERNAL_EDIT_MODE' || data.externalEditMode === true,
                 externalChangesPending: isExternalChangesPendingResponse(data),
+                emptyDatabaseRejected: isEmptyDatabaseRejectedResponse(data),
+                destructiveConfirmation,
             }
         }
         if (da.status < 200 || da.status >= 300) {

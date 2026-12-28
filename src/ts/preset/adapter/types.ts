@@ -114,6 +114,10 @@ export interface AdapterChatMessage {
     // caching consumes). The google-gemini adapter folds the LAST flagged
     // position into its single explicit-cache boundary.
     cachePoint?: boolean
+    // Prevents Anthropic/Gemini adapters from hoisting a dynamic late system
+    // block (such as cache-friendly BardWiki memory) into the top-level system
+    // field even when the global keepLaterSystemInPlace toggle is off.
+    keepInPlace?: boolean
 }
 
 // A tool the model may call. `parameters` is a JSON schema already simplified by

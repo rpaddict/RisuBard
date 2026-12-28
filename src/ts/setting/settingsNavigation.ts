@@ -64,6 +64,8 @@ export const settingsSections: SettingsNavigationSection[] = [
         items: [
             { id: 'modules', route: SettingsRoute.Module, scope: 'full' },
             { id: 'plugins', route: SettingsRoute.Plugin, scope: 'full' },
+            { id: 'global-lorebook', route: SettingsRoute.GlobalLoreBook, scope: 'full' },
+            { id: 'global-regex', route: SettingsRoute.GlobalRegex, scope: 'full' },
             { id: 'inlay-images', route: SettingsRoute.InlayImageGallery, scope: 'full' },
         ],
     },

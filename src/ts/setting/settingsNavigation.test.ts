@@ -57,14 +57,17 @@ describe('settings navigation registry', () => {
         expect(isSettingsNavigationItemActive(helpers!, SettingsRoute.RisuBardAssistantPrompt)).toBe(true)
     })
 
-    test('removes the redundant creation section from the sidebar', () => {
+    test('removes the redundant creation section while keeping global lorebook and regex reachable in extensions', () => {
         const hasCreation = settingsSections.some((section) => String(section.id) === 'creation')
         const routes = settingsSections.flatMap((section) => section.items.map((item) => item.route))
+        const extensions = settingsSections.find((section) => section.id === 'extensions')
 
         expect(hasCreation).toBe(false)
         expect(routes).not.toContain(SettingsRoute.Prompt)
-        expect(routes).not.toContain(SettingsRoute.GlobalLoreBook)
-        expect(routes).not.toContain(SettingsRoute.GlobalRegex)
+        expect(extensions?.items.map((item) => item.route)).toEqual(expect.arrayContaining([
+            SettingsRoute.GlobalLoreBook,
+            SettingsRoute.GlobalRegex,
+        ]))
     })
 
     test('exposes display, chat controls, language, sound, and hotkeys directly in experience', () => {

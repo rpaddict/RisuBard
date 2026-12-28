@@ -53,7 +53,7 @@ function successfulAnalysis({ formated }: { formated: Array<{ content: string }>
     return {
         type: 'success',
         result: JSON.stringify({
-            entries: JSON.parse(formated[0].content.split('\n').at(-1)!).targets.map(({ ref }: { ref: number }) => ({
+            entries: JSON.parse(formated.at(-1)!.content.split('\n').at(-1)!).targets.map(({ ref }: { ref: number }) => ({
                 ref, kind: 'location', activation: 'retrieve', aliases: [], tags: ['장소'], summary: '완성', links: [],
             })),
         }),
@@ -210,7 +210,7 @@ describe('BardLoreAnalysisPanel', () => {
         const onSettingsChange = vi.fn()
         requestChatData.mockImplementation(async ({ formated }) => ({
             type: 'success',
-            result: JSON.stringify({ entries: JSON.parse(formated[0].content.split('\n').at(-1)).targets.map(({ ref }: { ref: number }) => ({
+            result: JSON.stringify({ entries: JSON.parse(formated.at(-1)!.content.split('\n').at(-1)!).targets.map(({ ref }: { ref: number }) => ({
                 ref, kind: 'location', activation: 'retrieve', aliases: [], tags: ['도시'], summary: '도시의 탑', links: [],
             })) }),
         }))
@@ -235,8 +235,8 @@ describe('BardLoreAnalysisPanel', () => {
         expect(requestChatData).not.toHaveBeenCalled()
         document.body.querySelector<HTMLButtonElement>('[data-bard-lore-analyze]')!.click()
         await vi.waitFor(() => expect(requestChatData).toHaveBeenCalledTimes(2))
-        expect(JSON.parse(requestChatData.mock.calls[0][0].formated[0].content.split('\n').at(-1)).targets[0].content).toBe(long.content)
-        expect(JSON.parse(requestChatData.mock.calls[1][0].formated[0].content.split('\n').at(-1)).targets[0].content).toBe(longer.content)
+        expect(JSON.parse(requestChatData.mock.calls[0][0].formated.at(-1).content.split('\n').at(-1)).targets[0].content).toBe(long.content)
+        expect(JSON.parse(requestChatData.mock.calls[1][0].formated.at(-1).content.split('\n').at(-1)).targets[0].content).toBe(longer.content)
     })
 
     it('resizes the analysis window and both workbench splits', async () => {
@@ -425,7 +425,7 @@ describe('BardLoreAnalysisPanel', () => {
         await vi.waitFor(() => expect(document.body.querySelector('[data-bard-lore-analysis-draft="source"]')).not.toBeNull())
 
         expect(requestChatData).toHaveBeenCalledTimes(2)
-        expect(requestChatData.mock.calls[1][0].formated[0].content).toContain('missing-tags')
+        expect(requestChatData.mock.calls[1][0].formated.at(-1).content).toContain('missing-tags')
     })
 
     it('prepares an AI repair run for only the entries that fail deterministic quality checks', async () => {
@@ -888,7 +888,7 @@ describe('BardLoreAnalysisPanel', () => {
         const candidate = (ref: number) => ({ ref, kind: 'location', activation: 'retrieve', aliases: [], tags: ['장소'], summary: `완성 ${ref}`, links: [] })
         requestChatData.mockResolvedValueOnce({ type: 'success', result: '{"entries":[' + JSON.stringify(candidate(0)) + ',{"ref":1,"kind":"location"' })
             .mockImplementation(async ({ formated }) => ({ type: 'success', result: JSON.stringify({
-                entries: JSON.parse(formated[0].content.split('\n').at(-1)).targets.map(({ ref }: { ref: number }) => candidate(ref)),
+                entries: JSON.parse(formated.at(-1).content.split('\n').at(-1)).targets.map(({ ref }: { ref: number }) => candidate(ref)),
             }) }))
         const onAnalysisRunChange = vi.fn()
         mounted = mount(BardLoreAnalysisPanel, {
@@ -900,7 +900,7 @@ describe('BardLoreAnalysisPanel', () => {
         await vi.waitFor(() => expect(document.body.querySelector('[data-bard-lore-analysis-plan]')).not.toBeNull())
         document.body.querySelector<HTMLButtonElement>('[data-bard-lore-analyze]')!.click()
         await vi.waitFor(() => expect(onAnalysisRunChange.mock.calls.at(-1)?.[0]?.status).toBe('review'))
-        expect(requestChatData.mock.calls.map(([request]) => JSON.parse(request.formated[0].content.split('\n').at(-1)).targets.map(({ ref }: { ref: number }) => ref)))
+        expect(requestChatData.mock.calls.map(([request]) => JSON.parse(request.formated.at(-1).content.split('\n').at(-1)).targets.map(({ ref }: { ref: number }) => ref)))
             .toEqual([[0, 1, 2], [1], [2]])
         expect(onAnalysisRunChange.mock.calls.at(-1)?.[0].batches.map(({ status }: { status: string }) => status)).toEqual(['complete', 'complete', 'complete'])
     })
@@ -908,7 +908,7 @@ describe('BardLoreAnalysisPanel', () => {
     it('replans a saved failed batch with current settings before retrying', async () => {
         const targets = [source, { ...structuredClone(source), id: 'second' }]
         requestChatData.mockImplementation(async ({ formated }) => ({ type: 'success', result: JSON.stringify({
-            entries: JSON.parse(formated[0].content.split('\n').at(-1)).targets.map(({ ref }: { ref: number }) => ({ ref, kind: 'location', activation: 'retrieve', aliases: [], tags: ['장소'], summary: '완성', links: [] })),
+            entries: JSON.parse(formated.at(-1).content.split('\n').at(-1)).targets.map(({ ref }: { ref: number }) => ({ ref, kind: 'location', activation: 'retrieve', aliases: [], tags: ['장소'], summary: '완성', links: [] })),
         }) }))
         const onAnalysisRunChange = vi.fn()
         mounted = mount(BardLoreAnalysisPanel, {
@@ -929,7 +929,7 @@ describe('BardLoreAnalysisPanel', () => {
         document.body.querySelector<HTMLButtonElement>('[data-bard-lore-analysis-retry]')!.click()
         await vi.waitFor(() => expect(onAnalysisRunChange.mock.calls.at(-1)?.[0]?.status).toBe('review'))
         expect(requestChatData.mock.calls.map(([request]) => request.maxTokens)).toEqual([6400, 6400])
-        expect(requestChatData.mock.calls.map(([request]) => JSON.parse(request.formated[0].content.split('\n').at(-1)).targets.length)).toEqual([1, 1])
+        expect(requestChatData.mock.calls.map(([request]) => JSON.parse(request.formated.at(-1).content.split('\n').at(-1)).targets.length)).toEqual([1, 1])
     })
 
     it('keeps recovered entries and automatically retries the remaining singleton', async () => {
@@ -993,7 +993,7 @@ describe('BardLoreAnalysisPanel', () => {
         document.body.querySelector<HTMLButtonElement>('[data-bard-lore-analyze]')!.click()
         await vi.waitFor(() => expect(requestChatData).toHaveBeenCalledTimes(2))
         expect(document.body.querySelector('[data-bard-lore-analysis-name="source"]')?.classList.contains('complete')).toBe(true)
-        const retryTargets = JSON.parse(requestChatData.mock.calls[1][0].formated[0].content.split('\n').at(-1)).targets
+        const retryTargets = JSON.parse(requestChatData.mock.calls[1][0].formated.at(-1).content.split('\n').at(-1)).targets
         expect(retryTargets.map(({ ref }: { ref: number }) => ref)).toEqual([1])
         await vi.waitFor(() => expect(document.body.querySelector('[data-bard-lore-analysis-name="second"]')?.classList.contains('complete')).toBe(true))
     })
@@ -1045,7 +1045,7 @@ describe('BardLoreAnalysisPanel', () => {
         await vi.waitFor(() => expect(requestChatData).toHaveBeenCalledTimes(2))
         await vi.waitFor(() => expect(onAnalysisRunChange.mock.calls.at(-1)?.[0]?.status).toBe('review'))
 
-        expect(requestChatData.mock.calls[1][0].formated[0].content).toContain('ordinary atomic entry')
+        expect(requestChatData.mock.calls[1][0].formated.at(-1).content).toContain('ordinary atomic entry')
         expect(requestChatData.mock.calls[1][0].schema).not.toContain('"atoms"')
         expect(requestChatData.mock.calls[1][0].schema.length).toBeLessThan(requestChatData.mock.calls[0][0].schema.length)
         expect(document.body.querySelector('[data-bard-lore-analysis-draft="source"]')).not.toBeNull()

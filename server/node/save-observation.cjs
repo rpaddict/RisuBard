@@ -6,7 +6,7 @@ const crypto = require('crypto');
 
 const STRING_FIELDS = new Set([
     'kind', 'trigger', 'outcome', 'operationId', 'errorStage', 'errorCode', 'errorName',
-    'strategy', 'fallbackCode',
+    'strategy', 'fallbackCode', 'mismatchPath',
 ]);
 const NUMBER_FIELDS = new Set([
     'durationMs', 'decodeMs', 'ensureChatStoreMs', 'reassembleMs', 'integrityCheckMs', 'encodeMs',

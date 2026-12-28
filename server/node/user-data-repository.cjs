@@ -27,6 +27,8 @@ const COLLECTIONS = [
     ['personas', 'personas'],
     ['loreBook', 'lorebooks'],
 ];
+const PLUGIN_STORAGE_PATH = 'settings/plugin-storage.json';
+const ROOT_SETTINGS_EXCLUDED = new Set(['characters', 'pluginCustomStorage', ...COLLECTIONS.map(([legacy]) => legacy)]);
 
 const SECRET_NAME = /(?:key|token|secret|password|credential|privateKey|clientEmail|accessToken|refresh_token)/i;
 
@@ -81,6 +83,20 @@ function jsonBytes(value) {
 const CHECKPOINT_FIELDS = new Set(['scriptstateCheckpoint', 'scriptstateSwipeCheckpoints']);
 const hasCheckpoint = message => !!message && typeof message === 'object'
     && [...CHECKPOINT_FIELDS].some(field => Object.prototype.hasOwnProperty.call(message, field));
+
+function stripHistoricalCheckpoints(messages) {
+    if (!Array.isArray(messages) || messages.length === 0) return messages;
+    let latest = messages.length - 1;
+    while (latest >= 0 && !hasCheckpoint(messages[latest])) latest -= 1;
+    if (latest <= 0) return messages;
+    let changed = false;
+    const cleaned = messages.map((message, index) => {
+        if (index === latest || !hasCheckpoint(message)) return message;
+        changed = true;
+        return without(message, CHECKPOINT_FIELDS);
+    });
+    return changed ? cleaned : messages;
+}
 
 // Chat-variable checkpoints only serve rerolling the latest response. Versions
 // before 0.9.78 kept a full copy on every response, which can push a single
@@ -250,7 +266,7 @@ function createUserDataRepository(options = {}) {
         directories.refresh();
         const relativePaths = [];
         if (directories.snapshot().characters.length) relativePaths.push(DIRECTORY_INDEX);
-        for (const relativePath of ['settings/app.json', 'secrets/credentials.json']) {
+        for (const relativePath of ['settings/app.json', 'secrets/credentials.json', PLUGIN_STORAGE_PATH]) {
             if (fs.existsSync(resolveInside(dataRoot, relativePath))) relativePaths.push(relativePath);
         }
         for (const [, directory] of COLLECTIONS) {
@@ -487,6 +503,8 @@ function createUserDataRepository(options = {}) {
             ? readCanonicalJson('settings/app.json') : {};
         const secrets = fs.existsSync(path.join(dataRoot, 'secrets', 'credentials.json'))
             ? readCanonicalJson('secrets/credentials.json') : {};
+        const pluginStorageFile = fs.existsSync(path.join(dataRoot, PLUGIN_STORAGE_PATH))
+            ? readCanonicalJson(PLUGIN_STORAGE_PATH) : null;
         const collections = {};
         const collectionValues = {};
         for (const [legacyName, directory] of COLLECTIONS) {
@@ -529,12 +547,7 @@ function createUserDataRepository(options = {}) {
                     const loaded = { ...chatMetadata, message: parseCanonicalMessages(characterId, chatId) };
                     chats.push(legacyMessagePresent ? loaded : without(loaded, new Set(['message'])));
                 }
-                chatSummaries.push({
-                    id: chatId,
-                    name: chatMetadata?.name || '',
-                    lastDate: chatMetadata?.lastDate ?? 0,
-                    legacyMessagePresent,
-                });
+                chatSummaries.push(buildSidebarChatSummary(chatMetadata, chatId, legacyMessagePresent));
             }
             if (includeDatabase) characters.push({ ...metadata, chats });
             sidebarCharacters.push({
@@ -579,7 +592,7 @@ function createUserDataRepository(options = {}) {
         if (includeDatabase) {
             const { schemaVersion: _settingsSchema, ...plainSettings } = settings;
             const { schemaVersion: _secretsSchema, ...plainSecrets } = secrets;
-            database = deepMerge(plainSettings, plainSecrets);
+            database = applyPluginStorageFile(deepMerge(plainSettings, plainSecrets), pluginStorageFile);
             for (const [legacyName] of COLLECTIONS) database[legacyName] = collectionValues[legacyName];
             database.characters = characters;
         }
@@ -866,6 +879,39 @@ function createUserDataRepository(options = {}) {
         for (const id of characterIds) if (active.has(id)) refreshCharacterDirectoryMapping(id);
     }
 
+    function readPluginStorageFile(readOptions = {}) {
+        const absolute = path.join(dataRoot, PLUGIN_STORAGE_PATH);
+        if (!fs.existsSync(absolute)) return null;
+        return readJson(PLUGIN_STORAGE_PATH, readOptions);
+    }
+
+    function applyPluginStorageFile(database, pluginStorageFile) {
+        if (!pluginStorageFile) return database;
+        if (pluginStorageFile.present === true) {
+            database.pluginCustomStorage = pluginStorageFile.data;
+        } else {
+            delete database.pluginCustomStorage;
+        }
+        return database;
+    }
+
+    function appendPluginStorageOperations(operations, database, { force = false } = {}) {
+        const hasIncoming = Object.prototype.hasOwnProperty.call(database, 'pluginCustomStorage')
+            && database.pluginCustomStorage !== undefined;
+        const existsOnDisk = fs.existsSync(path.join(dataRoot, PLUGIN_STORAGE_PATH));
+        if (hasIncoming && (force || !existsOnDisk)) {
+            operations.push({
+                path: PLUGIN_STORAGE_PATH,
+                data: jsonBytes({ schemaVersion: 1, present: true, data: database.pluginCustomStorage }),
+            });
+        } else if (!hasIncoming && existsOnDisk && force) {
+            operations.push({
+                path: PLUGIN_STORAGE_PATH,
+                data: jsonBytes({ schemaVersion: 1, present: false }),
+            });
+        }
+    }
+
     function importLegacyDatabase(database, importOptions = {}) {
         if (!database || typeof database !== 'object') throw new Error('Legacy database must be an object');
         const mode = importOptions.mode || 'merge';
@@ -873,10 +919,11 @@ function createUserDataRepository(options = {}) {
 
         const previousIndex = loadSidebarIndex();
 
-        const excluded = new Set(['characters', ...COLLECTIONS.map(([legacy]) => legacy)]);
-        const incoming = splitSecrets(without(database, excluded));
-        const previousSettings = fs.existsSync(path.join(dataRoot, 'settings', 'app.json')) ? readJson('settings/app.json') : {};
-        const previousSecrets = fs.existsSync(path.join(dataRoot, 'secrets', 'credentials.json')) ? readJson('secrets/credentials.json') : {};
+        const incoming = splitSecrets(without(database, ROOT_SETTINGS_EXCLUDED));
+        const previousSettingsRaw = fs.existsSync(path.join(dataRoot, 'settings', 'app.json')) ? readJson('settings/app.json') : {};
+        const previousSecretsRaw = fs.existsSync(path.join(dataRoot, 'secrets', 'credentials.json')) ? readJson('secrets/credentials.json') : {};
+        const previousSettings = without(previousSettingsRaw, new Set(['pluginCustomStorage']));
+        const previousSecrets = without(previousSecretsRaw, new Set(['pluginCustomStorage']));
         const settings = mode === 'merge' ? deepMerge(previousSettings, incoming.settings) : incoming.settings;
         const secrets = mode === 'merge' ? deepMerge(previousSecrets, incoming.secrets) : incoming.secrets;
 
@@ -884,6 +931,25 @@ function createUserDataRepository(options = {}) {
             { path: 'settings/app.json', data: jsonBytes({ schemaVersion: 1, ...settings }) },
             { path: 'secrets/credentials.json', data: jsonBytes({ schemaVersion: 1, ...secrets }) },
         ];
+        if (mode === 'merge') {
+            const existingFile = readPluginStorageFile();
+            const previousPluginStorage = existingFile
+                ? (existingFile.present === true ? existingFile.data : undefined)
+                : deepMerge(previousSettingsRaw, previousSecretsRaw).pluginCustomStorage;
+            const hasIncoming = Object.prototype.hasOwnProperty.call(database, 'pluginCustomStorage')
+                && database.pluginCustomStorage !== undefined;
+            if (hasIncoming || previousPluginStorage !== undefined) {
+                const mergedPluginStorage = hasIncoming && isPlainObject(previousPluginStorage) && isPlainObject(database.pluginCustomStorage)
+                    ? deepMerge(previousPluginStorage, database.pluginCustomStorage)
+                    : (hasIncoming ? database.pluginCustomStorage : previousPluginStorage);
+                operations.push({
+                    path: PLUGIN_STORAGE_PATH,
+                    data: jsonBytes({ schemaVersion: 1, present: true, data: mergedPluginStorage }),
+                });
+            }
+        } else {
+            appendPluginStorageOperations(operations, database, { force: true });
+        }
         const collections = {};
         for (const [legacyName, directory] of COLLECTIONS) {
             const values = Array.isArray(database[legacyName]) ? database[legacyName] : [];
@@ -946,12 +1012,11 @@ function createUserDataRepository(options = {}) {
                     path: path.join(chatDirectory, 'messages.jsonl'),
                     chunks: () => messageChunks(messages),
                 });
-                chats.push({
-                    id: chatId,
-                    name: rawChat?.name || '',
-                    lastDate: rawChat?.lastDate ?? 0,
-                    legacyMessagePresent: Object.prototype.hasOwnProperty.call(rawChat, 'message'),
-                });
+                chats.push(buildSidebarChatSummary(
+                    rawChat,
+                    chatId,
+                    Object.prototype.hasOwnProperty.call(rawChat, 'message'),
+                ));
             }
             const metadata = without(rawCharacter, new Set(['chats']));
             operations.push({
@@ -1058,19 +1123,19 @@ function createUserDataRepository(options = {}) {
         return { legacyName, files: operations.length, transaction };
     }
 
-    function syncLegacyPresetState(database) {
+    function syncLegacyPresetState(database, syncOptions = {}) {
         if (!database || typeof database !== 'object') throw new Error('Legacy database must be an object');
         if (!Array.isArray(database.botPresets)) throw new Error('Legacy collection must be an array: botPresets');
 
         const previousIndex = loadSidebarIndex();
-        const excluded = new Set(['characters', ...COLLECTIONS.map(([legacy]) => legacy)]);
-        const incoming = splitSecrets(without(database, excluded));
+        const incoming = splitSecrets(without(database, ROOT_SETTINGS_EXCLUDED));
         const values = database.botPresets;
         const incomingIds = [];
         const operations = [
             { path: 'settings/app.json', data: jsonBytes({ schemaVersion: 1, ...incoming.settings }) },
             { path: 'secrets/credentials.json', data: jsonBytes({ schemaVersion: 1, ...incoming.secrets }) },
         ];
+        appendPluginStorageOperations(operations, database, { force: syncOptions?.includePluginStorage === true });
         for (const item of values) {
             const id = stableId(item?.id, 'preset');
             incomingIds.push(id);
@@ -1095,6 +1160,24 @@ function createUserDataRepository(options = {}) {
                 moveToTrash(dataRoot, relativePath);
             }
         }
+        return { files: operations.length, transaction };
+    }
+
+    function syncLegacyPluginStorage(database) {
+        if (!database || typeof database !== 'object') throw new Error('Legacy database must be an object');
+        const operations = [];
+        const hadDedicatedFile = fs.existsSync(path.join(dataRoot, PLUGIN_STORAGE_PATH));
+        appendPluginStorageOperations(operations, database, { force: true });
+        // If migrating from an older root where pluginCustomStorage lived inside
+        // settings/app.json or secrets/credentials.json, strip it there atomically.
+        if (!hadDedicatedFile) {
+            const incoming = splitSecrets(without(database, ROOT_SETTINGS_EXCLUDED));
+            operations.push(
+                { path: 'settings/app.json', data: jsonBytes({ schemaVersion: 1, ...incoming.settings }) },
+                { path: 'secrets/credentials.json', data: jsonBytes({ schemaVersion: 1, ...incoming.secrets }) },
+            );
+        }
+        const transaction = commitTransaction(dataRoot, operations);
         return { files: operations.length, transaction };
     }
 
@@ -1144,11 +1227,14 @@ function createUserDataRepository(options = {}) {
 
         const operations = [];
         if (scope.includeRootSettings) {
-            const incoming = splitSecrets(without(database, new Set(['characters', ...COLLECTIONS.map(([legacy]) => legacy)])));
+            const incoming = splitSecrets(without(database, ROOT_SETTINGS_EXCLUDED));
             operations.push(
                 { path: 'settings/app.json', data: jsonBytes({ schemaVersion: 1, ...incoming.settings }) },
                 { path: 'secrets/credentials.json', data: jsonBytes({ schemaVersion: 1, ...incoming.secrets }) },
             );
+            appendPluginStorageOperations(operations, database, { force: scope.includePluginStorage === true });
+        } else if (scope.includePluginStorage) {
+            appendPluginStorageOperations(operations, database, { force: true });
         }
         const sidebar = { ...previousIndex, updatedAt: Date.now(), characters: previousIndex.characters.map(character => ({ ...character, chats: [...character.chats] })) };
         for (const rawId of dirtyCharacters) {
@@ -1162,9 +1248,7 @@ function createUserDataRepository(options = {}) {
                 { path: chatMetadataPath(character.id, id), data: jsonBytes(without(chat, new Set(['message']))) },
                 { path: messagesPath(character.id, id), chunks: () => messageChunks(chat.message) },
             );
-            sidebar.characters[character.index].chats[index] = {
-                id, name: chat.name || '', lastDate: chat.lastDate ?? 0, legacyMessagePresent: true,
-            };
+            sidebar.characters[character.index].chats[index] = buildSidebarChatSummary(chat, id, true);
         }
         operations.push({ path: 'index/sidebar.json', data: jsonBytes(sidebar) });
         const transaction = commitTransaction(dataRoot, operations);
@@ -1180,10 +1264,11 @@ function createUserDataRepository(options = {}) {
         const readOptions = { acceptExternalChanges: exportOptions.acceptExternalChanges === true };
         const settings = fs.existsSync(path.join(dataRoot, 'settings', 'app.json')) ? readJson('settings/app.json', readOptions) : {};
         const secrets = fs.existsSync(path.join(dataRoot, 'secrets', 'credentials.json')) ? readJson('secrets/credentials.json', readOptions) : {};
+        const pluginStorageFile = readPluginStorageFile(readOptions);
         const { schemaVersion: _settingsSchema, ...plainSettings } = settings;
         const { schemaVersion: _secretsSchema, ...plainSecrets } = secrets;
         const index = loadSidebarIndex(readOptions);
-        const database = deepMerge(plainSettings, plainSecrets);
+        const database = applyPluginStorageFile(deepMerge(plainSettings, plainSecrets), pluginStorageFile);
         for (const [legacyName, directory] of COLLECTIONS) {
             database[legacyName] = loadCollection(directory, index.collections?.[legacyName], readOptions);
         }
@@ -1204,14 +1289,65 @@ function createUserDataRepository(options = {}) {
         return database;
     }
 
+    const SIDEBAR_CHAT_STUB_FIELDS = ['lastDate', 'folderId', 'modules', 'bindedPersona', 'thumbnailEmoji'];
+
+    function buildSidebarChatSummary(chat, id, legacyMessagePresent) {
+        const hasLastDate = Boolean(chat && typeof chat === 'object' && 'lastDate' in chat);
+        const summary = {
+            id,
+            name: chat?.name || '',
+            lastDate: chat?.lastDate ?? 0,
+            lastDatePresent: hasLastDate,
+            legacyMessagePresent,
+            stubFieldsPresent: Boolean(chat?.id),
+        };
+        if (chat && typeof chat === 'object') {
+            for (const field of ['folderId', 'modules', 'bindedPersona', 'thumbnailEmoji']) {
+                if (field in chat) summary[field] = chat[field];
+            }
+        }
+        return summary;
+    }
+
     function loadStartupDatabase() {
+        const index = loadSidebarIndex();
+        const canUseSidebarStubs = index.characters.every((summary) =>
+            Array.isArray(summary.chats)
+            && summary.chats.every((chat) => chat && chat.stubFieldsPresent === true && Boolean(chat.id)));
+        if (canUseSidebarStubs) {
+            const settings = fs.existsSync(path.join(dataRoot, 'settings', 'app.json')) ? readJson('settings/app.json') : {};
+            const secrets = fs.existsSync(path.join(dataRoot, 'secrets', 'credentials.json')) ? readJson('secrets/credentials.json') : {};
+            const pluginStorageFile = readPluginStorageFile();
+            const { schemaVersion: _settingsSchema, ...plainSettings } = settings;
+            const { schemaVersion: _secretsSchema, ...plainSecrets } = secrets;
+            const database = applyPluginStorageFile(deepMerge(plainSettings, plainSecrets), pluginStorageFile);
+            for (const [legacyName, directory] of COLLECTIONS) {
+                database[legacyName] = loadCollection(directory, index.collections?.[legacyName]);
+            }
+            database.characters = index.characters.map((summary) => {
+                const character = loadCharacter(summary.id);
+                if (!character.chaId || character.coldstorage) throw new Error('Legacy migration required');
+                return {
+                    ...character,
+                    chats: summary.chats.map((chat) => {
+                        const stub = { id: chat.id, name: chat.name ?? '', _stub: true };
+                        if (chat.lastDatePresent === true) stub.lastDate = chat.lastDate;
+                        for (const field of ['folderId', 'modules', 'bindedPersona', 'thumbnailEmoji']) {
+                            if (field in chat) stub[field] = chat[field];
+                        }
+                        return stub;
+                    }),
+                };
+            });
+            return database;
+        }
         const database = exportLegacyDatabase({ metadataOnly: true });
         for (const character of database.characters) {
             if (!character.chaId || character.coldstorage) throw new Error('Legacy migration required');
             character.chats = character.chats.map(chat => {
                 if (!chat.id) throw new Error('Legacy chat ID migration required');
                 const stub = { id: chat.id, name: chat.name ?? '', _stub: true };
-                for (const field of ['lastDate', 'folderId', 'modules', 'bindedPersona', 'thumbnailEmoji']) {
+                for (const field of SIDEBAR_CHAT_STUB_FIELDS) {
                     if (field in chat) stub[field] = chat[field];
                 }
                 return stub;
@@ -1332,9 +1468,18 @@ function createUserDataRepository(options = {}) {
         refreshCharacterDirectoryMapping,
         rollbackCharacterDirectoryMapping,
         syncLegacyPresetState,
+        syncLegacyPluginStorage,
         syncLegacyChatState,
         syncLegacyCollection,
     };
 }
 
-module.exports = { createUserDataRepository, stableId, splitSecrets, COLLECTIONS };
+module.exports = {
+    createUserDataRepository,
+    stableId,
+    splitSecrets,
+    COLLECTIONS,
+    PLUGIN_STORAGE_PATH,
+    ROOT_SETTINGS_EXCLUDED,
+    stripHistoricalCheckpoints,
+};

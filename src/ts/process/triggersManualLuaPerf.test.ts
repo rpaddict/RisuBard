@@ -100,9 +100,9 @@ describe('manual Lua trigger engine sharing and redraw deduplication', () => {
         expect(state.runScriptedCalls).toHaveLength(3)
         expect(state.runScriptedCalls.map(c => c.arg.mode)).toEqual(['et7CG', 'et7NPC', 'et7T'])
         expect(state.runScriptedCalls.map(c => c.arg.engineKey)).toEqual([
-            'manual:char:0',
-            'manual:char:0',
-            'manual:char:0',
+            'action:char:0',
+            'action:char:0',
+            'action:char:0',
         ])
     })
 

@@ -9,10 +9,15 @@ import type { AdapterChatMessage } from './types'
  * a later one stays where the preset put it, sent as a user turn like the
  * classic request path does.
  */
-export function inlineLaterSystemMessages(messages: AdapterChatMessage[]): AdapterChatMessage[] {
+export function inlineLaterSystemMessages(
+    messages: AdapterChatMessage[],
+    inlineAll = true,
+): AdapterChatMessage[] {
     const firstChat = messages.findIndex((message) => message.role !== 'system')
     if (firstChat < 0) return messages
-    return messages.map((message, index) => index > firstChat && message.role === 'system'
+    return messages.map((message, index) => index > firstChat
+        && message.role === 'system'
+        && (inlineAll || message.keepInPlace === true)
         ? { ...message, role: 'user', content: `System: ${message.content}` }
         : message)
 }

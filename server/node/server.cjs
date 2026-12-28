@@ -59,6 +59,11 @@ const { createProjectionRevisionStore } = require('./projection-revision-store.c
 const { createDirectWriteTracker } = require('./direct-write-tracker.cjs');
 const { writeCanonicalProjection } = require('./canonical-projection-writer.cjs');
 const { reclaimDeletedCharacterAssets } = require('./deleted-character-assets.cjs');
+const {
+    summarizeExistingData,
+    evaluateDatabaseWrite,
+    createDestructiveWriteConfirmations,
+} = require('./database-write-guard.cjs');
 const importProgress = require('./import-progress.cjs');
 const { reportImportProgress } = importProgress;
 const { kvDelManyAndCollect } = require('./db.cjs');
@@ -92,6 +97,68 @@ const { classifyProxyError, createProxyErrorLogThrottle } = require('./proxy-err
 // Install process-level error handlers before any other init so early crashes get logged.
 installProcessHandlers();
 const directWriteTracker = createDirectWriteTracker();
+const destructiveWriteConfirmations = createDestructiveWriteConfirmations();
+
+function safeLoadSidebarIndexForGuard() {
+    try {
+        return userDataRepository.loadSidebarIndex();
+    } catch {
+        return null;
+    }
+}
+
+function getExistingDatabaseSummaryForGuard(cachedDatabase = dbCache[DB_HEX_KEY]) {
+    const sidebarIndex = safeLoadSidebarIndexForGuard();
+    const hasSidebarFile = existsSync(path.join(savePath, 'index', 'sidebar.json'));
+    const hasCompatibilityBlob = Boolean(dbEtag)
+        || Boolean(cachedDatabase)
+        || hasSidebarFile
+        || (!hasSidebarFile && kvSize('database/database.bin') > 0);
+    return summarizeExistingData({
+        dataRoot: savePath,
+        sidebarIndex,
+        cachedDatabase,
+        hasCompatibilityBlob,
+    });
+}
+
+function sendDatabaseWriteGuardRejection(res, verdict, currentEtag) {
+    if (verdict.code === 'DESTRUCTIVE_WRITE_CONFIRMATION_REQUIRED') {
+        const confirmationToken = destructiveWriteConfirmations.issue(verdict.digest);
+        logger.warn(`[WriteGuard] Blocked destructive database change pending user confirmation (${verdict.reasons.join(', ')})`, {
+            before: verdict.before,
+            after: verdict.after,
+        });
+        res.status(409).send({
+            error: verdict.error,
+            code: verdict.code,
+            destructiveWriteConfirmation: true,
+            confirmationToken,
+            destructiveChange: {
+                reasons: verdict.reasons,
+                before: verdict.before,
+                after: verdict.after,
+            },
+            currentEtag: currentEtag ?? dbEtag ?? undefined,
+        });
+        return;
+    }
+    logger.warn(`[WriteGuard] Blocked unsafe database write (${verdict.code})`);
+    res.status(409).send({
+        error: verdict.error,
+        code: verdict.code,
+        emptyDatabaseRejected: verdict.code === 'EMPTY_DATABASE_REJECTED',
+        databaseAlreadyExists: verdict.code === 'DATABASE_ALREADY_EXISTS',
+        ...(verdict.before ? {
+            destructiveChange: {
+                reasons: verdict.reasons,
+                before: verdict.before,
+                after: verdict.after,
+            },
+        } : {}),
+        currentEtag: currentEtag ?? dbEtag ?? undefined,
+    });
+}
 
 // Node.js version check
 const [nodeMajor] = process.version.slice(1).split('.').map(Number);
@@ -952,7 +1019,7 @@ async function persistDbCacheWithChats(filePath, decodedKey, trigger = 'unknown'
         const deferCompatibility = decodedKey === 'database/database.bin'
             && (observationContext.deferCompatibility === true || (['chat-debounce', 'patch-debounce'].includes(trigger)
             && (observationContext.directCollection?.kind === 'chatState'
-                || ['botPresets', 'botPresetState'].includes(observationContext.directCollection))))
+                || ['botPresets', 'botPresetState', 'botPresetStateWithPluginStorage', 'pluginStorage'].includes(observationContext.directCollection))))
             && canonicalProjectionReady && compatibilityCache.canDefer();
         if (!deferCompatibility) {
             errorStage = 'encode';
@@ -1169,11 +1236,25 @@ function preserveLiveFileRecovery(record) {
     return liveFileRecovery.save(record);
 }
 function persistCanonicalProjection(databaseObject, observationContext = {}) {
+    // Final invariant at the canonical disk boundary: an incomplete/empty global
+    // object (missing `characters` array) may never overwrite existing canonical data.
+    if (!Array.isArray(databaseObject?.characters)) {
+        const existing = safeLoadSidebarIndexForGuard();
+        if (existing && (
+            (Array.isArray(existing.characters) && existing.characters.length > 0)
+            || Object.values(existing.collections || {}).some(list => Array.isArray(list) && list.length > 0)
+        )) {
+            const error = new Error('Refused to overwrite existing canonical data with an incomplete or empty database object');
+            error.code = 'EMPTY_DATABASE_REJECTED';
+            throw error;
+        }
+    }
     const startedAt = performance.now()
     const operationId = observationContext.operationId || nodeCrypto.randomUUID()
     const trigger = observationContext.trigger || 'unspecified'
     let strategy = observationContext.directCollection?.kind === 'chatState' ? 'chat-direct'
-        : ['botPresets', 'botPresetState'].includes(observationContext.directCollection) ? 'bot-presets-direct' : 'full-sync'
+        : observationContext.directCollection === 'pluginStorage' ? 'plugin-storage-direct'
+        : ['botPresets', 'botPresetState', 'botPresetStateWithPluginStorage'].includes(observationContext.directCollection) ? 'bot-presets-direct' : 'full-sync'
     let fallbackUsed = false
     let fallbackCode
     let errorStage = 'external-change-check'
@@ -4302,13 +4383,28 @@ async function prepareDatabaseRead(filePath, key, options = {}) {
     // Writes still hydrate the complete chat store before any reassembly.
     if (canonicalProjectionReady && isRemoteMigrationDone()) {
         try {
+            const revision = typeof userDataRepository.getProjectionRevision === 'function'
+                ? userDataRepository.getProjectionRevision()
+                : null;
+            const cachedStartup = prepareDatabaseRead._cache;
+            if (revision && cachedStartup
+                && cachedStartup.filePath === filePath
+                && cachedStartup.revision === revision) {
+                dbCache[filePath] = cachedStartup.stripped;
+                dbEtag = cachedStartup.etag;
+                return { value: cachedStartup.value, etag: cachedStartup.etag };
+            }
             const stripped = normalizeJSON(userDataRepository.loadStartupDatabase());
             if (normalizeOrphanFolderIds(stripped)) throw new Error('Legacy folder migration required');
             dbCache[filePath] = stripped;
             const value = encodeRisuSaveLegacyBuffer(stripped);
             dbEtag = computeBufferEtag(value);
+            if (revision) {
+                prepareDatabaseRead._cache = { filePath, revision, stripped, value, etag: dbEtag };
+            }
             return { value, etag: dbEtag };
         } catch (error) {
+            prepareDatabaseRead._cache = null;
             logger.warn('[Read] Canonical startup read unavailable; using compatibility reader', error?.code || error?.name);
         }
     }
@@ -4379,7 +4475,9 @@ app.get('/api/read', async (req, res, next) => {
         } else {
             value = await readStorageItemPayload(key);
         }
+        res.setHeader('Cache-Control', 'no-store');
         if(value === null){
+            res.setHeader('x-storage-missing', '1');
             res.send();
         } else {
             // Strip chat payloads from database.bin — client gets stubs only
@@ -4394,7 +4492,10 @@ app.get('/api/read', async (req, res, next) => {
                 }
             }
             if (value.length > 0) {
-                res.setHeader('x-item-etag', computeBufferEtag(Buffer.from(value)));
+                const itemEtag = key === 'database/database.bin' && prepared?.etag
+                    ? prepared.etag
+                    : computeBufferEtag(Buffer.from(value));
+                res.setHeader('x-item-etag', itemEtag);
             }
             res.setHeader('Content-Type', 'application/octet-stream');
             res.send(value);
@@ -4868,6 +4969,19 @@ app.post('/api/write', async (req, res, next) => {
                     sendCanonicalProjectionConflict(res, adopted);
                     return;
                 }
+
+                if (req.headers['x-create-only'] === '1') {
+                    const existing = getExistingDatabaseSummaryForGuard();
+                    const createVerdict = evaluateDatabaseWrite({
+                        existing,
+                        incomingDb: {},
+                        createOnly: true,
+                    });
+                    if (!createVerdict.allowed) {
+                        sendDatabaseWriteGuardRejection(res, createVerdict, dbEtag);
+                        return;
+                    }
+                }
             }
 
             const ifMatch = req.headers['x-if-match'];
@@ -4929,6 +5043,31 @@ app.post('/api/write', async (req, res, next) => {
                     let phaseStartedAt = performance.now();
                     const incomingDb = await decodeRisuSave(fileContent);
                     metrics.decodeMs = elapsedMs(phaseStartedAt);
+
+                    const existingSummary = getExistingDatabaseSummaryForGuard();
+                    const createOnly = req.headers['x-create-only'] === '1';
+                    const confirmToken = typeof req.headers['x-confirm-destructive-write'] === 'string'
+                        ? req.headers['x-confirm-destructive-write'].trim()
+                        : '';
+                    const preGuard = evaluateDatabaseWrite({
+                        existing: existingSummary,
+                        incomingDb,
+                        createOnly,
+                    });
+                    if (!preGuard.allowed) {
+                        const confirmed = preGuard.requiresConfirmation
+                            && destructiveWriteConfirmations.consume(confirmToken, preGuard.digest);
+                        if (!confirmed) {
+                            saveObservation.record({
+                                kind: 'compatibility-persist', trigger: 'full-write', outcome: 'blocked',
+                                operationId, errorStage: 'write-guard', errorCode: preGuard.code,
+                                durationMs: elapsedMs(startedAt), overlappingPersists, ...metrics,
+                            });
+                            sendDatabaseWriteGuardRejection(res, preGuard, dbEtag);
+                            return;
+                        }
+                    }
+
                     errorStage = 'ensure-chat-store';
                     phaseStartedAt = performance.now();
                     await ensureChatStore();
@@ -5197,6 +5336,31 @@ app.post('/api/patch', async (req, res, next) => {
                 directWriteTracker.clear(filePath);
                 throw patchErr;
             }
+
+            if (decodedKey === 'database/database.bin') {
+                const existingSummary = getExistingDatabaseSummaryForGuard(dbCache[filePath]);
+                const guardVerdict = evaluateDatabaseWrite({
+                    existing: existingSummary,
+                    incomingDb: snapshot,
+                });
+                if (!guardVerdict.allowed) {
+                    const confirmToken = typeof req.headers['x-confirm-destructive-write'] === 'string'
+                        ? req.headers['x-confirm-destructive-write'].trim()
+                        : '';
+                    const confirmed = guardVerdict.requiresConfirmation
+                        && destructiveWriteConfirmations.consume(confirmToken, guardVerdict.digest);
+                    if (!confirmed) {
+                        let currentEtag;
+                        try {
+                            currentEtag = computeBufferEtag(encodeRisuSaveLegacyBuffer(dbCache[filePath]));
+                            dbEtag = currentEtag;
+                        } catch {}
+                        sendDatabaseWriteGuardRejection(res, guardVerdict, currentEtag);
+                        return;
+                    }
+                }
+            }
+
             dbCache[filePath] = snapshot;
             if (decodedKey === 'database/database.bin') forgetListedChatPosts(snapshot);
             if (decodedKey === 'database/database.bin') liveFilesPendingWrites = true;

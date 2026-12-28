@@ -46,7 +46,9 @@ export class WikiEmbeddingRuntime<Settings extends { enabled: boolean }> {
         if (!entry) return
         if (entry.running) { entry.pending = true; return }
         entry.running = true
-        this.setStatus('preparing')
+        if (!entry.index.ready || entry.index.buildFailed) {
+            this.setStatus('preparing')
+        }
         void (async () => {
             do {
                 entry.pending = false

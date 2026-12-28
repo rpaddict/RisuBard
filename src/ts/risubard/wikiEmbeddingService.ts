@@ -86,14 +86,14 @@ export function activateHistoricalSourceEmbeddings(characterId: string, chatId: 
 }
 
 export function refreshHistoricalSourceEmbeddings(characterId: string, chatId: string, settings: SharedHypaEmbeddingSettings,
-    messages: readonly HistoricalSourceMessage[], ignoreOocTurns = true): void {
+    messages: readonly HistoricalSourceMessage[], ignoreOocTurns = true, excludeRecentMessages = 0): void {
     activateHistoricalSourceEmbeddings(characterId, chatId, settings)
     const entry = historicalEntry
     if (!entry) return
     try {
         const revision = ++entry.revision
         historicalSourceEmbeddingStatus.set('preparing')
-        void entry.index.refresh(messages, ignoreOocTurns).then(() => {
+        void entry.index.refresh(messages, ignoreOocTurns, excludeRecentMessages).then(() => {
             if (historicalEntry === entry && entry.revision === revision) historicalSourceEmbeddingStatus.set('ready')
         }).catch(() => {
             if (historicalEntry === entry && entry.revision === revision) historicalSourceEmbeddingStatus.set('unavailable')

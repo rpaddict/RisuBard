@@ -114,6 +114,11 @@ function truncateToTokenBudget(value: string, maximumTokens: number): string {
     const characters = Array.from(value)
     let low = 0
     let high = characters.length
+    // Narrow upper bound in one check when text is far longer than the token cap.
+    const roughHigh = Math.min(high, Math.max(64, maximumTokens * 6))
+    if (roughHigh < high && countInquiryTokens(characters.slice(0, roughHigh).join('')) > maximumTokens) {
+        high = roughHigh
+    }
     while (low < high) {
         const middle = Math.ceil((low + high) / 2)
         if (countInquiryTokens(characters.slice(0, middle).join(''))
@@ -132,6 +137,11 @@ function selectTokenBoundedExcerpt(
     let low = 0
     let high = input.content.length
     let selected = ''
+    const roughHigh = Math.min(high, Math.max(64, maximumTokens * 6))
+    if (roughHigh < high) {
+        const probe = selectMarkdownExcerpt({ ...input, maximumCharacters: roughHigh })
+        if (countInquiryTokens(probe) > maximumTokens) high = roughHigh
+    }
     while (low < high) {
         const middle = Math.ceil((low + high) / 2)
         const excerpt = selectMarkdownExcerpt({ ...input, maximumCharacters: middle })
@@ -1225,7 +1235,7 @@ export function inquireMarkdownDocuments(
     const pageTokenCap = wikiPageTokenCap(tokenBudget, optionalCanonCount > 0 ? optionalCanonCount : undefined)
     let ledgers: Map<string, LedgerEntryWithHistory[]> | undefined
     const canonicalLedgers = () => ledgers ??= buildCanonicalLedgers(eligibleDocuments, sequences, storyOrders)
-    const prepared = [
+    const rawCandidates = [
         ...(input.contextSelection === 'auto' ? [] : requiredDocuments).map((document) => ({
             document,
             score: 100,
@@ -1235,7 +1245,19 @@ export function inquireMarkdownDocuments(
             recencyBonus: 0,
         })),
         ...automatic,
-    ].map((candidate) => {
+    ]
+    type RawCandidate = (typeof rawCandidates)[number]
+    type PreparedCandidate = RawCandidate & {
+        ledgerEntries: LedgerEntryWithHistory[] | undefined
+        content: string
+        tokens: number
+        heading?: string
+        headingTokens?: number
+    }
+    const preparedCache = new Map<string, PreparedCandidate>()
+    const prepareCandidate = (candidate: RawCandidate): PreparedCandidate => {
+        const cached = preparedCache.get(candidate.document.id)
+        if (cached) return cached
         // Each optional page gets a share of the page lane, so a long card cannot
         // keep every other named character out; events and pinned pages keep the per-source cap.
         const sourceBudget = candidate.document.type === 'event' || requiredIds.has(candidate.document.id)
@@ -1310,16 +1332,18 @@ export function inquireMarkdownDocuments(
         const heading = candidate.document.type === 'event'
             ? [...labels, `## ${candidate.document.title}`, '[Summary omitted: the original text of this scene follows]'].join('\n')
             : undefined
-        return {
+        const result: PreparedCandidate = {
             ...candidate,
             ledgerEntries,
             content: boundedContent,
             tokens: countInquiryTokens(boundedContent),
             ...(heading ? { heading, headingTokens: countInquiryTokens(heading) } : {}),
         }
-    })
+        preparedCache.set(candidate.document.id, result)
+        return result
+    }
     const selectedMapTokenBudget = tokenBudget.target
-    const selected: typeof prepared = []
+    const selected: PreparedCandidate[] = []
     const selectedIds = new Set<string>()
     // The flow is structural context, not a relevance pick; it never takes more than a quarter of the cap.
     const recentFlow = input.timeline
@@ -1361,12 +1385,13 @@ export function inquireMarkdownDocuments(
     let selectedMapCount = 0
     let selectedEventLaneTokens = 0
     let selectedEventTokens = 0
-    for (const candidate of prepared.filter((item) =>
-        requiredIds.has(item.document.id))) {
+    for (const raw of rawCandidates) {
+        if (!requiredIds.has(raw.document.id)) continue
+        if (selected.length >= MAX_SELECTED_DOCUMENTS) break
+        const candidate = prepareCandidate(raw)
         // Outside the dedicated required read these are strong preferences:
         // keep whatever fits instead of failing analysis or plugin lookups.
-        if (selected.length >= MAX_SELECTED_DOCUMENTS
-            || selectedTokens + candidate.tokens > tokenBudget.maximum) continue
+        if (selectedTokens + candidate.tokens > tokenBudget.maximum) continue
         selected.push(candidate)
         selectedIds.add(candidate.document.id)
         selectedTokens += candidate.tokens
@@ -1380,7 +1405,7 @@ export function inquireMarkdownDocuments(
         }
     }
     const buildCompactCanonCard = (
-        candidate: (typeof prepared)[number],
+        candidate: PreparedCandidate,
         budget: number,
     ): string | undefined => {
         const capped = Math.min(COMPACT_CANON_MAX_TOKENS, budget)
@@ -1415,7 +1440,7 @@ export function inquireMarkdownDocuments(
         return compactText.trim().length > header.length ? compactText : undefined
     }
     const addOptionalIfFits = (
-        candidate: (typeof prepared)[number],
+        candidate: PreparedCandidate,
         lane: 'map' | 'event',
         allowTrim = false,
     ) => {
@@ -1477,7 +1502,7 @@ export function inquireMarkdownDocuments(
     }
     // Events in the order they should be read: the strongest match first.
     const eventCandidates = currentStateIntent
-        ? prepared
+        ? rawCandidates
             .filter((item) => !requiredIds.has(item.document.id)
                 && item.document.type === 'event' && (item.recencyBonus ?? 0) > 0)
             // "Where are we now" is answered by what just happened, so the newest
@@ -1486,7 +1511,7 @@ export function inquireMarkdownDocuments(
                 || right.score - left.score
                 || left.document.id.localeCompare(right.document.id))
             .slice(0, RECENT_EVENT_GUARANTEE)
-        : prepared.filter((item) =>
+        : rawCandidates.filter((item) =>
             !requiredIds.has(item.document.id)
             && item.document.type === 'event'
             && !isRecencyOnly(item))
@@ -1556,11 +1581,14 @@ export function inquireMarkdownDocuments(
             .find((candidate) => candidate.document.sourceMessageIds.includes(match.messageId))?.document.title))
     }
     const ranked = rankedSources.length > 0
-    for (const candidate of prepared.filter((item) =>
+    for (const raw of rawCandidates.filter((item) =>
         !requiredIds.has(item.document.id)
         && item.document.type !== 'event'
     ).slice(0, MAX_MAP_ANCHORS_BEFORE_EVENTS)) {
-        addOptionalIfFits(candidate, 'map')
+        if (selected.length >= optionalDocumentLimit
+            || selectedTokens >= tokenBudget.maximum
+            || selectedMapTokens >= selectedMapTokenBudget) break
+        addOptionalIfFits(prepareCandidate(raw), 'map')
     }
     // The best historical match goes first even when no event summary routes it:
     // a summary can leave out the very detail asked about, and routed scenes
@@ -1576,7 +1604,11 @@ export function inquireMarkdownDocuments(
     // Evidence is read scene by scene: an event and then its original text, so
     // the best-matching scene arrives whole before weaker summaries use the room.
     // Pages never give way here; their own lane is the target budget.
-    for (const candidate of eventCandidates) {
+    for (const raw of eventCandidates) {
+        if (selected.length >= optionalDocumentLimit
+            || selectedTokens >= tokenBudget.maximum
+            || selectedEventLaneTokens >= tokenBudget.events) break
+        const candidate = prepareCandidate(raw)
         const newSourceIds = candidate.document.sourceMessageIds
             .filter((messageId) => !selectedEventSources.has(messageId))
         for (const messageId of newSourceIds) {
@@ -1645,11 +1677,13 @@ export function inquireMarkdownDocuments(
     // An unrouted lead only reserved its room early; scenes read in their own order before it.
     const leading = selectedSourceMatches.findIndex((source) => source.messageId === leadingSource?.messageId)
     if (leading >= 0 && leadingEventTitle === undefined) selectedSourceMatches.push(...selectedSourceMatches.splice(leading, 1))
-    for (const candidate of prepared) {
-        if (!requiredIds.has(candidate.document.id)
-            && candidate.document.type !== 'event') {
-            addOptionalIfFits(candidate, 'map', true)
-        }
+    for (const raw of rawCandidates) {
+        if (requiredIds.has(raw.document.id) || raw.document.type === 'event') continue
+        if (selectedIds.has(raw.document.id)) continue
+        if (selected.length >= optionalDocumentLimit) break
+        const room = Math.min(tokenBudget.maximum - selectedTokens, selectedMapTokenBudget - selectedMapTokens)
+        if (room < COMPACT_CANON_MIN_TOKENS) break
+        addOptionalIfFits(prepareCandidate(raw), 'map', true)
     }
 
     const openThreadHintText = input.preferredOpenThread?.trim()
@@ -1664,15 +1698,19 @@ export function inquireMarkdownDocuments(
 
     const exposeFirstPassCandidates = input.rankedDocumentIds === undefined && input.preferredOpenThread === undefined
     const documentCandidates = exposeFirstPassCandidates
-        ? prepared
+        ? rawCandidates
             .filter((candidate) => !requiredIds.has(candidate.document.id))
             .slice(0, 16)
-            .map((candidate) => ({
-                id: candidate.document.id,
-                type: candidate.document.type,
-                title: candidate.document.title.slice(0, 120),
-                snippet: candidate.content.replace(/\s+/gu, ' ').trim().slice(0, 240),
-            }))
+            .map((raw) => {
+                const cached = preparedCache.get(raw.document.id)
+                const snippetSource = cached ? cached.content : raw.document.content
+                return {
+                    id: raw.document.id,
+                    type: raw.document.type,
+                    title: raw.document.title.slice(0, 120),
+                    snippet: snippetSource.replace(/\s+/gu, ' ').trim().slice(0, 240),
+                }
+            })
         : []
     const openThreads = exposeFirstPassCandidates ? extractArcOpenThreads(eligibleDocuments) : []
 

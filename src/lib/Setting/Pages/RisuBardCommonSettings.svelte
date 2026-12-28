@@ -6,7 +6,8 @@
         risuBardWikiWritingItems,
     } from 'src/ts/setting/risuBardCommonSettingsData'
     import { RisuBardWikiTab } from 'src/ts/routing'
-    import { RisuBardWikiSubmenuIndex } from 'src/ts/stores.svelte'
+    import { normalizeRisuBardWikiSettingsView } from 'src/ts/risubard/wikiScalePreset'
+    import { DBState, RisuBardWikiSubmenuIndex } from 'src/ts/stores.svelte'
     import SettingPage from 'src/lib/UI/GUI/SettingPage.svelte'
     import SettingTabs from 'src/lib/UI/GUI/SettingTabs.svelte'
     import SettingRenderer from '../SettingRenderer.svelte'
@@ -15,6 +16,9 @@
     let wikiPromptFullWidth = $state(false)
     let isFullWidth = $derived(
         $RisuBardWikiSubmenuIndex === RisuBardWikiTab.Prompt && wikiPromptFullWidth,
+    )
+    let isSimpleWikiView = $derived(
+        normalizeRisuBardWikiSettingsView(DBState.db.risuBardWikiSettingsView) === 'simple',
     )
 </script>
 
@@ -43,6 +47,16 @@
             <SettingRenderer items={risuBardWikiAnalysisItems} layout="row" compact />
         {:else if $RisuBardWikiSubmenuIndex === RisuBardWikiTab.Writing}
             <SettingRenderer items={risuBardWikiWritingItems} layout="row" compact />
+            {#if isSimpleWikiView}
+                <div class="wiki-advanced-banner" data-wiki-writing-advanced-banner>
+                    <span>{language.risuBardWikiWritingHiddenHint}</span>
+                    <button
+                        type="button"
+                        class="wiki-advanced-banner-btn"
+                        onclick={() => { DBState.db.risuBardWikiSettingsView = 'advanced' }}
+                    >{language.risuBardWikiSwitchToAdvanced}</button>
+                </div>
+            {/if}
         {:else}
             <RisuBardWikiPromptSettings
                 embedded
@@ -74,5 +88,36 @@
 
     .wiki-tab-body :global(.settings-standard-group) {
         margin-bottom: 1.3rem;
+    }
+
+    .wiki-advanced-banner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: .6rem;
+        margin-top: .75rem;
+        padding: .65rem .85rem;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * .95);
+        background: var(--color-surface-raised);
+        color: var(--color-textcolor2);
+        font-size: .8rem;
+    }
+
+    .wiki-advanced-banner-btn {
+        flex-shrink: 0;
+        padding: .3rem .7rem;
+        border: 1px solid color-mix(in srgb, var(--color-primary) 55%, var(--color-darkborderc));
+        border-radius: calc(var(--risu-radius-sm) * 1.4);
+        background: color-mix(in srgb, var(--color-primary) 18%, var(--color-darkbg));
+        color: var(--color-textcolor);
+        font-size: .78rem;
+        font-weight: 600;
+        transition: background-color .15s ease;
+    }
+
+    .wiki-advanced-banner-btn:hover {
+        background: color-mix(in srgb, var(--color-primary) 30%, var(--color-darkbg));
     }
 </style>

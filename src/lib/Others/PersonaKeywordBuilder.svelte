@@ -40,6 +40,7 @@
     interface Props {
         disabled?: boolean
         hasExistingDraft?: boolean
+        coreConcept?: string
         onApplySheet: (sheet: string, mode: 'replace' | 'append', outputLang: PersonaKeywordOutputLang) => void
         onRefineWithAi: (
             sheet: string,
@@ -47,6 +48,7 @@
             refineMode: PersonaKeywordRefineMode,
             selectedCategories: PersonaKeywordCategoryId[],
         ) => void
+        onRefineModeChange?: (mode: PersonaKeywordRefineMode) => void
         onDraftStateChange?: (snapshot: PersonaKeywordBuilderUiSnapshot) => void
         topToolbar?: Snippet
         mainWorkspace?: Snippet
@@ -55,8 +57,10 @@
     let {
         disabled = false,
         hasExistingDraft = false,
+        coreConcept = $bindable(''),
         onApplySheet,
         onRefineWithAi,
+        onRefineModeChange,
         onDraftStateChange,
         topToolbar,
         mainWorkspace,
@@ -87,8 +91,16 @@
     const hiddenChipCount = $derived(Math.max(0, selectedChips.length - visibleChips.length))
     const generatedSheet = $derived(buildPersonaKeywordSheet(keywordState))
     const hasSelection = $derived(generatedSheet.length > 0)
+    const canRefineWithAi = $derived(hasSelection || coreConcept.trim().length > 0)
     const effectiveRefineMode = $derived<PersonaKeywordRefineMode>(
         hasExistingDraft ? (refineModeChoice ?? 'preserve') : 'overwrite',
+    )
+    const refineModeHint = $derived(
+        effectiveRefineMode === 'preserve'
+            ? copy.refineModePreserveHint
+            : effectiveRefineMode === 'transform'
+                ? copy.refineModeTransformHint
+                : copy.refineModeOverwriteHint,
     )
     const activeArchetypeLabel = $derived(
         PERSONA_KEYWORD_ARCHETYPES.find((a) => a.id === keywordState.activeArchetypeId)?.label[uiLang] ?? '',
@@ -119,10 +131,8 @@
             activeTab = obj.activeTab
         }
         const rawMode = obj.refineModeChoice
-        if (rawMode === 'preserve') {
-            refineModeChoice = 'preserve'
-        } else if (rawMode === 'overwrite') {
-            refineModeChoice = 'overwrite'
+        if (rawMode === 'preserve' || rawMode === 'transform' || rawMode === 'overwrite') {
+            refineModeChoice = rawMode
         } else if (rawMode === null) {
             refineModeChoice = null
         }
@@ -177,8 +187,13 @@
         onApplySheet(generatedSheet, mode, keywordState.outputLang)
     }
 
+    function selectRefineMode(mode: PersonaKeywordRefineMode) {
+        refineModeChoice = mode
+        onRefineModeChange?.(mode)
+    }
+
     function handleRefine() {
-        if (disabled || !generatedSheet) return
+        if (disabled || !canRefineWithAi) return
         onRefineWithAi(generatedSheet, keywordState.outputLang, effectiveRefineMode, selectedCategories)
     }
 
@@ -587,39 +602,59 @@
                     </div>
                 {/if}
             </div>
+
+            <!-- Custom keyword input stays docked to the left sidebar matching the active tab -->
+            <div class="kb-sidebar-footer">
+                <div class="kb-custom-row">
+                    {#if activeTab === 'appearance'}
+                        <label for="persona-keyword-custom-appearance">{copy.customAppearanceLabel}</label>
+                        <input
+                            id="persona-keyword-custom-appearance"
+                            data-skin-part="input"
+                            data-persona-keyword-custom-appearance
+                            type="text"
+                            bind:value={keywordState.customAppearance}
+                            placeholder={copy.customAppearancePlaceholder}
+                            disabled={disabled}
+                        />
+                    {:else}
+                        <label for="persona-keyword-custom-trait">{copy.customTraitLabel}</label>
+                        <input
+                            id="persona-keyword-custom-trait"
+                            data-skin-part="input"
+                            data-persona-keyword-custom-trait
+                            type="text"
+                            bind:value={keywordState.customTrait}
+                            placeholder={copy.customTraitPlaceholder}
+                            disabled={disabled}
+                        />
+                    {/if}
+                </div>
+            </div>
         {/if}
     </aside>
 
-    <!-- Right Main Workspace: minimal top toolbar + custom input & dock + AI instruction + Original/Revision -->
+    <!-- Right Main Workspace: minimal top toolbar + core concept & keyword dock + AI instruction + Original/Revision -->
     <div class="kb-main">
         {@render topToolbar?.()}
 
         <section class="kb-dock" data-persona-keyword-dock>
-            <!-- Custom input row sits right at the top of the main-side dock -->
-            <div class="kb-custom-row">
-                {#if activeTab === 'appearance'}
-                    <label for="persona-keyword-custom-appearance">{copy.customAppearanceLabel}</label>
-                    <input
-                        id="persona-keyword-custom-appearance"
-                        data-skin-part="input"
-                        data-persona-keyword-custom-appearance
-                        type="text"
-                        bind:value={keywordState.customAppearance}
-                        placeholder={copy.customAppearancePlaceholder}
-                        disabled={disabled}
-                    />
-                {:else}
-                    <label for="persona-keyword-custom-trait">{copy.customTraitLabel}</label>
-                    <input
-                        id="persona-keyword-custom-trait"
-                        data-skin-part="input"
-                        data-persona-keyword-custom-trait
-                        type="text"
-                        bind:value={keywordState.customTrait}
-                        placeholder={copy.customTraitPlaceholder}
-                        disabled={disabled}
-                    />
-                {/if}
+            <!-- Core concept & unique identity anchor -->
+            <div class="kb-concept-field">
+                <div class="kb-concept-head">
+                    <label for="persona-builder-core-concept">{copy.coreConceptLabel}</label>
+                    <span class="kb-concept-hint">{copy.coreConceptHint}</span>
+                </div>
+                <textarea
+                    id="persona-builder-core-concept"
+                    data-skin-part="input"
+                    data-persona-builder-core-concept
+                    class="kb-concept-input"
+                    rows="2"
+                    bind:value={coreConcept}
+                    placeholder={copy.coreConceptPlaceholder}
+                    disabled={disabled}
+                ></textarea>
             </div>
 
             <div class="kb-dock-selection">
@@ -657,7 +692,7 @@
                     <div class="kb-refine-mode" data-persona-keyword-refine-mode-bar>
                         <div class="kb-refine-mode-row">
                             <span class="kb-strip-label">{copy.refineModeLabel}</span>
-                            <div class="kb-segmented" role="radiogroup" aria-label={copy.refineModeLabel}>
+                            <div class="kb-segmented kb-segmented--wrap" role="radiogroup" aria-label={copy.refineModeLabel}>
                                 <button
                                     type="button"
                                     role="radio"
@@ -665,8 +700,17 @@
                                     class:active={effectiveRefineMode === 'preserve'}
                                     aria-checked={effectiveRefineMode === 'preserve'}
                                     disabled={disabled}
-                                    onclick={() => { refineModeChoice = 'preserve' }}
+                                    onclick={() => selectRefineMode('preserve')}
                                 >{copy.refineModePreserve}</button>
+                                <button
+                                    type="button"
+                                    role="radio"
+                                    data-persona-keyword-refine-mode="transform"
+                                    class:active={effectiveRefineMode === 'transform'}
+                                    aria-checked={effectiveRefineMode === 'transform'}
+                                    disabled={disabled}
+                                    onclick={() => selectRefineMode('transform')}
+                                >{copy.refineModeTransform}</button>
                                 <button
                                     type="button"
                                     role="radio"
@@ -674,13 +718,11 @@
                                     class:active={effectiveRefineMode === 'overwrite'}
                                     aria-checked={effectiveRefineMode === 'overwrite'}
                                     disabled={disabled}
-                                    onclick={() => { refineModeChoice = 'overwrite' }}
+                                    onclick={() => selectRefineMode('overwrite')}
                                 >{copy.refineModeOverwrite}</button>
                             </div>
                         </div>
-                        <p class="kb-refine-mode-hint">
-                            {effectiveRefineMode === 'preserve' ? copy.refineModePreserveHint : copy.refineModeOverwriteHint}
-                        </p>
+                        <p class="kb-refine-mode-hint">{refineModeHint}</p>
                     </div>
                 {/if}
 
@@ -703,7 +745,7 @@
                         data-persona-keyword-refine-ai
                         size="sm"
                         variant="primary"
-                        disabled={disabled || !hasSelection}
+                        disabled={disabled || !canRefineWithAi}
                         onclick={handleRefine}
                     >
                         <SparklesIcon size={14} />
@@ -893,6 +935,11 @@
         border: 1px solid var(--color-darkborderc);
         border-radius: 9999px;
         background: var(--color-surface-inset);
+    }
+
+    .kb-segmented--wrap {
+        flex-wrap: wrap;
+        border-radius: calc(var(--risu-radius-lg) * 1.15);
     }
 
     .kb-segmented button {
@@ -1141,7 +1188,14 @@
         opacity: 1;
     }
 
-    /* Right Workspace Keyword Dock */
+    /* Sidebar bottom custom keyword input */
+    .kb-sidebar-footer {
+        flex-shrink: 0;
+        padding-top: .5rem;
+        border-top: 1px solid color-mix(in srgb, var(--color-darkborderc) 75%, transparent);
+    }
+
+    /* Right Workspace Core Concept & Keyword Dock */
     .kb-dock {
         display: flex;
         flex-direction: column;
@@ -1152,27 +1206,77 @@
         background: var(--color-surface-raised);
     }
 
-    .kb-custom-row {
+    .kb-concept-field {
         display: flex;
         flex-direction: column;
         gap: .32rem;
     }
 
+    .kb-concept-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: .35rem;
+    }
+
+    .kb-concept-head label {
+        font-size: .8rem;
+        font-weight: 650;
+        color: var(--color-textcolor);
+    }
+
+    .kb-concept-hint {
+        font-size: .71rem;
+        font-weight: 550;
+        color: var(--color-textcolor2);
+    }
+
+    .kb-concept-input {
+        width: 100%;
+        min-height: 3.35rem;
+        resize: vertical;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * 1.05);
+        padding: .5rem .72rem;
+        background: var(--color-surface-inset);
+        color: var(--color-textcolor);
+        font-size: .82rem;
+        line-height: 1.48;
+        outline: none;
+        transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+
+    .kb-concept-input:focus {
+        border-color: var(--color-borderc);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-borderc) 32%, transparent);
+    }
+
+    .kb-concept-input:disabled {
+        opacity: .65;
+    }
+
+    .kb-custom-row {
+        display: flex;
+        flex-direction: column;
+        gap: .28rem;
+    }
+
     .kb-custom-row label {
-        font-size: .76rem;
+        font-size: .73rem;
         font-weight: 650;
         color: var(--color-textcolor2);
     }
 
     .kb-custom-row input {
         width: 100%;
-        min-height: 2.25rem;
+        min-height: 2.05rem;
         border: 1px solid var(--color-darkborderc);
         border-radius: 9999px;
-        padding: .35rem .85rem;
+        padding: .28rem .75rem;
         background: var(--color-surface-inset);
         color: var(--color-textcolor);
-        font-size: .8rem;
+        font-size: .78rem;
         outline: none;
         transition: border-color 140ms ease, box-shadow 140ms ease;
     }

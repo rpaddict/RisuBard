@@ -849,7 +849,10 @@ function registerRisuBardMemoryRoutes(app, options) {
         })
     }
     wikiScopeRoute('/api/risubard/memory/catalog', [], () => true,
-        (body) => options.service.loadCatalog(body.characterId, body.chatId))
+        (body) => options.service.loadCatalog(body.characterId, body.chatId, {
+            useCache: body.useCache === true,
+            includeHealth: body.includeHealth !== false,
+        }))
     wikiScopeRoute('/api/risubard/memory/wiki/documents', ['documentIds'],
         (body) => Array.isArray(body.documentIds)
             && body.documentIds.length > 0 && body.documentIds.length <= 256
