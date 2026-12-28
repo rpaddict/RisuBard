@@ -475,9 +475,13 @@ export class NodeStorage{
         const headers = new Headers(init.headers)
         headers.set('risu-auth', await this.createAuth())
         init.signal?.throwIfAborted()
-        headers.set('x-session-id', NodeStorage.sessionId)
+        // Only _doInitSession registers a writer boot. Refreshing the cookie
+        // for SSE or a download must not make a stale page look freshly loaded.
+        if (input !== '/api/session') {
+            headers.set('x-session-id', NodeStorage.sessionId)
+            if (isUserActive()) headers.set('x-user-active', '1')
+        }
         if (this.importProgressId) headers.set('x-import-id', this.importProgressId)
-        if (isUserActive()) headers.set('x-user-active', '1')
 
         const response = await fetch(input, {
             ...init,
