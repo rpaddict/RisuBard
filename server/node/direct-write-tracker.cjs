@@ -18,7 +18,6 @@ function addChat(state, characterId, chatId) {
         state.unsafe = true;
         return;
     }
-    state.characterIds.add(characterId);
     state.chats.set(JSON.stringify([characterId, chatId]), { characterId, chatId });
 }
 
@@ -110,7 +109,7 @@ function createDirectWriteTracker() {
                     ...(state.hasPluginStorage ? { includePluginStorage: true } : {}),
                 };
             }
-            if (state.characterIds.size > 0) return null;
+            if (state.chats.size > 0 || state.characterIds.size > 0) return null;
             if (!state.hasBotPresets && !state.hasRootSettings) {
                 return state.hasPluginStorage ? 'pluginStorage' : null;
             }

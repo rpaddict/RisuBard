@@ -74,6 +74,21 @@ describe('W2 chat write scope', () => {
         expect(tracker.take('db')).toEqual({ kind: 'chatState', chats: [], characterIds: ['char-1'], includeRootSettings: true })
     })
 
+    it('keeps characterIds empty for chat-only writes so large character metadata is not re-serialized', () => {
+        const tracker = createDirectWriteTracker()
+        tracker.observeChat('db', 'char-1', 'chat-1')
+        tracker.observe('db', [{ op: 'replace', path: '/characters/0/chats/1/name', value: 'Renamed' }], database)
+        expect(tracker.take('db')).toEqual({
+            kind: 'chatState',
+            chats: [
+                { characterId: 'char-1', chatId: 'chat-1' },
+                { characterId: 'char-1', chatId: 'chat-2' },
+            ],
+            characterIds: [],
+            includeRootSettings: false,
+        })
+    })
+
     it('coalesces chat bodies, companion metadata and root settings using stable IDs', () => {
         const tracker = createDirectWriteTracker()
         tracker.observeChat('db', 'char-1', 'chat-1')

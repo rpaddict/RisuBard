@@ -1142,9 +1142,10 @@ export async function ParseMarkdown(
     return trimMarkdown(data, styleTokens)
 }
 
-// LRU cache for DOMPurify + decodeStyle results.
-// Chat re-renders hit the same message text repeatedly; this avoids redundant DOM parsing.
-const trimCache = new Map<string, string>()
+// LRU cache for DOMPurify + decodeStyle results, partitioned by prefix+flags so
+// large message strings are never concatenated into new cache-key copies.
+const trimCacheBuckets = new Map<string, Map<string, string>>()
+let trimCacheTotalEntries = 0
 const TRIM_CACHE_MAX = 200
 const trimSanitizeConfig = {
     ADD_TAGS: ["iframe", "style", "risu-style", "x-em", 'annotation', 'semantics', 'mrow', 'mi', 'mo', 'mn', 'msup', 'msub', 'mfrac', 'msqrt'],
@@ -1184,9 +1185,10 @@ export function trimMarkdown(
     sanitizeConfig: typeof trimSanitizeConfig = trimSanitizeConfig,
     cachePrefix = 'msg|'
 ){
-    // Include hideAllImages in cache key — DOMPurify hook rewrites <img> based on this flag
-    const cacheKey = cachePrefix + (DBState.db?.hideAllImages ? '1|' : '0|') + (DBState.db?.returnCSSError ? '1|' : '0|') + data
-    let cached = trimCache.get(cacheKey)
+    // Include hideAllImages in bucket key — DOMPurify hook rewrites <img> based on this flag
+    const bucketKey = cachePrefix + (DBState.db?.hideAllImages ? '1|' : '0|') + (DBState.db?.returnCSSError ? '1|' : '0|')
+    let bucket = trimCacheBuckets.get(bucketKey)
+    let cached = bucket?.get(data)
     if (cached !== undefined) return cached
     if(data.includes('<risu-style')){
         const sanitized = DOMPurify.sanitize(data, {
@@ -1209,12 +1211,23 @@ export function trimMarkdown(
     else{
         cached = DOMPurify.sanitize(data, sanitizeConfig)
     }
-    if (trimCache.size >= TRIM_CACHE_MAX) {
-        // evict oldest entry
-        const firstKey = trimCache.keys().next().value
-        if (firstKey !== undefined) trimCache.delete(firstKey)
+    if (trimCacheTotalEntries >= TRIM_CACHE_MAX) {
+        for (const [oldBucketKey, oldBucket] of trimCacheBuckets) {
+            const firstKey = oldBucket.keys().next().value
+            if (firstKey !== undefined) {
+                oldBucket.delete(firstKey)
+                trimCacheTotalEntries -= 1
+                if (oldBucket.size === 0) trimCacheBuckets.delete(oldBucketKey)
+                break
+            }
+        }
     }
-    trimCache.set(cacheKey, cached)
+    if (!bucket) {
+        bucket = new Map<string, string>()
+        trimCacheBuckets.set(bucketKey, bucket)
+    }
+    bucket.set(data, cached)
+    trimCacheTotalEntries += 1
     return cached
 }
 

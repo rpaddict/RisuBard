@@ -1215,13 +1215,16 @@ function createUserDataRepository(options = {}) {
             byId.set(rawId, { character, id, index: i, chats });
         }
         const selected = new Map();
-        const dirtyCharacters = new Set(scope.characterIds || []);
+        const explicitCharacterScope = Array.isArray(scope.characterIds);
+        const dirtyCharacters = new Set(explicitCharacterScope ? scope.characterIds : []);
+        const directoryCharacters = new Set(dirtyCharacters);
         for (const entry of scope.chats) {
             const character = byId.get(entry?.characterId);
             const chat = character?.chats.get(entry?.chatId);
             if (!chat || !Array.isArray(chat.chat.message)) invalid();
             selected.set(JSON.stringify([entry.characterId, entry.chatId]), { character, ...chat });
-            dirtyCharacters.add(entry.characterId);
+            directoryCharacters.add(entry.characterId);
+            if (!explicitCharacterScope) dirtyCharacters.add(entry.characterId);
         }
         for (const id of dirtyCharacters) if (!byId.has(id)) invalid();
 
@@ -1252,7 +1255,7 @@ function createUserDataRepository(options = {}) {
         }
         operations.push({ path: 'index/sidebar.json', data: jsonBytes(sidebar) });
         const transaction = commitTransaction(dataRoot, operations);
-        maintainMappedDirectories([...dirtyCharacters].map(rawId => byId.get(rawId).id));
+        maintainMappedDirectories([...directoryCharacters].map(rawId => byId.get(rawId).id));
         return { files: operations.length, transaction };
     }
 

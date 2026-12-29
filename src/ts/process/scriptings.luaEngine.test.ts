@@ -124,6 +124,42 @@ test('hasListenEdit skips JSON roundtrip when mode has no listener and runs when
     }
   )
   expect(displayEdited.res).toBe('[hello]')
+
+  // Direct string fast path preserves quotes, backslashes, newlines, and non-ASCII text
+  const tricky = 'line1 "quoted" \\\\ \n 포트로열 교역품 ⚓'
+  const trickyRes = await runScripted(
+    `
+      listenEdit('editDisplay', function(id, data, meta)
+        return data .. ' #' .. tostring(meta.index)
+      end)
+    `,
+    {
+      char: { type: 'character' } as never,
+      chat: { message: [] } as never,
+      mode: 'editDisplay',
+      engineKey: 'editDisplay:test:string-direct',
+      data: tricky,
+      meta: { index: 7 },
+    }
+  )
+  expect(trickyRes.res).toBe(`${tricky} #7`)
+
+  // Returning nil from string listener falls back cleanly (null -> caller keeps original)
+  const nilRes = await runScripted(
+    `
+      listenEdit('editDisplay', function(id, data)
+        return nil
+      end)
+    `,
+    {
+      char: { type: 'character' } as never,
+      chat: { message: [] } as never,
+      mode: 'editDisplay',
+      engineKey: 'editDisplay:test:string-nil',
+      data: 'keep-me',
+    }
+  )
+  expect(nilRes.res).toBeNull()
 })
 
 test('records observed Lua handlers and listenEdit modes so dynamic globals do not spawn redundant VMs', async () => {

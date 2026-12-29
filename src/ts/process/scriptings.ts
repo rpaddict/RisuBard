@@ -115,16 +115,21 @@ export function buildTriggerEngineKey(
     mode: string,
     trigger: { moduleId?: string },
     slotIndex: number,
+    lowLevelAccess?: boolean,
 ): string {
     // Group into two lanes so render-time display scripts never contend with
     // slow turn/action triggers (e.g. async LLM() calls), while avoiding a
     // separate WASM VM per trigger mode for the exact same Lua script.
+    // Separate low-level engines from standard ones so lowLevelAccess=false
+    // listenEdit runs (editOutput/editDisplay) never thrash and recompile a
+    // lowLevelAccess=true action/display VM on every turn.
     const lane = mode === 'editDisplay' || mode === 'editdisplay' || mode === 'display'
         ? 'display'
         : 'action'
+    const permSuffix = lowLevelAccess ? ':ll' : ''
     return trigger.moduleId
-        ? `${lane}:module:${trigger.moduleId}:${slotIndex}`
-        : `${lane}:char:${slotIndex}`
+        ? `${lane}:module:${trigger.moduleId}:${slotIndex}${permSuffix}`
+        : `${lane}:char:${slotIndex}${permSuffix}`
 }
 
 export function mightUseLuaListenEdit(code: string): boolean {
@@ -1286,10 +1291,19 @@ export async function runScripted(code:string, arg:{
                             res = data
                         }
                         else{
-                            const func = luaEngine.global.get('callListenMain')
-                            if(func){
-                                res = await func(mode, accessKey, JSON.stringify(data), JSON.stringify(meta))
-                                res = JSON.parse(res)
+                            const stringFunc = typeof data === 'string'
+                                ? luaEngine.global.get('callListenStringMain')
+                                : null
+                            if(typeof stringFunc === 'function'){
+                                const rawRes = await stringFunc(mode, accessKey, data, JSON.stringify(meta))
+                                res = typeof rawRes === 'string' ? rawRes : null
+                            }
+                            else{
+                                const func = luaEngine.global.get('callListenMain')
+                                if(func){
+                                    res = await func(mode, accessKey, JSON.stringify(data), JSON.stringify(meta))
+                                    res = JSON.parse(res)
+                                }
                             }
                         }
                         break
@@ -1738,6 +1752,36 @@ callListenMain = async(function(type, id, value, meta)
     return json.encode(realValue)
 end)
 
+-- Fast path for string-valued listenEdit modes (editDisplay/editInput/editOutput):
+-- passes JS strings directly into Lua without pure-Lua json.decode/json.encode.
+callListenStringMain = async(function(editType, id, value, meta)
+    local realValue = value
+    local realMeta = json.decode(meta)
+
+    if editType == 'editDisplay' then
+        for _, func in ipairs(editDisplayFuncs) do
+            realValue = func(id, realValue, realMeta)
+        end
+    elseif editType == 'editInput' then
+        for _, func in ipairs(editInputFuncs) do
+            realValue = func(id, realValue, realMeta)
+        end
+    elseif editType == 'editOutput' then
+        for _, func in ipairs(editOutputFuncs) do
+            realValue = func(id, realValue, realMeta)
+        end
+    elseif editType == 'editRequest' then
+        for _, func in ipairs(editRequestFuncs) do
+            realValue = func(id, realValue, realMeta)
+        end
+    end
+
+    if type(realValue) == 'string' then
+        return realValue
+    end
+    return nil
+end)
+
 ${code}
 `
 }
@@ -1785,7 +1829,7 @@ export async function runLuaEditTrigger<T extends string|OpenAIChat[]>(char:char
                     chat: scope?.chat,
                     lowLevelAccess: false,
                     mode: mode,
-                    engineKey: buildTriggerEngineKey(mode, trigger, slotIndex),
+                    engineKey: buildTriggerEngineKey(mode, trigger, slotIndex, false),
                     data,
                     meta,
                     moduleId: trigger.moduleId,
@@ -1834,7 +1878,7 @@ export async function runLuaInteractionTrigger(type: 'button'|'form', char:chara
                     lowLevelAccess: trigger.lowLevelAccess,
                     meta,
                     mode,
-                    engineKey: buildTriggerEngineKey(mode, trigger, slotIndex),
+                    engineKey: buildTriggerEngineKey(mode, trigger, slotIndex, trigger.lowLevelAccess),
                     data: data,
                     moduleId: trigger.moduleId,
                 })

@@ -1630,7 +1630,7 @@ export async function runTrigger(char:character,mode:triggerMode, arg:{
                     const triggerCodeResult = await runScripted(effect.code,{
                         lowLevelAccess: trigger.lowLevelAccess,
                         mode: effectiveMode,
-                        engineKey: buildTriggerEngineKey(engineSlotMode, trigger, luaSlotIndex),
+                        engineKey: buildTriggerEngineKey(engineSlotMode, trigger, luaSlotIndex, trigger.lowLevelAccess),
                         setVar: setVar,
                         getVar: getVar,
                         ensureMutableMessages: ensureMutableChatMessages,

@@ -91,6 +91,25 @@ describe('canonical entity tree', () => {
         expect(createUserDataRepository({ dataRoot }).exportLegacyDatabase()).toEqual(expected)
     })
 
+    it('skips serializing untouched character metadata.json on chat-only direct writes', () => {
+        const dataRoot = root()
+        const repository = createUserDataRepository({ dataRoot })
+        const database = legacyDatabase()
+        repository.importLegacyDatabase(database, { mode: 'sync' })
+        database.characters[0].chats[0].message.push({ id: 'message-3', role: 'user', data: 'next' })
+        const metadataPath = path.join(dataRoot, 'characters/char-1/metadata.json')
+        const prevStat = fs.statSync(metadataPath, { bigint: true })
+        const result = repository.syncLegacyChatState(database, {
+            chats: [{ characterId: 'char-1', chatId: 'chat-1' }],
+            characterIds: [],
+            includeRootSettings: false,
+        })
+        // chat metadata + chat messages + sidebar index (no character metadata.json)
+        expect(result.files).toBe(3)
+        expect(fs.statSync(metadataPath, { bigint: true }).mtimeNs).toBe(prevStat.mtimeNs)
+        expect(createUserDataRepository({ dataRoot }).exportLegacyDatabase()).toEqual(database)
+    })
+
     it.each([{ characterIds: [] }, { characterIds: ['unknown'] }])('rejects empty or stale metadata scopes before writing: %j', ({ characterIds }) => {
         const dataRoot = root()
         const repository = createUserDataRepository({ dataRoot })

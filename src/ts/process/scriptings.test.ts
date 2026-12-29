@@ -393,6 +393,13 @@ describe('bounded scripting engine lifecycle', () => {
       .toBe(buildTriggerEngineKey('output', { moduleId: 'm1' }, 0))
     expect(buildTriggerEngineKey('editDisplay', { moduleId: 'm1' }, 0))
       .not.toBe(buildTriggerEngineKey('editOutput', { moduleId: 'm1' }, 0))
+    // Low-level action triggers keep a separate engine key from standard listenEdit runs
+    // so alternating editOutput (lowLevelAccess=false) and onButtonClick (lowLevelAccess=true)
+    // never destroys and recompiles the Lua VM on every turn.
+    expect(buildTriggerEngineKey('editOutput', {}, 0, false))
+      .not.toBe(buildTriggerEngineKey('onButtonClick', {}, 0, true))
+    expect(buildTriggerEngineKey('onOutput', {}, 0, true))
+      .toBe(buildTriggerEngineKey('onButtonClick', {}, 0, true))
   })
 
   test('provides an explicit reset that disposes every cached runtime', async () => {

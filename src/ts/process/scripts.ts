@@ -77,6 +77,37 @@ const parsedScriptMetaCache = new WeakMap<customscript, {
     order: number
     actions: string[]
 }>()
+const scriptSignatureHashCache = new WeakMap<customscript, {
+    inStr: string
+    outStr: string
+    flag: string | undefined
+    ableFlag: boolean
+    hash: string
+}>()
+
+const ASSET_OR_INLAY_CBS_PREFIX_RE = /^(?:raw|path|img|image|video|audio|bgm|bg|emotion|asset|video-img|source|inlay|inlayed|inlayeddata)::/
+const LEGACY_ANGLE_CBS_RE = /<(?:user|char|bot)>/i
+
+function hasParserCbsSyntax(text: string): boolean {
+    if (!text) return false
+    if (text.includes('{#') || LEGACY_ANGLE_CBS_RE.test(text)) {
+        return true
+    }
+    let idx = text.indexOf('{{')
+    while (idx !== -1) {
+        const afterOpen = idx + 2
+        const close = text.indexOf('}}', afterOpen)
+        if (close === -1) {
+            return true
+        }
+        const inner = text.slice(afterOpen, close)
+        if (!ASSET_OR_INLAY_CBS_PREFIX_RE.test(inner) || inner.includes('{')) {
+            return true
+        }
+        idx = text.indexOf('{{', close + 2)
+    }
+    return false
+}
 
 function hashScriptString(str: string): string {
     let h1 = 0x811c9dc5
@@ -89,13 +120,37 @@ function hashScriptString(str: string): string {
     return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}_${str.length}`
 }
 
+function getStaticScriptSigHash(script: customscript): string {
+    const inStr = script.in ?? ''
+    const outStr = script.out ?? ''
+    const flag = script.flag
+    const ableFlag = Boolean(script.ableFlag)
+    const cached = scriptSignatureHashCache.get(script)
+    if (
+        cached
+        && cached.inStr === inStr
+        && cached.outStr === outStr
+        && cached.flag === flag
+        && cached.ableFlag === ableFlag
+    ) {
+        return cached.hash
+    }
+    const hash = hashScriptString(`${inStr}|||${outStr}|||${flag ?? ''}|||${ableFlag ? 1 : 0}`)
+    scriptSignatureHashCache.set(script, { inStr, outStr, flag, ableFlag, hash })
+    return hash
+}
+
 function generateScriptCacheKey(scripts: customscript[], data: string, mode: ScriptMode, chatID = -1, cbsConditions: CbsConditions = {}, characterId = '', chat?: import('../storage/database.svelte').Chat, db?:Database, chara?:character) {
     let scriptSig = ''
     for (const script of scripts) {
         if(script.type !== mode){
             continue
         }
-        scriptSig += `${script.flag?.includes('<cbs>') ? risuChatParser(script.in, { chatID: chatID, cbsConditions, chat, db, chara }) : script.in}|||${script.out}${chatID}|||${script.flag ?? ''}|||${script.ableFlag ? 1 : 0}`
+        if (script.flag?.includes('<cbs>')) {
+            scriptSig += `${hashScriptString(risuChatParser(script.in, { chatID: chatID, cbsConditions, chat, db, chara }))}|${getStaticScriptSigHash(script)};`
+        } else {
+            scriptSig += `${getStaticScriptSigHash(script)};`
+        }
     }
     return `${mode}|${characterId}|${chat?.id ?? ''}|${chatID}|${hashScriptString(data)}|${hashScriptString(scriptSig)}`
 }
@@ -188,10 +243,13 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
     }
 
     const parseScriptCBS = (text: string): string => {
+        if (!hasParserCbsSyntax(text)) {
+            return text
+        }
         let current = text
         for (let pass = 0; pass < 5; pass++) {
             const next = risuChatParser(current, parserOptions())
-            if (next === current || (!next.includes('{') && !next.includes('<'))) {
+            if (next === current || !hasParserCbsSyntax(next)) {
                 return next
             }
             current = next

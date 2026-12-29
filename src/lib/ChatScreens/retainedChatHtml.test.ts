@@ -175,4 +175,25 @@ describe('retainedChatHtml', () => {
         expect(slowNode.textContent).toBe('Loaded')
         expect(slowRenders).toBe(1)
     })
+
+    test('preserves scroll position via scroll-event tracking on large DOMs without scanning every descendant', async () => {
+        const node = document.createElement('span')
+        const filler = Array.from({ length: 520 }, (_, i) => `<span>${i}</span>`).join('')
+        const makeHtml = (label: string) => `<div class="panel"><div class="body"><p>${label}</p></div><div class="filler">${filler}</div></div>`
+        const action = retainedChatHtml(node, render(makeHtml('v1')))
+        await flush()
+
+        const body = node.querySelector<HTMLElement>('.body')!
+        body.scrollTop = 180
+        body.scrollLeft = 12
+        body.dispatchEvent(new Event('scroll'))
+
+        action.update(render(makeHtml('v2')))
+        await flush()
+
+        expect(node.querySelector('.body')).toBe(body)
+        expect(body.scrollTop).toBe(180)
+        expect(body.scrollLeft).toBe(12)
+        action.destroy()
+    })
 })
