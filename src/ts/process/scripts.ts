@@ -85,30 +85,6 @@ const scriptSignatureHashCache = new WeakMap<customscript, {
     hash: string
 }>()
 
-const ASSET_OR_INLAY_CBS_PREFIX_RE = /^(?:raw|path|img|image|video|audio|bgm|bg|emotion|asset|video-img|source|inlay|inlayed|inlayeddata)::/
-const LEGACY_ANGLE_CBS_RE = /<(?:user|char|bot)>/i
-
-function hasParserCbsSyntax(text: string): boolean {
-    if (!text) return false
-    if (text.includes('{#') || LEGACY_ANGLE_CBS_RE.test(text)) {
-        return true
-    }
-    let idx = text.indexOf('{{')
-    while (idx !== -1) {
-        const afterOpen = idx + 2
-        const close = text.indexOf('}}', afterOpen)
-        if (close === -1) {
-            return true
-        }
-        const inner = text.slice(afterOpen, close)
-        if (!ASSET_OR_INLAY_CBS_PREFIX_RE.test(inner) || inner.includes('{')) {
-            return true
-        }
-        idx = text.indexOf('{{', close + 2)
-    }
-    return false
-}
-
 function hashScriptString(str: string): string {
     let h1 = 0x811c9dc5
     let h2 = 0x01000193
@@ -240,6 +216,29 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
                 data = res
             }
         }
+    }
+
+    const assetOrInlayCbsPrefixRe = /^(?:raw|path|img|image|video|audio|bgm|bg|emotion|asset|video-img|source|inlay|inlayed|inlayeddata)::/
+    const legacyAngleCbsRe = /<(?:user|char|bot)>/i
+    const hasParserCbsSyntax = (text: string): boolean => {
+        if (!text) return false
+        if (text.includes('{#') || legacyAngleCbsRe.test(text)) {
+            return true
+        }
+        let idx = text.indexOf('{{')
+        while (idx !== -1) {
+            const afterOpen = idx + 2
+            const close = text.indexOf('}}', afterOpen)
+            if (close === -1) {
+                return true
+            }
+            const inner = text.slice(afterOpen, close)
+            if (!assetOrInlayCbsPrefixRe.test(inner) || inner.includes('{')) {
+                return true
+            }
+            idx = text.indexOf('{{', close + 2)
+        }
+        return false
     }
 
     const parseScriptCBS = (text: string): string => {
