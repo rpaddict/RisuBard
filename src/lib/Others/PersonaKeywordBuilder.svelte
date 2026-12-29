@@ -1379,8 +1379,8 @@
     }
 
     .kb-feedback.is-error {
-        border-color: color-mix(in srgb, var(--color-danger, #ef4444) 65%, var(--color-darkborderc));
-        background: color-mix(in srgb, var(--color-danger, #ef4444) 14%, var(--color-surface-inset));
+        border-color: color-mix(in srgb, var(--color-danger) 65%, var(--color-darkborderc));
+        background: color-mix(in srgb, var(--color-danger) 14%, var(--color-surface-inset));
     }
 
     .kb-paste-box {
