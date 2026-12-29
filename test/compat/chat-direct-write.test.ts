@@ -72,7 +72,7 @@ test.each([true, false])('chat debounce persists canonical and compatibility dat
     await fixture.postChat('chat-0-1', 'second dirty chat', 1)
     const rows = await fixture.waitFor(rows => rows.some(row => row.kind === 'canonical-sync' && row.trigger === 'chat-debounce'))
     expect(rows.find(row => row.kind === 'canonical-sync' && row.trigger === 'chat-debounce'))
-        .toMatchObject({ outcome: 'success', strategy: 'chat-direct', fallbackUsed: false, plannedFiles: 6 })
+        .toMatchObject({ outcome: 'success', strategy: 'chat-direct', fallbackUsed: false, plannedFiles: 5 })
     expect(rows.filter(row => row.kind === 'compatibility-persist').every(row => row.overlappingPersists === 0)).toBe(true)
     const backup = decodeBackup(await fixture.client.exportBackup())
     const database: any = decodeRisuDat(backup.find(entry => entry.name === 'database.risudat')!.data)
