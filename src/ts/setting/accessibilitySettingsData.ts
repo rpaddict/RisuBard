@@ -7,6 +7,7 @@
 import type { SettingItem } from './types';
 import { getCurrentChat, getDatabase, ensureChatOwnsToggleValues, loadTogglesFromChat } from '../storage/database.svelte';
 import { MAX_CHAT_PAGE_SIZE, MIN_CHAT_PAGE_SIZE } from '../chatPagination';
+import { normalizeNewChatNameMode } from '../displayName';
 
 import { risuBardChatConvenienceItems } from './risuBardCommonSettingsData';
 
@@ -260,6 +261,41 @@ export const accessibilitySettingsItems: SettingItem[] = [
         keywords: ['side', 'navigator', 'scroll', 'offset', 'position', '위치', '오프셋'],
     },
     {
+        id: 'acc.newChatNameMode',
+        type: 'select',
+        labelKey: 'newChatNameMode',
+        bindKey: 'newChatNameMode',
+        helpKey: 'newChatNameMode',
+        getValue: (db) => normalizeNewChatNameMode(db.newChatNameMode),
+        setValue: (db, val) => {
+            db.newChatNameMode = normalizeNewChatNameMode(val);
+        },
+        options: {
+            selectOptions: [
+                { value: 'persona', labelKey: 'newChatNameModePersona' },
+                { value: 'new-chat', labelKey: 'newChatNameModeNewChat' },
+                { value: 'custom', labelKey: 'newChatNameModeCustom' },
+            ],
+        },
+        keywords: ['new chat', 'new chat name', 'title', 'persona', 'custom', '새 채팅 이름', '새 채팅', '채팅 이름', '페르소나', '페소', '커스텀', '사용자 지정'],
+    },
+    {
+        id: 'acc.newChatNameCustom',
+        type: 'text',
+        labelKey: 'newChatNameCustom',
+        bindKey: 'newChatNameCustom',
+        helpKey: 'newChatNameCustom',
+        condition: (ctx) => normalizeNewChatNameMode(ctx.db.newChatNameMode) === 'custom',
+        getValue: (db) => (typeof db.newChatNameCustom === 'string' ? db.newChatNameCustom : ''),
+        setValue: (db, val) => {
+            db.newChatNameCustom = typeof val === 'string' ? val : '';
+        },
+        options: {
+            placeholderKey: 'newChatNameCustomPlaceholder',
+        },
+        keywords: ['new chat', 'new chat name', 'custom', 'prefix', '새 채팅 이름', '새 채팅', '채팅 이름', '커스텀', '문자열'],
+    },
+    {
         id: 'acc.createFolderOnBranch',
         type: 'check',
         labelKey: 'createFolderOnBranch',
@@ -411,6 +447,8 @@ export const accessibilitySidebarItems = pick([
 export const accessibilityOtherItems = [
     ...risuBardChatConvenienceItems,
     ...pick([
+        'acc.newChatNameMode',
+        'acc.newChatNameCustom',
         'acc.botSettingAtStart',
         'acc.goCharacterOnImport',
         'acc.createFolderOnBranch',

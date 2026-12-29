@@ -108,6 +108,13 @@ describe('searchSettings — relocated and consolidated settings', () => {
 
         const heightHits = searchSettings('heightMode', ctx)
         expect(heightHits.some((result) => result.route === SettingsRoute.Display && result.subTab === 2)).toBe(true)
+
+        const newChatNameHits = searchSettings('새 채팅 이름', ctx)
+        expect(newChatNameHits.some((result) =>
+            result.route === SettingsRoute.Accessibility
+            && result.subTab === 3
+            && result.itemId === 'acc.newChatNameMode',
+        )).toBe(true)
     })
 
     test('indexes advanced BardWiki and custom memory budget settings even in simple view', () => {

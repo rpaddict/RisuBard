@@ -317,6 +317,10 @@ export const helpEn = {
         alwaysScrollToNewMessage: "Always scroll down when a new message arrives, even if you have manually scrolled upward.",
         preserveChatScrollPosition: "Keep the message you are reading at the same screen position when images, inlay assets, or edited message content change the chat layout.",
         newMessageButtonStyle: "Choose where and how the \"new message\" button appears.",
+        newChatNameMode:
+            "Choose how new chats are named by default. A sequential number is appended to the chosen base name.",
+        newChatNameCustom:
+            "Prefix text used for new chat names. A sequential number is appended (for example, 'Story' -> 'Story 1'). Leave blank to fall back to 'New Chat 1'.",
         createFolderOnBranch:
             "Automatically create a folder when branching a chat, grouping the original and branched chats together.",
         hamburgerButtonBottom: "Move the hamburger/menu button to the bottom of the sidebar.",

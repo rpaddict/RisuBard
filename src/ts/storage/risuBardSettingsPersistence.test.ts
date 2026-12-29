@@ -120,6 +120,38 @@ describe('RisuBard settings persistence', () => {
         expect(getDatabase().pinPersonaOnNewChat).toBe(true)
     })
 
+    test('persists and normalizes new chat naming settings', () => {
+        setDatabase({
+            characters: [], formatingOrder: ['main'], loreBook: [],
+            personas: [], username: 'User', userIcon: '', userNote: '',
+        } as any)
+        expect(getDatabase().newChatNameMode).toBe('persona')
+        expect(getDatabase().newChatNameCustom).toBe('')
+
+        setDatabase({
+            ...getDatabase(),
+            newChatNameMode: 'custom',
+            newChatNameCustom: '스토리',
+        } as any)
+        setDatabase(JSON.parse(JSON.stringify(getDatabase())))
+        expect(getDatabase().newChatNameMode).toBe('custom')
+        expect(getDatabase().newChatNameCustom).toBe('스토리')
+
+        setDatabase({
+            ...getDatabase(),
+            newChatNameMode: 'new-chat',
+        } as any)
+        expect(getDatabase().newChatNameMode).toBe('new-chat')
+
+        setDatabase({
+            ...getDatabase(),
+            newChatNameMode: 'bogus',
+            newChatNameCustom: 123,
+        } as any)
+        expect(getDatabase().newChatNameMode).toBe('persona')
+        expect(getDatabase().newChatNameCustom).toBe('')
+    })
+
     test('new chats keep the previous chat prompt binding and pinned toggles', () => {
         setDatabase({
             characters: [], formatingOrder: ['main'], loreBook: [],

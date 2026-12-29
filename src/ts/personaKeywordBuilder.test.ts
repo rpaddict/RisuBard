@@ -6,14 +6,20 @@ import {
     applyPersonaKeywordArchetype,
     buildPersonaKeywordRefinementInstruction,
     buildPersonaKeywordSheet,
+    collectPersonaKeywordImportCandidates,
     createEmptyPersonaKeywordState,
+    createPersonaBuilderMetadata,
     getPersonaKeywordCounts,
     getSelectedKeywordCategories,
     getSelectedKeywordChips,
     mergePersonaKeywordSheet,
+    parsePersonaKeywordPayload,
     randomizePersonaKeywords,
     removePersonaKeywordChip,
+    resolveNextPersonaBuilderMetadata,
+    sanitizePersonaBuilderMetadata,
     sanitizePersonaKeywordState,
+    serializePersonaKeywordPayload,
     toggleAppearanceOption,
     toggleDriveOption,
     toggleNuanceOption,
@@ -261,5 +267,113 @@ describe('personaKeywordBuilder', () => {
         expect(sanitized.appearanceMulti.build).toEqual(['tall'])
         expect(sanitized.customAppearance).toBe('scar')
         expect(sanitized.customTrait).toBe('coffee lover')
+    })
+
+    test('creates, overwrites, and protects persona builder metadata across revision rounds', () => {
+        const round1State = toggleSpectrumLevel(createEmptyPersonaKeywordState('ko'), 'judgment', -1)
+        const round1 = createPersonaBuilderMetadata({
+            keywordState: round1State,
+            coreConcept: '오래된 서점 주인',
+            updatedAt: 1000,
+        })
+        expect(round1).toMatchObject({
+            version: 1,
+            coreConcept: '오래된 서점 주인',
+            updatedAt: 1000,
+        })
+
+        // Final revision overwrites previous metadata when new keywords/concept are active
+        const round2State = toggleSpectrumLevel(round1State, 'planning', -1)
+        const round2 = resolveNextPersonaBuilderMetadata(round1, {
+            keywordState: round2State,
+            coreConcept: '고서 복원가',
+            updatedAt: 2000,
+        })
+        expect(round2?.coreConcept).toBe('고서 복원가')
+        expect(round2?.keywordState.spectrum.planning).toBe(-1)
+        expect(round2?.updatedAt).toBe(2000)
+
+        // Empty builder state preserves existing saved metadata instead of wiping it
+        const kept = resolveNextPersonaBuilderMetadata(round2, {
+            keywordState: createEmptyPersonaKeywordState('ko'),
+            coreConcept: '   ',
+            updatedAt: 3000,
+        })
+        expect(kept).toEqual(round2)
+        expect(sanitizePersonaBuilderMetadata({ version: 1, keywordState: createEmptyPersonaKeywordState('ko') })).toBeUndefined()
+    })
+
+    test('serializes and parses clipboard keyword payloads while rejecting invalid input', () => {
+        let state = createEmptyPersonaKeywordState('ko')
+        state = toggleSpectrumLevel(state, 'energy', -1)
+        state = toggleDriveOption(state, 'motivation', 'loyalty')
+        state = toggleAppearanceOption(state, 'gender', 'male')
+        state = { ...state, customTrait: '커피 애호가' }
+
+        const serialized = serializePersonaKeywordPayload(state, '도서관 사서')
+        expect(serialized).toContain('"format":"risubard-persona-keywords"')
+        expect(serialized).not.toContain('"planning":0')
+
+        const parsed = parsePersonaKeywordPayload(serialized, 'en')
+        expect(parsed).not.toBeNull()
+        expect(parsed?.coreConcept).toBe('도서관 사서')
+        expect(parsed?.keywordState.outputLang).toBe('ko')
+        expect(parsed?.keywordState.spectrum.energy).toBe(-1)
+        expect(parsed?.keywordState.drives.motivation).toEqual(['loyalty'])
+        expect(parsed?.keywordState.appearanceSingle.gender).toBe('male')
+        expect(parsed?.keywordState.customTrait).toBe('커피 애호가')
+
+        expect(parsePersonaKeywordPayload('')).toBeNull()
+        expect(parsePersonaKeywordPayload('not json')).toBeNull()
+        expect(parsePersonaKeywordPayload('{"foo":"bar"}')).toBeNull()
+        expect(parsePersonaKeywordPayload('{"format":"risubard-persona-keywords","version":1,"keywordState":{}}')).toBeNull()
+    })
+
+    test('collects import candidates from global and character personas sorted by recency', () => {
+        const metaOld = createPersonaBuilderMetadata({
+            keywordState: toggleSpectrumLevel(createEmptyPersonaKeywordState('ko'), 'energy', 1),
+            coreConcept: '카페 바리스타',
+            updatedAt: 1000,
+        })
+        const metaNew = createPersonaBuilderMetadata({
+            keywordState: {
+                ...toggleAppearanceOption(createEmptyPersonaKeywordState('ko'), 'gender', 'female'),
+                customTrait: '야행성',
+            },
+            updatedAt: 2000,
+        })
+        const metaSelf = createPersonaBuilderMetadata({
+            keywordState: toggleSpectrumLevel(createEmptyPersonaKeywordState('ko'), 'outlook', -1),
+            updatedAt: 3000,
+        })
+
+        const candidates = collectPersonaKeywordImportCandidates({
+            globalPersonas: [
+                { id: 'p-self', name: '현재 페르소나', icon: 'self.png', builderMetadata: metaSelf },
+                { id: 'p-old', name: '민수', icon: 'minsu.png', builderMetadata: metaOld },
+                { id: 'p-none', name: '메타없음', icon: '' },
+            ],
+            characterPersonas: [
+                { id: 'p-local', name: '서연', icon: 'seoyeon.png', builderMetadata: metaNew },
+            ],
+            characterName: '세라',
+            excludePersonaId: 'p-self',
+            uiLang: 'ko',
+        })
+
+        expect(candidates.map((c) => c.personaId)).toEqual(['p-local', 'p-old'])
+        expect(candidates[0]).toMatchObject({
+            name: '서연',
+            scope: 'character',
+            scopeLabel: '세라',
+            totalCount: 2,
+        })
+        expect(candidates[0].previewLabels).toContain('여성')
+        expect(candidates[0].previewLabels).toContain('야행성')
+        expect(candidates[1]).toMatchObject({
+            name: '민수',
+            scope: 'global',
+            totalCount: 1,
+        })
     })
 })

@@ -18,6 +18,7 @@
     import PersonaBuilder from '../../Others/PersonaBuilder.svelte'
     import PersonaPortraitDialog from '../../Others/PersonaPortraitDialog.svelte'
     import PersonaToggleDesigner from '../../Others/PersonaToggleDesigner.svelte'
+    import type { PersonaBuilderMetadata } from 'src/ts/personaKeywordBuilder'
     import { alertConfirm, alertSelect, notifySuccess } from 'src/ts/alert'
     import { getCharImage } from 'src/ts/characters'
     import { tooltip } from 'src/ts/gui/tooltip'
@@ -1021,12 +1022,15 @@
         personaBuilderOpen = true
     }
 
-    async function copyPersonaBuilderDraft(draft: string): Promise<void> {
+    async function copyPersonaBuilderDraft(draft: string, metadata?: PersonaBuilderMetadata): Promise<void> {
         if (!editingPersona || editingPersona !== personaBuilderTarget) return
         if (editingPersona.personaPrompt.trim()
             && editingPersona.personaPrompt.trim() !== draft.trim()
             && !await alertConfirm(language.settingsWorkspace.personaManager.builder.copyConfirm)) return
         editingPersona.personaPrompt = draft
+        if (metadata) {
+            editingPersona.builderMetadata = safeStructuredClone(metadata)
+        }
         syncGlobalLegacyFields()
         await requestImmediateSave()
         notifySuccess(language.settingsWorkspace.personaManager.builder.copied)
@@ -1719,6 +1723,8 @@
         personaId={personaBuilderTarget.id}
         personaName={personaBuilderTarget.name}
         currentDescription={personaBuilderTarget.personaPrompt}
+        initialMetadata={personaBuilderTarget.builderMetadata}
+        resolvePersonaIcon={(icon) => getCharImage(icon, 'plain')}
         onCopyDraft={copyPersonaBuilderDraft}
     />
 {/if}

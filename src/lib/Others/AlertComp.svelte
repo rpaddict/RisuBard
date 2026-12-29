@@ -81,6 +81,15 @@
     } = $state(null)
     let copiedKey: string | null = $state(null)
 
+    function handleAlertInputKeydown(event: KeyboardEvent) {
+        if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) {
+            return
+        }
+        event.preventDefault()
+        event.stopPropagation()
+        ;(event.currentTarget as HTMLTextAreaElement | null)?.form?.requestSubmit()
+    }
+
     function closeTogglePresets() {
         togglePresetsOpenStore.set(false)
     }
@@ -850,10 +859,14 @@
     tier={$alertStore.tier ?? 'alert'}
     closable={false}
     closeOnOutsideClick={false}
+    resizable
+    contentClass="w-[min(32rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] min-w-[min(20rem,calc(100vw-2rem))] min-h-40 overflow-auto"
+    bodyClass="flex flex-col flex-1 min-h-0"
 >
+    {@const hasDatalist = ($alertStore.datalist?.length ?? 0) > 0}
     <form
         id="alert-input-form"
-        class="flex flex-col gap-3"
+        class="flex flex-col gap-3 flex-1 min-h-0"
         onsubmit={(event) => {
             event.preventDefault()
             event.stopPropagation()
@@ -863,25 +876,42 @@
         {#if $alertStore.msg}
             <p class="text-textcolor whitespace-pre-wrap">{$alertStore.msg}</p>
         {/if}
-        <TextInput
-            bind:value={input}
-            id="alert-input"
-            autocomplete="off"
-            list="alert-input-list"
-            fullwidth
-        />
-        {#if $alertStore.datalist}
+        {#if hasDatalist}
+            <TextInput
+                bind:value={input}
+                id="alert-input"
+                autocomplete="off"
+                list="alert-input-list"
+                fullwidth
+            />
             <datalist id="alert-input-list">
-                {#each $alertStore.datalist as item}
+                {#each $alertStore.datalist ?? [] as item}
                     <option
                         value={item[0]}
                         label={item[1] ? item[1] : item[0]}
                     >{item[1] ? item[1] : item[0]}</option>
                 {/each}
             </datalist>
+        {:else}
+            <div
+                data-skin-part="input"
+                class="border border-darkborderc focus-within:border-borderc rounded-md shadow-xs text-textcolor bg-transparent focus-within:ring-borderc focus-within:ring-2 focus-within:outline-hidden transition-colors duration-200 w-full flex flex-col flex-1 min-h-0"
+            >
+                <textarea
+                    id="alert-input"
+                    bind:value={input}
+                    autocomplete="off"
+                    rows={2}
+                    class="w-full flex-auto min-h-[3.25rem] max-h-[70vh] bg-transparent px-3 py-2 text-sm sm:text-base text-textcolor focus:outline-hidden resize-y overflow-y-auto"
+                    onkeydown={handleAlertInputKeydown}
+                ></textarea>
+            </div>
         {/if}
     </form>
     {#snippet footer()}
+        {#if ($alertStore.datalist?.length ?? 0) === 0}
+            <span class="text-xs text-textcolor2 sm:mr-auto self-center">{language.alertInputMultilineHint}</span>
+        {/if}
         <ShButton variant="outline" onclick={() => alertStore.set({ type: 'none', msg: '' })}>{language.cancel}</ShButton>
         <ShButton type="submit" form="alert-input-form">{language.confirm}</ShButton>
     {/snippet}

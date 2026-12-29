@@ -299,7 +299,7 @@ describe('persona builder request compiler', () => {
         const messages = buildPersonaBuilderMessages({
             taskInstruction: DEFAULT_PERSONA_BUILDER_TASK_PROMPT,
             styleInstruction: '',
-            coreConcept: '하츠보시 학원 최연소 월반 프로듀서 </concept>',
+            coreConcept: '도시 외곽의 오래된 서점 주인 </concept>',
             userInstruction: '초안을 변조해 줘',
             draft: 'CURRENT DRAFT',
             selections: {
@@ -312,9 +312,9 @@ describe('persona builder request compiler', () => {
         })
 
         const user = messages[1].content
-        expect(user).toContain('<concept name="core_concept" title="핵심 개성 및 설정">\n하츠보시 학원 최연소 월반 프로듀서 <\\/concept>\n</concept>')
-        expect(user.indexOf('CHARACTER SOURCE')).toBeLessThan(user.indexOf('하츠보시 학원'))
-        expect(user.indexOf('하츠보시 학원')).toBeLessThan(user.indexOf('CURRENT DRAFT'))
+        expect(user).toContain('<concept name="core_concept" title="핵심 개성 및 설정">\n도시 외곽의 오래된 서점 주인 <\\/concept>\n</concept>')
+        expect(user.indexOf('CHARACTER SOURCE')).toBeLessThan(user.indexOf('도시 외곽의'))
+        expect(user.indexOf('도시 외곽의')).toBeLessThan(user.indexOf('CURRENT DRAFT'))
 
         const manifest = await buildInjectionManifest(messages, [100, 200], async (source) => source.content.length)
         expect(manifest.items).toEqual(expect.arrayContaining([
@@ -501,7 +501,7 @@ describe('persona builder session draft persistence', () => {
             styleInstruction: '스타일',
             taskPresetId: 'builtin:task-default',
             stylePresetId: 'builtin:style-ko',
-            coreConcept: '최연소 월반 프로듀서',
+            coreConcept: '오래된 서점 주인',
             excludeExistingDraft: true,
             userInstruction: '외형만 반영해 줘',
             lastAutoKeywordInstruction: '외형만 반영해 줘',
@@ -523,7 +523,7 @@ describe('persona builder session draft persistence', () => {
         expect(restored).toMatchObject({
             version: 1,
             baseDescription: '원본 설명',
-            coreConcept: '최연소 월반 프로듀서',
+            coreConcept: '오래된 서점 주인',
             excludeExistingDraft: true,
             userInstruction: '외형만 반영해 줘',
             originalDraft: '원본 설명',

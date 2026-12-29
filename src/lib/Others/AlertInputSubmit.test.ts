@@ -22,6 +22,12 @@ describe('shared alert input submission', () => {
         expect(inputDialog).toContain('type="submit"')
         expect(inputDialog).toContain('form="alert-input-form"')
         expect(inputDialog).not.toContain("e.key === 'Enter'")
+        expect(inputDialog).toContain('resizable')
+        expect(inputDialog).toContain('<textarea')
+        expect(inputDialog).toContain('resize-y')
+        expect(inputDialog).toContain('onkeydown={handleAlertInputKeydown}')
+        expect(source).toContain('event.shiftKey || event.isComposing')
+        expect(source).toContain('requestSubmit()')
     })
 
     test('keeps folder and toggle-preset naming on the shared input dialog', () => {

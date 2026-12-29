@@ -1,6 +1,19 @@
 <script lang="ts">
-    import type { Snippet } from 'svelte'
-    import { ChevronDownIcon, DicesIcon, RotateCcwIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from '@lucide/svelte'
+    import { onDestroy, tick, type Snippet } from 'svelte'
+    import {
+        ArrowLeftIcon,
+        CheckIcon,
+        ChevronDownIcon,
+        ChevronRightIcon,
+        ClipboardPasteIcon,
+        CopyIcon,
+        DicesIcon,
+        RotateCcwIcon,
+        SlidersHorizontalIcon,
+        SparklesIcon,
+        UsersIcon,
+        XIcon,
+    } from '@lucide/svelte'
     import { getCurrentLocale, language } from 'src/lang'
     import ShButton from 'src/lib/UI/GUI/ShButton.svelte'
     import {
@@ -17,9 +30,12 @@
         getPersonaKeywordCounts,
         getSelectedKeywordCategories,
         getSelectedKeywordChips,
+        hasPersonaKeywordSelections,
+        parsePersonaKeywordPayload,
         randomizePersonaKeywords,
         removePersonaKeywordChip,
         sanitizePersonaKeywordState,
+        serializePersonaKeywordPayload,
         toggleAppearanceOption,
         toggleDriveOption,
         toggleNuanceOption,
@@ -30,6 +46,7 @@
         type AppearanceSingleGroupId,
         type PersonaKeywordBuilderUiSnapshot,
         type PersonaKeywordCategoryId,
+        type PersonaKeywordImportCandidate,
         type PersonaKeywordOutputLang,
         type PersonaKeywordRefineMode,
         type PersonaKeywordState,
@@ -41,6 +58,8 @@
         disabled?: boolean
         hasExistingDraft?: boolean
         coreConcept?: string
+        importCandidates?: PersonaKeywordImportCandidate[]
+        resolvePersonaIcon?: (icon: string) => Promise<string>
         onApplySheet: (sheet: string, mode: 'replace' | 'append', outputLang: PersonaKeywordOutputLang) => void
         onRefineWithAi: (
             sheet: string,
@@ -58,6 +77,8 @@
         disabled = false,
         hasExistingDraft = false,
         coreConcept = $bindable(''),
+        importCandidates = [],
+        resolvePersonaIcon = undefined,
         onApplySheet,
         onRefineWithAi,
         onRefineModeChange,
@@ -76,6 +97,16 @@
     let keywordState = $state<PersonaKeywordState>(createEmptyPersonaKeywordState(resolveInitialLang()))
     // Track collapsed section keys inside the sidebar; quick archetypes start folded to save space.
     let collapsedGroups = $state<Record<string, boolean>>({ archetypes: true })
+    let importPanelOpen = $state(false)
+    let importIncludeConcept = $state(false)
+    let importSearch = $state('')
+    let pasteFallbackOpen = $state(false)
+    let pasteFallbackText = $state('')
+    let copiedRecently = $state(false)
+    let feedbackMessage = $state('')
+    let feedbackKind = $state<'success' | 'error'>('success')
+    let feedbackTimer: ReturnType<typeof setTimeout> | null = null
+    let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
     const uiLang = $derived<PersonaKeywordOutputLang>(
         language.settingsWorkspace.personaManager.builder.keywordBuilder.outputLangKo === '한국어'
@@ -105,6 +136,16 @@
     const activeArchetypeLabel = $derived(
         PERSONA_KEYWORD_ARCHETYPES.find((a) => a.id === keywordState.activeArchetypeId)?.label[uiLang] ?? '',
     )
+    const filteredImportCandidates = $derived.by(() => {
+        const query = importSearch.trim().toLocaleLowerCase()
+        if (!query) return importCandidates
+        return importCandidates.filter((candidate) =>
+            candidate.name.toLocaleLowerCase().includes(query)
+            || candidate.previewLabels.some((label) => label.toLocaleLowerCase().includes(query))
+            || (candidate.metadata.coreConcept?.toLocaleLowerCase().includes(query) ?? false),
+        )
+    })
+    const canCopyKeywords = $derived(counts.total > 0 || coreConcept.trim().length > 0)
 
     const tabs = $derived<Array<{ id: PersonaKeywordTabId; label: string; count: number }>>([
         { id: 'spectrum', label: copy.tabSpectrum, count: counts.spectrum },
@@ -138,10 +179,150 @@
         }
     }
 
+    export function restoreKeywordState(raw: unknown) {
+        keywordState = sanitizePersonaKeywordState(raw, resolveInitialLang())
+        importPanelOpen = false
+        pasteFallbackOpen = false
+    }
+
     export function resetSelections() {
         keywordState = createEmptyPersonaKeywordState(keywordState.outputLang)
         refineModeChoice = null
+        importPanelOpen = false
+        pasteFallbackOpen = false
+        pasteFallbackText = ''
+        clearFeedback()
     }
+
+    function clearFeedback() {
+        if (feedbackTimer !== null) {
+            clearTimeout(feedbackTimer)
+            feedbackTimer = null
+        }
+        feedbackMessage = ''
+    }
+
+    function showFeedback(message: string, kind: 'success' | 'error' = 'success') {
+        clearFeedback()
+        feedbackMessage = message
+        feedbackKind = kind
+        feedbackTimer = setTimeout(() => {
+            feedbackTimer = null
+            feedbackMessage = ''
+        }, 3200)
+    }
+
+    function candidateInitial(name: string): string {
+        const trimmed = name.trim()
+        return trimmed ? trimmed.slice(0, 1).toLocaleUpperCase() : 'U'
+    }
+
+    async function writeClipboardText(text: string): Promise<boolean> {
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(text)
+                return true
+            }
+        } catch {
+            // Fall through to execCommand fallback
+        }
+        try {
+            const area = document.createElement('textarea')
+            area.value = text
+            area.setAttribute('readonly', '')
+            area.style.position = 'fixed'
+            area.style.opacity = '0'
+            document.body.appendChild(area)
+            area.select()
+            const ok = document.execCommand('copy')
+            document.body.removeChild(area)
+            return ok
+        } catch {
+            return false
+        }
+    }
+
+    async function handleCopyKeywords() {
+        if (disabled || !canCopyKeywords) return
+        const payload = serializePersonaKeywordPayload(keywordState, coreConcept)
+        const ok = await writeClipboardText(payload)
+        if (!ok) {
+            showFeedback(copy.copyKeywordsFailed, 'error')
+            return
+        }
+        if (copiedTimer !== null) clearTimeout(copiedTimer)
+        copiedRecently = true
+        copiedTimer = setTimeout(() => {
+            copiedTimer = null
+            copiedRecently = false
+        }, 1800)
+        showFeedback(copy.copiedKeywords, 'success')
+    }
+
+    function applyPastedText(rawText: string): boolean {
+        const parsed = parsePersonaKeywordPayload(rawText, keywordState.outputLang)
+        if (!parsed) {
+            showFeedback(copy.pasteKeywordsInvalid, 'error')
+            return false
+        }
+        keywordState = parsed.keywordState
+        if (parsed.coreConcept && (!coreConcept.trim() || !hasPersonaKeywordSelections(parsed.keywordState))) {
+            coreConcept = parsed.coreConcept
+        }
+        pasteFallbackOpen = false
+        pasteFallbackText = ''
+        importPanelOpen = false
+        showFeedback(copy.pastedKeywords, 'success')
+        return true
+    }
+
+    async function handlePasteKeywords() {
+        if (disabled) return
+        if (pasteFallbackOpen) {
+            pasteFallbackOpen = false
+            return
+        }
+        try {
+            if (navigator.clipboard?.readText) {
+                const text = await navigator.clipboard.readText()
+                applyPastedText(text)
+                return
+            }
+        } catch {
+            // Fall through to inline paste box
+        }
+        pasteFallbackOpen = true
+        pasteFallbackText = ''
+        expanded = true
+        await tick()
+        document.querySelector<HTMLTextAreaElement>('[data-persona-keyword-paste-input]')?.focus()
+    }
+
+    function handleToggleImportPanel() {
+        if (disabled) return
+        importPanelOpen = !importPanelOpen
+        if (importPanelOpen) {
+            expanded = true
+            pasteFallbackOpen = false
+            importSearch = ''
+        }
+    }
+
+    function handleImportCandidate(candidate: PersonaKeywordImportCandidate) {
+        if (disabled) return
+        keywordState = sanitizePersonaKeywordState(candidate.metadata.keywordState, keywordState.outputLang)
+        if (importIncludeConcept && candidate.metadata.coreConcept) {
+            coreConcept = candidate.metadata.coreConcept
+        }
+        importPanelOpen = false
+        importSearch = ''
+        showFeedback(copy.importedFromPersona(candidate.name), 'success')
+    }
+
+    onDestroy(() => {
+        if (feedbackTimer !== null) clearTimeout(feedbackTimer)
+        if (copiedTimer !== null) clearTimeout(copiedTimer)
+    })
 
     $effect(() => {
         onDraftStateChange?.(getSnapshot())
@@ -258,19 +439,205 @@
                     <DicesIcon size={13} />
                     <span>{copy.randomize}</span>
                 </ShButton>
-                <ShButton
-                    data-persona-keyword-clear
-                    size="icon-xs"
-                    variant="outline"
-                    disabled={disabled || counts.total === 0}
-                    onclick={handleClear}
-                    aria-label={copy.clear}
-                    title={copy.clear}
-                ><RotateCcwIcon size={13} /></ShButton>
+                <div class="kb-icon-actions">
+                    <ShButton
+                        data-persona-keyword-copy
+                        size="icon-xs"
+                        variant="outline"
+                        disabled={disabled || !canCopyKeywords}
+                        onclick={() => void handleCopyKeywords()}
+                        aria-label={copy.copyKeywords}
+                        title={copy.copyKeywords}
+                    >
+                        {#if copiedRecently}
+                            <CheckIcon size={13} />
+                        {:else}
+                            <CopyIcon size={13} />
+                        {/if}
+                    </ShButton>
+                    <ShButton
+                        data-persona-keyword-paste
+                        size="icon-xs"
+                        variant={pasteFallbackOpen ? 'default' : 'outline'}
+                        disabled={disabled}
+                        onclick={() => void handlePasteKeywords()}
+                        aria-label={copy.pasteKeywords}
+                        title={copy.pasteKeywords}
+                    ><ClipboardPasteIcon size={13} /></ShButton>
+                    <ShButton
+                        data-persona-keyword-clear
+                        size="icon-xs"
+                        variant="outline"
+                        disabled={disabled || counts.total === 0}
+                        onclick={handleClear}
+                        aria-label={copy.clear}
+                        title={copy.clear}
+                    ><RotateCcwIcon size={13} /></ShButton>
+                </div>
             </div>
         </div>
 
         {#if expanded}
+            <button
+                type="button"
+                data-persona-keyword-import-toggle
+                class="kb-reuse-trigger"
+                class:active={importPanelOpen}
+                aria-expanded={importPanelOpen}
+                disabled={disabled}
+                onclick={handleToggleImportPanel}
+            >
+                <span class="kb-reuse-trigger-left">
+                    <UsersIcon size={14} />
+                    <span>{copy.importFromPersona}</span>
+                    {#if importCandidates.length > 0}
+                        <span class="kb-reuse-count">{importCandidates.length}</span>
+                    {/if}
+                </span>
+                {#if importPanelOpen}
+                    <ArrowLeftIcon size={13} class="kb-reuse-arrow" />
+                {:else}
+                    <ChevronRightIcon size={14} class="kb-reuse-arrow" />
+                {/if}
+            </button>
+
+            {#if feedbackMessage}
+                <p
+                    data-persona-keyword-feedback
+                    class="kb-feedback"
+                    class:is-error={feedbackKind === 'error'}
+                    role="status"
+                >{feedbackMessage}</p>
+            {/if}
+
+            {#if pasteFallbackOpen}
+                <div class="kb-paste-box" data-persona-keyword-paste-fallback>
+                    <label for="persona-keyword-paste-input">{copy.pasteFallbackTitle}</label>
+                    <textarea
+                        id="persona-keyword-paste-input"
+                        data-skin-part="input"
+                        data-persona-keyword-paste-input
+                        rows="3"
+                        bind:value={pasteFallbackText}
+                        placeholder={copy.pasteFallbackPlaceholder}
+                        disabled={disabled}
+                    ></textarea>
+                    <div class="kb-paste-actions">
+                        <ShButton
+                            data-persona-keyword-paste-cancel
+                            size="xs"
+                            variant="outline"
+                            disabled={disabled}
+                            onclick={() => { pasteFallbackOpen = false; pasteFallbackText = '' }}
+                        >{copy.pasteCancel}</ShButton>
+                        <ShButton
+                            data-persona-keyword-paste-apply
+                            size="xs"
+                            variant="primary"
+                            disabled={disabled || !pasteFallbackText.trim()}
+                            onclick={() => applyPastedText(pasteFallbackText)}
+                        >{copy.pasteApply}</ShButton>
+                    </div>
+                </div>
+            {/if}
+
+            {#if importPanelOpen}
+                <div class="kb-import-panel" data-persona-keyword-import-panel>
+                    <div class="kb-import-controls">
+                        <button
+                            type="button"
+                            class="kb-import-back"
+                            data-persona-keyword-import-back
+                            onclick={() => { importPanelOpen = false }}
+                        >
+                            <ArrowLeftIcon size={13} />
+                            <span>{copy.importBack}</span>
+                        </button>
+                        <label class="kb-import-option">
+                            <input
+                                type="checkbox"
+                                data-persona-keyword-import-include-concept
+                                bind:checked={importIncludeConcept}
+                                disabled={disabled}
+                            />
+                            <span>{copy.importIncludeConcept}</span>
+                        </label>
+                        {#if importCandidates.length >= 4}
+                            <input
+                                type="search"
+                                class="kb-import-search"
+                                data-skin-part="input"
+                                data-persona-keyword-import-search
+                                bind:value={importSearch}
+                                placeholder={copy.importSearchPlaceholder}
+                                disabled={disabled}
+                            />
+                        {/if}
+                    </div>
+
+                    <div class="kb-sidebar-scroll kb-import-list">
+                        {#if importCandidates.length === 0}
+                            <p class="kb-import-empty" data-persona-keyword-import-empty>{copy.importEmpty}</p>
+                        {:else if filteredImportCandidates.length === 0}
+                            <p class="kb-import-empty" data-persona-keyword-import-empty>{copy.importNoMatches}</p>
+                        {:else}
+                            {#each filteredImportCandidates as candidate (candidate.key)}
+                                <button
+                                    type="button"
+                                    class="kb-import-card"
+                                    data-persona-keyword-import-item={candidate.personaId || candidate.key}
+                                    disabled={disabled}
+                                    onclick={() => handleImportCandidate(candidate)}
+                                >
+                                    <span class="kb-import-avatar" aria-hidden="true">
+                                        {#if candidate.icon && resolvePersonaIcon}
+                                            {#await resolvePersonaIcon(candidate.icon)}
+                                                <span class="kb-import-avatar-fallback">{candidateInitial(candidate.name)}</span>
+                                            {:then src}
+                                                {#if src}
+                                                    <img src={src} alt="" draggable="false" />
+                                                {:else}
+                                                    <span class="kb-import-avatar-fallback">{candidateInitial(candidate.name)}</span>
+                                                {/if}
+                                            {:catch}
+                                                <span class="kb-import-avatar-fallback">{candidateInitial(candidate.name)}</span>
+                                            {/await}
+                                        {:else}
+                                            <span class="kb-import-avatar-fallback">{candidateInitial(candidate.name)}</span>
+                                        {/if}
+                                    </span>
+                                    <span class="kb-import-card-body">
+                                        <span class="kb-import-card-top">
+                                            <span class="kb-import-name">{candidate.name}</span>
+                                            <span class="kb-import-scope" class:is-character={candidate.scope === 'character'}>
+                                                {candidate.scope === 'character' ? (candidate.scopeLabel || copy.importScopeCharacter) : copy.importScopeGlobal}
+                                            </span>
+                                            {#if candidate.totalCount > 0}
+                                                <span class="kb-import-count">{copy.selectedCount(candidate.totalCount)}</span>
+                                            {/if}
+                                        </span>
+                                        {#if candidate.previewLabels.length > 0}
+                                            <span class="kb-import-chips">
+                                                {#each candidate.previewLabels as label}
+                                                    <span class="kb-import-chip">{label}</span>
+                                                {/each}
+                                                {#if candidate.totalCount > candidate.previewLabels.length}
+                                                    <span class="kb-import-chip kb-import-chip--more">+{candidate.totalCount - candidate.previewLabels.length}</span>
+                                                {/if}
+                                            </span>
+                                        {:else if candidate.metadata.coreConcept}
+                                            <span class="kb-import-concept-only">{copy.importConceptOnly}</span>
+                                        {/if}
+                                        {#if importIncludeConcept && candidate.metadata.coreConcept}
+                                            <span class="kb-import-concept-preview">{candidate.metadata.coreConcept}</span>
+                                        {/if}
+                                    </span>
+                                </button>
+                            {/each}
+                        {/if}
+                    </div>
+                </div>
+            {:else}
             <!-- Category Tabs: counts displayed ONLY here (+ header summary) -->
             <div class="kb-tabs" data-skin-part="tabs" role="tablist" aria-label={copy.title}>
                 {#each tabs as tab (tab.id)}
@@ -631,6 +998,7 @@
                     {/if}
                 </div>
             </div>
+            {/if}
         {/if}
     </aside>
 
@@ -921,10 +1289,360 @@
     }
 
     .kb-header-actions {
-        display: inline-flex;
+        display: flex;
         align-items: center;
         flex-wrap: wrap;
         gap: .35rem;
+        width: 100%;
+    }
+
+    .kb-icon-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: .28rem;
+        margin-left: auto;
+    }
+
+    .kb-reuse-trigger {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: .45rem;
+        width: 100%;
+        min-height: 2rem;
+        padding: .3rem .65rem;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * .95);
+        background: var(--color-surface-inset);
+        color: var(--color-textcolor);
+        font-size: .76rem;
+        font-weight: 600;
+        text-align: left;
+        flex-shrink: 0;
+        transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .kb-reuse-trigger:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--color-selected) 55%, var(--color-surface-inset));
+        border-color: var(--color-borderc);
+    }
+
+    .kb-reuse-trigger.active {
+        background: color-mix(in srgb, var(--color-binding) 22%, var(--color-surface-inset));
+        border-color: var(--color-binding-border);
+    }
+
+    .kb-reuse-trigger:focus-visible,
+    .kb-import-back:focus-visible,
+    .kb-import-card:focus-visible {
+        outline: 2px solid var(--color-borderc);
+        outline-offset: 1px;
+    }
+
+    .kb-reuse-trigger-left {
+        display: inline-flex;
+        align-items: center;
+        gap: .4rem;
+        min-width: 0;
+    }
+
+    .kb-reuse-count {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 1.25rem;
+        height: 1.15rem;
+        padding: 0 .35rem;
+        border-radius: 9999px;
+        background: color-mix(in srgb, var(--color-binding) 28%, var(--color-darkbutton));
+        color: var(--color-textcolor);
+        font-size: .68rem;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+    }
+
+    :global(.kb-reuse-arrow) {
+        color: var(--color-textcolor2);
+        flex-shrink: 0;
+    }
+
+    .kb-feedback {
+        margin: 0;
+        padding: .35rem .58rem;
+        border-radius: calc(var(--risu-radius-lg) * .85);
+        border: 1px solid color-mix(in srgb, var(--color-binding-border) 60%, var(--color-darkborderc));
+        background: color-mix(in srgb, var(--color-binding) 16%, var(--color-surface-inset));
+        color: var(--color-textcolor);
+        font-size: .73rem;
+        line-height: 1.4;
+        flex-shrink: 0;
+    }
+
+    .kb-feedback.is-error {
+        border-color: color-mix(in srgb, var(--color-danger, #ef4444) 65%, var(--color-darkborderc));
+        background: color-mix(in srgb, var(--color-danger, #ef4444) 14%, var(--color-surface-inset));
+    }
+
+    .kb-paste-box {
+        display: flex;
+        flex-direction: column;
+        gap: .38rem;
+        padding: .55rem .62rem;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * 1.05);
+        background: var(--color-surface-inset);
+        flex-shrink: 0;
+    }
+
+    .kb-paste-box label {
+        font-size: .73rem;
+        font-weight: 650;
+        color: var(--color-textcolor);
+    }
+
+    .kb-paste-box textarea {
+        width: 100%;
+        resize: vertical;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * .85);
+        padding: .42rem .58rem;
+        background: var(--color-surface-raised);
+        color: var(--color-textcolor);
+        font-size: .75rem;
+        line-height: 1.4;
+        outline: none;
+    }
+
+    .kb-paste-box textarea:focus {
+        border-color: var(--color-borderc);
+    }
+
+    .kb-paste-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: .35rem;
+    }
+
+    .kb-import-panel {
+        display: flex;
+        flex-direction: column;
+        gap: .5rem;
+        min-height: 0;
+        flex: 1 1 0;
+    }
+
+    .kb-import-controls {
+        display: flex;
+        flex-direction: column;
+        gap: .4rem;
+        flex-shrink: 0;
+    }
+
+    .kb-import-back {
+        display: inline-flex;
+        align-items: center;
+        gap: .32rem;
+        align-self: flex-start;
+        padding: .15rem .35rem;
+        border-radius: calc(var(--risu-radius-lg) * .75);
+        color: var(--color-textcolor2);
+        font-size: .74rem;
+        font-weight: 600;
+        transition: color 140ms ease, background-color 140ms ease;
+    }
+
+    .kb-import-back:hover {
+        color: var(--color-textcolor);
+        background: color-mix(in srgb, var(--color-selected) 45%, transparent);
+    }
+
+    .kb-import-option {
+        display: inline-flex;
+        align-items: center;
+        gap: .4rem;
+        font-size: .75rem;
+        color: var(--color-textcolor2);
+        cursor: pointer;
+        user-select: none;
+    }
+
+    .kb-import-option input {
+        accent-color: var(--color-primary);
+    }
+
+    .kb-import-search {
+        width: 100%;
+        min-height: 1.95rem;
+        padding: .24rem .68rem;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: 9999px;
+        background: var(--color-surface-inset);
+        color: var(--color-textcolor);
+        font-size: .76rem;
+        outline: none;
+    }
+
+    .kb-import-search:focus {
+        border-color: var(--color-borderc);
+    }
+
+    .kb-import-list {
+        gap: .42rem;
+    }
+
+    .kb-import-empty {
+        margin: 0;
+        padding: .9rem .7rem;
+        border: 1px dashed var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * 1.05);
+        background: var(--color-surface-inset);
+        color: var(--color-textcolor2);
+        font-size: .76rem;
+        line-height: 1.48;
+        word-break: keep-all;
+    }
+
+    .kb-import-card {
+        display: flex;
+        align-items: flex-start;
+        gap: .62rem;
+        width: 100%;
+        padding: .55rem .62rem;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * 1.05);
+        background: var(--color-surface-inset);
+        color: var(--color-textcolor);
+        text-align: left;
+        transition: border-color 140ms ease, background-color 140ms ease;
+    }
+
+    .kb-import-card:hover:not(:disabled) {
+        border-color: var(--color-borderc);
+        background: color-mix(in srgb, var(--color-selected) 52%, var(--color-surface-inset));
+    }
+
+    .kb-import-card:disabled {
+        opacity: .6;
+    }
+
+    .kb-import-avatar {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 2.5rem;
+        height: 2.5rem;
+        border-radius: calc(var(--risu-radius-lg) * .9);
+        overflow: hidden;
+        flex-shrink: 0;
+        border: 1px solid var(--color-darkborderc);
+        background: var(--color-surface-raised);
+    }
+
+    .kb-import-avatar img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+    }
+
+    .kb-import-avatar-fallback {
+        font-size: .88rem;
+        font-weight: 700;
+        color: var(--color-textcolor2);
+    }
+
+    .kb-import-card-body {
+        display: flex;
+        flex-direction: column;
+        gap: .3rem;
+        min-width: 0;
+        flex: 1 1 auto;
+    }
+
+    .kb-import-card-top {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: .3rem;
+        min-width: 0;
+    }
+
+    .kb-import-name {
+        font-size: .8rem;
+        font-weight: 700;
+        color: var(--color-textcolor);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 100%;
+    }
+
+    .kb-import-scope {
+        display: inline-flex;
+        align-items: center;
+        padding: .05rem .38rem;
+        border-radius: 9999px;
+        border: 1px solid var(--color-darkborderc);
+        background: var(--color-surface-raised);
+        color: var(--color-textcolor2);
+        font-size: .65rem;
+        font-weight: 600;
+        max-width: 7.5rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .kb-import-scope.is-character {
+        border-color: color-mix(in srgb, var(--color-binding-border) 60%, var(--color-darkborderc));
+        background: color-mix(in srgb, var(--color-binding) 18%, var(--color-surface-raised));
+        color: var(--color-textcolor);
+    }
+
+    .kb-import-count {
+        margin-left: auto;
+        font-size: .68rem;
+        font-weight: 650;
+        color: var(--color-textcolor2);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+    }
+
+    .kb-import-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: .22rem;
+    }
+
+    .kb-import-chip {
+        display: inline-flex;
+        align-items: center;
+        padding: .06rem .38rem;
+        border-radius: 9999px;
+        background: color-mix(in srgb, var(--color-binding) 20%, var(--color-darkbutton));
+        color: var(--color-textcolor);
+        font-size: .68rem;
+        font-weight: 550;
+    }
+
+    .kb-import-chip--more {
+        background: var(--color-surface-raised);
+        color: var(--color-textcolor2);
+        font-variant-numeric: tabular-nums;
+    }
+
+    .kb-import-concept-only {
+        font-size: .71rem;
+        color: var(--color-textcolor2);
+    }
+
+    .kb-import-concept-preview {
+        font-size: .71rem;
+        line-height: 1.35;
+        color: var(--color-textcolor2);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     /* Segmented pill control */

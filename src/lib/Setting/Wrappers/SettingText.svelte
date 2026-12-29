@@ -5,6 +5,7 @@
     import TextInput from 'src/lib/UI/GUI/TextInput.svelte';
     import Help from 'src/lib/Others/Help.svelte';
     import SettingRowLayout from './SettingRowLayout.svelte';
+    import { language } from 'src/lang';
 
     interface Props {
         item: SettingItem;
@@ -14,6 +15,11 @@
     let { item, ctx }: Props = $props();
 
     let localValue: any = $state(untrack(() => getSettingValue(item, ctx)));
+    let resolvedPlaceholder = $derived(
+        item.options?.placeholderKey
+            ? ((language as any)[item.options.placeholderKey] ?? item.options.placeholder)
+            : item.options?.placeholder
+    );
 
     // Sync: DB → local (one-way read)
     $effect(() => {
@@ -38,7 +44,7 @@
             <TextInput
                 className="w-48 text-sm"
                 bind:value={localValue}
-                placeholder={item.options?.placeholder}
+                placeholder={resolvedPlaceholder}
                 hideText={item.options?.hideText}
             />
         {/snippet}
@@ -52,7 +58,7 @@
         className="mt-2"
         marginBottom={true}
         bind:value={localValue}
-        placeholder={item.options?.placeholder}
+        placeholder={resolvedPlaceholder}
         hideText={item.options?.hideText}
     />
 {/if}

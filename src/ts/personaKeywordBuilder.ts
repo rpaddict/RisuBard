@@ -12,6 +12,32 @@ export interface PersonaKeywordBuilderUiSnapshot {
     refineModeChoice: PersonaKeywordRefineMode | null
 }
 
+export interface PersonaBuilderMetadata {
+    version: 1
+    keywordState: PersonaKeywordState
+    coreConcept?: string
+    updatedAt: number
+}
+
+export interface PersonaKeywordImportSource {
+    id?: string
+    name?: string
+    icon?: string
+    builderMetadata?: PersonaBuilderMetadata
+}
+
+export interface PersonaKeywordImportCandidate {
+    key: string
+    personaId: string
+    name: string
+    icon: string
+    scope: 'global' | 'character'
+    scopeLabel?: string
+    metadata: PersonaBuilderMetadata
+    previewLabels: string[]
+    totalCount: number
+}
+
 export interface LocalizedText {
     ko: string
     en: string
@@ -1335,4 +1361,201 @@ export function sanitizePersonaKeywordState(
         customAppearance: typeof obj.customAppearance === 'string' ? obj.customAppearance : '',
         customTrait: typeof obj.customTrait === 'string' ? obj.customTrait : '',
     }
+}
+
+export function hasPersonaKeywordSelections(state: PersonaKeywordState): boolean {
+    return getPersonaKeywordCounts(state).total > 0
+}
+
+export function sanitizePersonaBuilderMetadata(
+    raw: unknown,
+    fallbackLang: PersonaKeywordOutputLang = 'ko',
+): PersonaBuilderMetadata | undefined {
+    if (!raw || typeof raw !== 'object') return undefined
+    const obj = raw as Record<string, unknown>
+    if (!obj.keywordState || typeof obj.keywordState !== 'object') return undefined
+    const keywordState = sanitizePersonaKeywordState(obj.keywordState, fallbackLang)
+    const coreConcept = typeof obj.coreConcept === 'string' ? obj.coreConcept.trim() : ''
+    if (!hasPersonaKeywordSelections(keywordState) && !coreConcept) return undefined
+    const updatedAt = typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)
+        ? obj.updatedAt
+        : Date.now()
+    return {
+        version: 1,
+        keywordState,
+        ...(coreConcept ? { coreConcept } : {}),
+        updatedAt,
+    }
+}
+
+export function createPersonaBuilderMetadata(input: {
+    keywordState: PersonaKeywordState
+    coreConcept?: string
+    updatedAt?: number
+}): PersonaBuilderMetadata | undefined {
+    return sanitizePersonaBuilderMetadata({
+        version: 1,
+        keywordState: input.keywordState,
+        coreConcept: input.coreConcept,
+        updatedAt: input.updatedAt ?? Date.now(),
+    }, input.keywordState.outputLang)
+}
+
+export function resolveNextPersonaBuilderMetadata(
+    existing: PersonaBuilderMetadata | undefined,
+    current: {
+        keywordState?: PersonaKeywordState
+        coreConcept?: string
+        updatedAt?: number
+    },
+): PersonaBuilderMetadata | undefined {
+    const next = current.keywordState
+        ? createPersonaBuilderMetadata({
+            keywordState: current.keywordState,
+            coreConcept: current.coreConcept,
+            updatedAt: current.updatedAt,
+        })
+        : undefined
+    if (next) return next
+    return sanitizePersonaBuilderMetadata(existing)
+}
+
+const PERSONA_KEYWORD_CLIPBOARD_FORMAT = 'risubard-persona-keywords'
+
+function compactPersonaKeywordState(state: PersonaKeywordState): Record<string, unknown> {
+    const compact: Record<string, unknown> = { outputLang: state.outputLang }
+    if (state.activeArchetypeId) compact.activeArchetypeId = state.activeArchetypeId
+
+    const spectrum: Record<string, SpectrumLevel> = {}
+    for (const axis of PERSONA_SPECTRUM_AXES) {
+        if (state.spectrum[axis.id] !== 0) spectrum[axis.id] = state.spectrum[axis.id]
+    }
+    if (Object.keys(spectrum).length > 0) compact.spectrum = spectrum
+
+    const drives: Record<string, string[]> = {}
+    for (const group of PERSONA_DRIVE_GROUPS) {
+        if (state.drives[group.id].length > 0) drives[group.id] = [...state.drives[group.id]]
+    }
+    if (Object.keys(drives).length > 0) compact.drives = drives
+
+    if (state.nuances.length > 0) compact.nuances = [...state.nuances]
+    if (state.speechRegister) compact.speechRegister = state.speechRegister
+    if (state.speechStyles.length > 0) compact.speechStyles = [...state.speechStyles]
+
+    const appearanceSingle: Record<string, string> = {}
+    const appearanceMulti: Record<string, string[]> = {}
+    for (const group of PERSONA_APPEARANCE_GROUPS) {
+        if (group.mode === 'single') {
+            const key = group.id as AppearanceSingleGroupId
+            if (state.appearanceSingle[key]) appearanceSingle[key] = state.appearanceSingle[key]
+        } else {
+            const key = group.id as AppearanceMultiGroupId
+            if (state.appearanceMulti[key].length > 0) appearanceMulti[key] = [...state.appearanceMulti[key]]
+        }
+    }
+    if (Object.keys(appearanceSingle).length > 0) compact.appearanceSingle = appearanceSingle
+    if (Object.keys(appearanceMulti).length > 0) compact.appearanceMulti = appearanceMulti
+    if (state.customAppearance.trim()) compact.customAppearance = state.customAppearance.trim()
+    if (state.customTrait.trim()) compact.customTrait = state.customTrait.trim()
+    return compact
+}
+
+export function serializePersonaKeywordPayload(
+    state: PersonaKeywordState,
+    coreConcept?: string,
+): string {
+    const sanitized = sanitizePersonaKeywordState(state, state.outputLang)
+    const trimmedConcept = coreConcept?.trim() ?? ''
+    const payload: Record<string, unknown> = {
+        format: PERSONA_KEYWORD_CLIPBOARD_FORMAT,
+        version: 1,
+        keywordState: compactPersonaKeywordState(sanitized),
+    }
+    if (trimmedConcept) payload.coreConcept = trimmedConcept
+    return JSON.stringify(payload)
+}
+
+export function parsePersonaKeywordPayload(
+    text: string,
+    fallbackLang: PersonaKeywordOutputLang = 'ko',
+): { keywordState: PersonaKeywordState; coreConcept?: string } | null {
+    const trimmed = text.trim()
+    if (!trimmed) return null
+    let parsed: unknown
+    try {
+        parsed = JSON.parse(trimmed)
+    } catch {
+        return null
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const obj = parsed as Record<string, unknown>
+    const isRecognizedEnvelope =
+        obj.format === PERSONA_KEYWORD_CLIPBOARD_FORMAT
+        || (obj.version === 1 && obj.keywordState && typeof obj.keywordState === 'object')
+    if (!isRecognizedEnvelope || !obj.keywordState || typeof obj.keywordState !== 'object') return null
+
+    const keywordState = sanitizePersonaKeywordState(obj.keywordState, fallbackLang)
+    const coreConcept = typeof obj.coreConcept === 'string' ? obj.coreConcept.trim() : ''
+    if (!hasPersonaKeywordSelections(keywordState) && !coreConcept) return null
+
+    return {
+        keywordState,
+        ...(coreConcept ? { coreConcept } : {}),
+    }
+}
+
+export function collectPersonaKeywordImportCandidates(input: {
+    globalPersonas?: readonly PersonaKeywordImportSource[]
+    characterPersonas?: readonly PersonaKeywordImportSource[]
+    characterName?: string
+    excludePersonaId?: string
+    uiLang: PersonaKeywordOutputLang
+}): PersonaKeywordImportCandidate[] {
+    const results: PersonaKeywordImportCandidate[] = []
+    const seen = new Set<string>()
+    const excludeId = input.excludePersonaId?.trim() || ''
+
+    const pushFromScope = (
+        personas: readonly PersonaKeywordImportSource[] | undefined,
+        scope: 'global' | 'character',
+        scopeLabel?: string,
+    ) => {
+        if (!Array.isArray(personas)) return
+        personas.forEach((persona, index) => {
+            if (!persona || typeof persona !== 'object') return
+            const personaId = typeof persona.id === 'string' ? persona.id.trim() : ''
+            if (excludeId && personaId && personaId === excludeId) return
+            const metadata = sanitizePersonaBuilderMetadata(persona.builderMetadata, input.uiLang)
+            if (!metadata) return
+            const key = `${scope}:${personaId || index}`
+            if (seen.has(key)) return
+            seen.add(key)
+
+            const chipLabels = getSelectedKeywordChips(metadata.keywordState, input.uiLang).map((chip) => chip.label)
+            const customLabels = [
+                ...splitCustomTokens(metadata.keywordState.customTrait),
+                ...splitCustomTokens(metadata.keywordState.customAppearance),
+            ]
+            const previewLabels = uniqueStrings([...chipLabels, ...customLabels]).slice(0, 4)
+            const totalCount = getPersonaKeywordCounts(metadata.keywordState).total
+
+            results.push({
+                key,
+                personaId,
+                name: (persona.name ?? '').trim() || 'User',
+                icon: typeof persona.icon === 'string' ? persona.icon : '',
+                scope,
+                ...(scopeLabel ? { scopeLabel } : {}),
+                metadata,
+                previewLabels,
+                totalCount,
+            })
+        })
+    }
+
+    pushFromScope(input.characterPersonas, 'character', input.characterName?.trim() || undefined)
+    pushFromScope(input.globalPersonas, 'global')
+
+    results.sort((a, b) => b.metadata.updatedAt - a.metadata.updatedAt)
+    return results
 }

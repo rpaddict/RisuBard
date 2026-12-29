@@ -30,8 +30,12 @@
     import PersonaKeywordBuilder from './PersonaKeywordBuilder.svelte'
     import {
         buildPersonaKeywordRefinementInstruction,
+        collectPersonaKeywordImportCandidates,
         mergePersonaKeywordSheet,
+        resolveNextPersonaBuilderMetadata,
+        sanitizePersonaBuilderMetadata,
         updateKeywordRefinementInstruction,
+        type PersonaBuilderMetadata,
         type PersonaKeywordBuilderUiSnapshot,
         type PersonaKeywordCategoryId,
         type PersonaKeywordOutputLang,
@@ -43,7 +47,9 @@
         personaId?: string
         personaName: string
         currentDescription: string
-        onCopyDraft: (draft: string) => void | Promise<void>
+        initialMetadata?: PersonaBuilderMetadata
+        resolvePersonaIcon?: (icon: string) => Promise<string>
+        onCopyDraft: (draft: string, metadata?: PersonaBuilderMetadata) => void | Promise<void>
     }
 
     let {
@@ -51,10 +57,18 @@
         personaId = '',
         personaName,
         currentDescription,
+        initialMetadata = undefined,
+        resolvePersonaIcon = undefined,
         onCopyDraft,
     }: Props = $props()
     const copy = $derived(language.settingsWorkspace.personaManager.builder)
     const draftStorageKey = $derived(personaBuilderDraftStorageKey(personaId, personaName))
+    const uiLang = $derived<PersonaKeywordOutputLang>(
+        language.settingsWorkspace.personaManager.builder.keywordBuilder.outputLangKo === '한국어'
+            && language.settingsWorkspace.personaManager.builder.keywordBuilder.applyReplace === '초안에 적용'
+            ? 'ko'
+            : 'en',
+    )
 
     let taskInstruction = $state(DEFAULT_PERSONA_BUILDER_TASK_PROMPT)
     let styleInstruction = $state('')
@@ -82,8 +96,16 @@
     })
     let activePromptModal = $state<'task' | 'style' | null>(null)
     let currentCharacter = $state<character | undefined>()
+    let savedPersonaMetadata = $state<PersonaBuilderMetadata | undefined>(undefined)
     let generating = $state(false)
     let error = $state('')
+    const importCandidates = $derived(collectPersonaKeywordImportCandidates({
+        globalPersonas: DBState.db.personas ?? [],
+        characterPersonas: currentCharacter?.personas ?? [],
+        characterName: currentCharacter?.name,
+        excludePersonaId: personaId,
+        uiLang,
+    }))
     let abortController: AbortController | null = null
     let dialogElement = $state<HTMLElement | null>(null)
     let draftComparisonElement = $state<HTMLElement | null>(null)
@@ -95,6 +117,7 @@
     let draftSavedIndicator = $state(false)
     let sessionReady = false
     let skipNextDraftRestore = false
+    let skipNextInitialMetadata = false
     let activeDraftStorageKey = ''
     let saveDraftTimer: ReturnType<typeof setTimeout> | null = null
     let wasOpen = false
@@ -150,8 +173,11 @@
         sessionReady = false
         const shouldSkipRestore = skipNextDraftRestore
         skipNextDraftRestore = false
+        const shouldUseInitialMetadata = !skipNextInitialMetadata
+        skipNextInitialMetadata = false
         const storageKey = draftStorageKey
         activeDraftStorageKey = storageKey
+        savedPersonaMetadata = sanitizePersonaBuilderMetadata(initialMetadata)
 
         const { risuChatParser } = await import('src/ts/parser/parser.svelte')
         currentCharacter = getCurrentCharacter() ?? undefined
@@ -219,12 +245,15 @@
                 latestKeywordSnapshot = keywordBuilder?.getSnapshot()
             }
         } else {
+            const restoredMeta = shouldUseInitialMetadata && !initialDraft
+                ? savedPersonaMetadata
+                : undefined
             selections = defaultSelections
             taskInstruction = DEFAULT_PERSONA_BUILDER_TASK_PROMPT
             styleInstruction = selectedStylePreset?.content ?? ''
             taskPresetId = 'builtin:task-default'
             stylePresetId = selectedStylePreset?.id ?? ''
-            coreConcept = ''
+            coreConcept = restoredMeta?.coreConcept ?? ''
             excludeExistingDraft = false
             userInstruction = ''
             lastAutoKeywordInstruction = ''
@@ -237,7 +266,11 @@
             restoredFromDraft = false
             draftSavedIndicator = false
             await tick()
-            keywordBuilder?.resetSelections()
+            if (restoredMeta) {
+                keywordBuilder?.restoreKeywordState(restoredMeta.keywordState)
+            } else {
+                keywordBuilder?.resetSelections()
+            }
             latestKeywordSnapshot = keywordBuilder?.getSnapshot()
         }
 
@@ -297,6 +330,7 @@
     function resetBuilder() {
         clearPersonaBuilderSessionDraft(activeDraftStorageKey || draftStorageKey)
         skipNextDraftRestore = true
+        skipNextInitialMetadata = true
         restoredFromDraft = false
         draftSavedIndicator = false
         latestKeywordSnapshot = undefined
@@ -404,7 +438,13 @@
         error = ''
         try {
             const copiedDraft = draft.trim()
-            await onCopyDraft(copiedDraft)
+            const currentSnapshot = keywordBuilder?.getSnapshot() ?? latestKeywordSnapshot
+            const nextMetadata = resolveNextPersonaBuilderMetadata(savedPersonaMetadata, {
+                keywordState: currentSnapshot?.keywordState,
+                coreConcept,
+            })
+            await onCopyDraft(copiedDraft, nextMetadata)
+            savedPersonaMetadata = nextMetadata
             originalDraft = copiedDraft
             baseDescription = copiedDraft
             recordOriginalDraft(copiedDraft)
@@ -484,6 +524,8 @@
             bind:coreConcept
             disabled={generating}
             hasExistingDraft={hasExistingPersonaText}
+            importCandidates={importCandidates}
+            resolvePersonaIcon={resolvePersonaIcon}
             onApplySheet={(sheet, mode) => applyKeywordSheet(sheet, mode)}
             onRefineWithAi={(sheet, outputLang, refineMode, selectedCategories) => void refineKeywordSheetWithAi(sheet, outputLang, refineMode, selectedCategories)}
             onRefineModeChange={handleRefineModeChange}

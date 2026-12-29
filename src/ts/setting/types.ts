@@ -100,6 +100,7 @@ export interface SettingOptions {
     
     // text, textarea
     placeholder?: string;
+    placeholderKey?: string;
     hideText?: boolean;     // For password-like inputs
     // textarea
     resizable?: boolean;

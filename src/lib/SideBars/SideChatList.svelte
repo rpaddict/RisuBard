@@ -28,7 +28,7 @@
     import { changeChatTo, createChatCopyName, requestImmediateSave, trackChatForSave } from "src/ts/globalApi.svelte";
     import { forageStorage } from "src/ts/globalApi.svelte";
     import { completeMemoryWikiFork, forkMemoryWiki } from "src/ts/risubard/memoryWikiFork";
-    import { createNumberedDisplayName, createUniqueDisplayName } from 'src/ts/displayName';
+    import { createNewChatDisplayName, createUniqueDisplayName } from 'src/ts/displayName';
     import { doingChat, isAnyGenerating } from "src/ts/process/generationState";
     import { isWikiGenerating } from "src/ts/risubard/wikiGenerationState";
     import ChatManagerDialog from "./ChatManagerDialog.svelte";
@@ -177,10 +177,12 @@
         const newChat: Chat = {
             message: [] as any[],
             note: '',
-            name: createNumberedDisplayName(
-                resolveNewChatPersonaName(DBState.db, chara, activeChat, modelDefaults.bindedPersona),
-                chara.chats,
-            ),
+            name: createNewChatDisplayName({
+                mode: DBState.db.newChatNameMode,
+                customName: DBState.db.newChatNameCustom,
+                resolvePersonaName: () => resolveNewChatPersonaName(DBState.db, chara, activeChat, modelDefaults.bindedPersona),
+                existing: chara.chats,
+            }),
             localLore: [] as any[],
             fmIndex: -1,
             id: v4(),

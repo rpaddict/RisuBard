@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'vitest'
 import {
     createIncrementedCopyDisplayName,
+    createNewChatDisplayName,
     createNumberedDisplayName,
     createUniqueDisplayName,
     normalizeDisplayName,
+    normalizeNewChatNameMode,
 } from './displayName'
 
 describe('display names', () => {
@@ -36,6 +38,51 @@ describe('display names', () => {
         expect(createNumberedDisplayName('타쿠미', ['타쿠미 1', '타쿠미 2'])).toBe('타쿠미 3')
         expect(createNumberedDisplayName('  Tanya  ', ['tanya 1'])).toBe('Tanya 2')
         expect(createNumberedDisplayName('   ', [])).toBe('New Chat 1')
+    })
+
+    test('resolves new chat display names according to naming mode', () => {
+        expect(normalizeNewChatNameMode('persona')).toBe('persona')
+        expect(normalizeNewChatNameMode('new-chat')).toBe('new-chat')
+        expect(normalizeNewChatNameMode('custom')).toBe('custom')
+        expect(normalizeNewChatNameMode('invalid')).toBe('persona')
+        expect(normalizeNewChatNameMode(undefined)).toBe('persona')
+
+        let personaCalls = 0
+        const resolvePersonaName = () => {
+            personaCalls++
+            return '타쿠미'
+        }
+
+        expect(createNewChatDisplayName({
+            mode: 'persona',
+            customName: '스토리',
+            resolvePersonaName,
+            existing: ['타쿠미 1'],
+        })).toBe('타쿠미 2')
+        expect(personaCalls).toBe(1)
+
+        expect(createNewChatDisplayName({
+            mode: 'new-chat',
+            customName: '스토리',
+            resolvePersonaName,
+            existing: ['New Chat 1'],
+        })).toBe('New Chat 2')
+        expect(personaCalls).toBe(1)
+
+        expect(createNewChatDisplayName({
+            mode: 'custom',
+            customName: '  스토리  ',
+            resolvePersonaName,
+            existing: ['스토리 1'],
+        })).toBe('스토리 2')
+        expect(personaCalls).toBe(1)
+
+        expect(createNewChatDisplayName({
+            mode: 'custom',
+            customName: '   ',
+            resolvePersonaName,
+            existing: [],
+        })).toBe('New Chat 1')
     })
 
     test('increments or appends trailing numbers when copying chats without adding Copy', () => {

@@ -10,6 +10,7 @@ import { changeLanguage, language } from '../../lang';
 import { DEFAULT_CHAT_LOAD_ADDITIONAL_PAGES, DEFAULT_CHAT_LOAD_INITIAL_PAGES, normalizeChatLoadPages } from '../chatLoadPages';
 import { normalizeChatPageSize } from '../chatPagination';
 import { normalizeChatUploadChunkMiB } from './chatUploadSettings';
+import { normalizeNewChatNameMode, type NewChatNameMode } from '../displayName';
 import { normalizeCollectionOrganizers, type CollectionOrganizers } from '../collectionOrganizer';
 import type { RisuPlugin } from '../plugins/plugins.svelte';
 import type {triggerscript as triggerscriptMain} from '../process/triggers';
@@ -884,6 +885,8 @@ export function setDatabase(data:Database){
     data.showPresetInSidebar ??= true
     data.showPersonaInSidebar ??= true
     data.pinPersonaOnNewChat ??= true
+    data.newChatNameMode = normalizeNewChatNameMode(data.newChatNameMode)
+    data.newChatNameCustom = typeof data.newChatNameCustom === 'string' ? data.newChatNameCustom : ''
     data.sidebarMinimalMode ??= false
     data.sidebarChatListViewMode ??= 'list'
     data.sidebarRecentModelLimit ??= 5
@@ -1637,6 +1640,7 @@ export interface RisuPersona {
     customModuleToggle?:string
     embeddedModule?:RisuModule
     portraitPrompt?:import('../bardPainter/personaPortrait').PersonaPortraitPrompt
+    builderMetadata?:import('../personaKeywordBuilder').PersonaBuilderMetadata
 }
 
 export type BlockedRealmCreator = {
@@ -2178,6 +2182,8 @@ export interface Database{
     showPresetInSidebar:boolean
     showPersonaInSidebar:boolean
     pinPersonaOnNewChat:boolean
+    newChatNameMode?: NewChatNameMode
+    newChatNameCustom?: string
     sidebarMinimalMode?:boolean
     sidebarChatListViewMode?: 'list' | 'thumbnail'
     sidebarRecentModelLimit?:number

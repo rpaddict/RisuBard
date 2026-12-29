@@ -7,6 +7,7 @@ import { reencodeImage } from "./process/files/inlays"
 import { PngChunk } from "./pngChunk"
 import { v4 } from "uuid"
 import type { RisuPersona } from "./storage/database.svelte"
+import { sanitizePersonaBuilderMetadata, type PersonaBuilderMetadata } from "./personaKeywordBuilder"
 
 export async function selectPersonaImg(persona: RisuPersona): Promise<boolean> {
     const selected = await selectSingleFile(['png'])
@@ -55,6 +56,7 @@ interface PersonaCard {
     personaPrompt: string
     note?: string
     customModuleToggle?: string
+    builderMetadata?: PersonaBuilderMetadata
 }
 
 export async function exportUserPersona(persona?: RisuPersona) {
@@ -80,11 +82,13 @@ export async function exportUserPersona(persona?: RisuPersona) {
         img = await readImage(current.icon)
     }
 
+    const builderMetadata = sanitizePersonaBuilderMetadata(current.builderMetadata)
     let card: PersonaCard = safeStructuredClone({
         name: current.name,
         personaPrompt: current.personaPrompt,
         note: current.note,
         ...(current.customModuleToggle ? { customModuleToggle: current.customModuleToggle } : {}),
+        ...(builderMetadata ? { builderMetadata } : {}),
     })
 
     alertStore.set({
@@ -132,6 +136,7 @@ export async function importUserPersona(target?: RisuPersona[]): Promise<RisuPer
         const data: PersonaCard = JSON.parse(Buffer.from(decoded, 'base64').toString('utf-8'))
         if (data.name && data.personaPrompt) {
             const db = getDatabase()
+            const builderMetadata = sanitizePersonaBuilderMetadata(data.builderMetadata)
             const imported: RisuPersona = {
                 name: data.name,
                 icon: await saveImage(await reencodeImage(v.data)),
@@ -140,6 +145,7 @@ export async function importUserPersona(target?: RisuPersona[]): Promise<RisuPer
                 ...(typeof data.customModuleToggle === 'string' && data.customModuleToggle.length > 0
                     ? { customModuleToggle: data.customModuleToggle }
                     : {}),
+                ...(builderMetadata ? { builderMetadata } : {}),
                 id: v4()
             }
             ;(target ?? db.personas).push(imported)

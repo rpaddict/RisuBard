@@ -253,6 +253,21 @@ describe('SideChatList avoids unnecessary chat/Lua UI redraws', () => {
         document.querySelector<HTMLButtonElement>('[data-sidebar-new-chat]')!.click()
         await tick()
         expect(chara.chats[0].name).toBe('타쿠미 2')
+
+        DBState.db.newChatNameMode = 'new-chat'
+        document.querySelector<HTMLButtonElement>('[data-sidebar-new-chat]')!.click()
+        await tick()
+        expect(chara.chats[0].name).toBe('New Chat 1')
+
+        DBState.db.newChatNameMode = 'custom'
+        DBState.db.newChatNameCustom = '스토리'
+        document.querySelector<HTMLButtonElement>('[data-sidebar-new-chat]')!.click()
+        await tick()
+        expect(chara.chats[0].name).toBe('스토리 1')
+
+        document.querySelector<HTMLButtonElement>('[data-sidebar-new-chat]')!.click()
+        await tick()
+        expect(chara.chats[0].name).toBe('스토리 2')
     })
 
     test('opens the header share flyout menu and triggers current export, all export, import, and merge actions', async () => {
