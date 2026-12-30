@@ -176,7 +176,7 @@
         {#if confirm === 'reset'}
             <div class="confirm" role="alert"><p>장면, 초안, 프롬프트 대화와 참고 삽화를 비웁니다. 생성 설정, 프리셋과 갤러리 이미지, 본문에 넣은 그림은 그대로입니다.</p><div class="row"><button type="button" class="danger" disabled={blocked || streaming} onclick={() => void resetWorkspace()}>리셋</button><button type="button" onclick={() => confirm = null}>취소</button></div></div>
         {/if}
-        {#if sceneSuggestion}
+        {#if sceneSuggestion && session.settings.decisionSuggestEnabled === true}
             <div class="confirm" role="status" data-bard-painter-suggestion>
                 <p><strong>추천 삽화 장면 ({sceneSuggestion.shotLabel}, {Math.round(sceneSuggestion.score * 100)}%)</strong><br />{sceneSuggestion.excerpt}</p>
                 <div class="row">

@@ -19,7 +19,7 @@ import { get } from 'svelte/store'
 import { untrack } from 'svelte'
 import { ensureChatHydrated } from '../storage/chatStorage'
 import { resolvePersonaById } from '../personaScopes'
-import { createPainterSettings, painterGenerationSettings, painterImageSize, painterSizeMode, type PainterSettings } from './types'
+import { createPainterSettings, painterGenerationSettings, resolvePainterGenerationSettings, painterImageSize, painterSizeMode, type PainterSettings } from './types'
 import { painterActiveModules, painterImageToggleScope, painterPromptDatabase, painterPromptPreset } from './imagePreset'
 import type { PainterContext, PainterDraft, PainterFragment, PainterSubject } from './types'
 import type { PainterLibraryData } from './types'
@@ -332,10 +332,14 @@ export class PainterSession {
     get hasGenerationOverrides() { return this.generationSettingsPinned || this.data.settingsScope !== 'global' }
     get settings(): PainterSettings {
         const local = this.data.settings
-        const shared = this.bot.settings ?? (this.data.settingsScope === 'global' ? DBState.db.bardPainterSettings : undefined)
-        const merged = { ...local, ...shared, context: { ...local.context, ...shared?.context } }
+        const active = resolvePainterGenerationSettings(this.data, this.bot.settings, DBState.db.bardPainterSettings)
+        const merged = {
+            ...local, ...active,
+            decisionSuggestEnabled: active?.decisionSuggestEnabled === true,
+            context: { ...local.context, ...active?.context },
+        }
         // Legacy shared settings decide their own size mode instead of inheriting a newer local default.
-        if (shared && shared.sizeMode === undefined) merged.sizeMode = painterSizeMode(shared)
+        if (active && active !== local && active.sizeMode === undefined) merged.sizeMode = painterSizeMode(active)
         return merged
     }
     async updateGenerationSettings(settings: PainterSettings) {
