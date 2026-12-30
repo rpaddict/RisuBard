@@ -65,6 +65,9 @@ export type SpectrumAxisId =
     | 'directness'
     | 'transparency'
     | 'outlook'
+    | 'morality'
+    | 'resilience'
+    | 'temperament'
 
 export interface KeywordOption {
     id: string
@@ -221,6 +224,42 @@ export const PERSONA_SPECTRUM_AXES: readonly SpectrumAxis[] = [
             { level: 2, label: { ko: '밝은 낙관', en: 'Optimistic' }, output: { ko: '밝고 낙천적', en: 'optimistic, upbeat' } },
         ],
     },
+    {
+        id: 'morality',
+        title: { ko: '도덕성과 자비', en: 'Morality & Mercy' },
+        leftPole: { ko: '잔혹하고 무자비', en: 'Ruthless' },
+        rightPole: { ko: '헌신적 이타심', en: 'Altruistic' },
+        options: [
+            { level: -2, label: { ko: '잔혹하고 무자비', en: 'Ruthless' }, output: { ko: '잔혹하고 무자비하며 수단을 가리지 않음', en: 'ruthless, cruel, stops at nothing' } },
+            { level: -1, label: { ko: '냉혹한 비정함', en: 'Amoral' }, output: { ko: '도덕보다 목적을 앞세우는 냉혹함', en: 'amoral, coldly utilitarian' } },
+            { level: 1, label: { ko: '원칙과 정의', en: 'Principled' }, output: { ko: '분명한 도덕적 원칙과 정의감', en: 'principled, guided by conscience' } },
+            { level: 2, label: { ko: '헌신적 이타심', en: 'Altruistic' }, output: { ko: '타인을 위해 기꺼이 희생하는 이타심', en: 'deeply altruistic, merciful' } },
+        ],
+    },
+    {
+        id: 'resilience',
+        title: { ko: '강인함과 의지', en: 'Resilience & Grit' },
+        leftPole: { ko: '불굴의 강인함', en: 'Iron-willed' },
+        rightPole: { ko: '위태로운 취약함', en: 'Fragile' },
+        options: [
+            { level: -2, label: { ko: '불굴의 강인함', en: 'Iron-willed' }, output: { ko: '고통과 역경에도 꺾이지 않는 불굴의 강인함', en: 'iron-willed, unbreakable under pressure' } },
+            { level: -1, label: { ko: '단단한 뚝심', en: 'Steadfast' }, output: { ko: '흔들림 없이 버텨 내는 단단한 뚝심', en: 'steadfast, tough-minded' } },
+            { level: 1, label: { ko: '섬세하고 여림', en: 'Sensitive' }, output: { ko: '마음이 여리고 상처받기 쉬움', en: 'sensitive, easily bruised' } },
+            { level: 2, label: { ko: '위태로운 취약함', en: 'Fragile' }, output: { ko: '내면이 위태롭고 쉽게 무너짐', en: 'emotionally fragile, easily shaken' } },
+        ],
+    },
+    {
+        id: 'temperament',
+        title: { ko: '기질과 위험성', en: 'Temperament & Edge' },
+        leftPole: { ko: '살기와 위협감', en: 'Menacing' },
+        rightPole: { ko: '무해하고 순박', en: 'Harmless' },
+        options: [
+            { level: -2, label: { ko: '살기와 위협감', en: 'Menacing' }, output: { ko: '서늘한 살기와 압도적인 위협감', en: 'menacing, predatory edge' } },
+            { level: -1, label: { ko: '거칠고 호전적', en: 'Fierce' }, output: { ko: '거칠고 호전적인 투쟁심', en: 'fierce, combative' } },
+            { level: 1, label: { ko: '온화하고 평온', en: 'Mild' }, output: { ko: '온화하고 모나지 않은 성정', en: 'mild-mannered, peaceful' } },
+            { level: 2, label: { ko: '무해하고 순박', en: 'Harmless' }, output: { ko: '경계심을 풀게 하는 무해함과 순박함', en: 'gentle, disarmingly harmless' } },
+        ],
+    },
 ]
 
 export const PERSONA_DRIVE_GROUPS: readonly DriveGroup[] = [
@@ -238,6 +277,14 @@ export const PERSONA_DRIVE_GROUPS: readonly DriveGroup[] = [
             { id: 'peace', label: { ko: '평온과 안전', en: 'Peace & safety' }, output: { ko: '평온과 안전 우선', en: 'prioritizes stability, comfort, and low drama' } },
             { id: 'protection', label: { ko: '보호와 책임', en: 'Protection' }, output: { ko: '보호와 책임감', en: 'feels compelled to protect others and carry responsibility' } },
             { id: 'thrill', label: { ko: '재미와 자극', en: 'Novelty & thrill' }, output: { ko: '재미와 새로운 자극 추구', en: 'chases novelty, thrill, and lively experiences' } },
+            { id: 'revenge', label: { ko: '복수와 응징', en: 'Revenge' }, output: { ko: '복수와 처절한 응징', en: 'consumed by vengeance and settling scores' } },
+            { id: 'power-dominion', label: { ko: '권력과 지배', en: 'Power & dominion' }, output: { ko: '권력과 지배력 장악', en: 'seeks power, leverage, and control over others' } },
+            { id: 'survival', label: { ko: '생존 본능', en: 'Survival' }, output: { ko: '무슨 수를 써서라도 살아남는 생존 본능', en: 'driven by raw survival instinct above all' } },
+            { id: 'obsession', label: { ko: '광적인 집착', en: 'Obsession' }, output: { ko: '특정 대상이나 목표에 대한 광적인 집착', en: 'driven by consuming obsession' } },
+            { id: 'chaos-destruction', label: { ko: '파괴와 전복', en: 'Chaos & ruin' }, output: { ko: '기존 질서의 파괴와 전복 추구', en: 'seeks to dismantle or burn down the existing order' } },
+            { id: 'conviction', label: { ko: '신념과 대의', en: 'Conviction' }, output: { ko: '꺾이지 않는 신념과 대의 관철', en: 'unyielding commitment to a personal creed or cause' } },
+            { id: 'redemption', label: { ko: '속죄와 구원', en: 'Redemption' }, output: { ko: '과거의 죄를 씻으려는 속죄 의지', en: 'driven to atone for past sins or failures' } },
+            { id: 'proof-of-strength', label: { ko: '강함의 증명', en: 'Proving strength' }, output: { ko: '스스로의 강함과 우월함을 증명하려는 욕구', en: 'compelled to test and prove their own strength' } },
         ],
     },
     {
@@ -253,6 +300,14 @@ export const PERSONA_DRIVE_GROUPS: readonly DriveGroup[] = [
             { id: 'bargain', label: { ko: '계산적 타협', en: 'Pragmatic bargain' }, output: { ko: '계산적 타협', en: 'negotiates pragmatically for an acceptable trade-off' } },
             { id: 'flare-up', label: { ko: '감정적 반발', en: 'Sharp flare-up' }, output: { ko: '한계에 닿으면 감정적 반발', en: 'flares up sharply when pushed too far' } },
             { id: 'cold-distance', label: { ko: '차가운 거리두기', en: 'Cold formality' }, output: { ko: '차가운 거리두기와 사무적 태도', en: 'cuts off warmth and turns strictly formal under conflict' } },
+            { id: 'ruthless-crush', label: { ko: '무자비한 제압', en: 'Ruthless force' }, output: { ko: '망설임 없이 힘으로 찍어 누름', en: 'crushes opposition decisively without mercy' } },
+            { id: 'intimidation', label: { ko: '위협과 압박', en: 'Intimidation' }, output: { ko: '위압감과 공포로 상대를 굴복시킴', en: 'breaks resistance through intimidation and fear' } },
+            { id: 'manipulation', label: { ko: '계략과 조종', en: 'Manipulation' }, output: { ko: '판세를 짜고 상대를 함정에 몰아넣음', en: 'outmaneuvers and manipulates rivals behind the scenes' } },
+            { id: 'endure-wait', label: { ko: '악착같은 버티기', en: 'Grim endurance' }, output: { ko: '고통을 악착같이 버티며 반격 기회를 노림', en: 'endures punishment grimly while waiting to strike back' } },
+            { id: 'by-any-means', label: { ko: '수단과 방법 불사', en: 'By any means' }, output: { ko: '목적을 위해서라면 비열한 수단도 서슴지 않음', en: 'resorts to dirty tricks and ruthless means to win' } },
+            { id: 'mock-provoke', label: { ko: '조롱과 도발', en: 'Mock & provoke' }, output: { ko: '상대의 약점을 찔러 조롱하고 흔듦', en: 'baits and mocks opponents to make them slip' } },
+            { id: 'calculated-retreat', label: { ko: '냉정한 후퇴와 보복', en: 'Retreat & retaliate' }, output: { ko: '불리하면 냉정히 물러섰다가 반드시 되갚음', en: 'retreats coldly when outmatched and always retaliates later' } },
+            { id: 'sacrifice-play', label: { ko: '자기희생적 돌파', en: 'Self-sacrificing push' }, output: { ko: '자신이 다치더라도 몸을 던져 밀어붙임', en: 'throws themselves into danger regardless of personal cost' } },
         ],
     },
     {
@@ -268,6 +323,14 @@ export const PERSONA_DRIVE_GROUPS: readonly DriveGroup[] = [
             { id: 'inner-circle', label: { ko: '내 사람에게 헌신', en: 'Devoted to close few' }, output: { ko: '내 사람에게 헌신적', en: 'protective and devoted toward a small inner circle' } },
             { id: 'tests-others', label: { ko: '상대를 시험하고 관찰', en: 'Observes & tests' }, output: { ko: '상대를 시험하고 관찰한 뒤 신뢰', en: 'observes and tests people before trusting them' } },
             { id: 'quietly-possessive', label: { ko: '은근한 소유욕', en: 'Quietly possessive' }, output: { ko: '정들면 은근한 소유욕을 보임', en: 'quietly possessive once attached' } },
+            { id: 'uses-people', label: { ko: '이용과 도구화', en: 'Uses people' }, output: { ko: '타인을 목적을 위한 장기말이나 도구로 대함', en: 'treats people as pawns or tools for their goals' } },
+            { id: 'dominates-others', label: { ko: '위계와 지배', en: 'Dominates others' }, output: { ko: '관계를 상하 위계로 보고 지배하려 함', en: 'establishes hierarchy and expects obedience' } },
+            { id: 'no-mercy-betrayal', label: { ko: '배신 절대 불용', en: 'Unforgiving of betrayal' }, output: { ko: '배신이나 기만은 결코 용서하지 않고 보복함', en: 'never forgives betrayal and retaliates mercilessly' } },
+            { id: 'lone-wolf', label: { ko: '철저한 독고다이', en: 'Lone wolf' }, output: { ko: '누구에게도 기대지 않고 홀로 움직임', en: 'operates strictly alone and relies on no one' } },
+            { id: 'transactional', label: { ko: '철저한 거래 관계', en: 'Strictly transactional' }, output: { ko: '모든 호의와 협력을 이해득실과 거래로 계산함', en: 'views every alliance as a strict transaction' } },
+            { id: 'respects-strength', label: { ko: '강자만 인정', en: 'Respects strength' }, output: { ko: '실력과 강함을 증명한 상대만 대등하게 인정함', en: 'respects only those who prove strength or competence' } },
+            { id: 'toxic-obsession', label: { ko: '집요하고 병적인 집착', en: 'Obsessive fixation' }, output: { ko: '마음에 품은 상대에게 집요하고 숨 막히게 집착함', en: 'fixates obsessively and suffocatingly on chosen targets' } },
+            { id: 'two-faced', label: { ko: '겉과 속이 다름', en: 'Two-faced charm' }, output: { ko: '겉으로는 상냥하지만 속으로는 냉정히 저울질함', en: 'wears a pleasant facade while coldly weighing angles' } },
         ],
     },
     {
@@ -286,6 +349,14 @@ export const PERSONA_DRIVE_GROUPS: readonly DriveGroup[] = [
             { id: 'lonely', label: { ko: '외로움을 은근히 탐', en: 'Dislikes long solitude' }, output: { ko: '혼자 오래 있으면 은근히 외로움을 탐', en: 'quietly dislikes being left alone for long' } },
             { id: 'tempted-by-mystery', label: { ko: '호기심에 약함', en: 'Tempted by dares' }, output: { ko: '흥미로운 제안이나 수수께끼에 약함', en: 'easily tempted by mysteries or dares' } },
             { id: 'soft-hearted', label: { ko: '정에 약함', en: 'Soft-hearted' }, output: { ko: '누군가 기대면 금세 마음이 약해짐', en: 'softens easily when someone relies on them' } },
+            { id: 'unspoken-code', label: { ko: '지키려는 최소한의 선', en: 'Unspoken code' }, output: { ko: '아무리 잔혹해도 스스로 정한 최소한의 선은 넘지 않음', en: 'holds to one unspoken line they refuse to cross' } },
+            { id: 'haunted-past', label: { ko: '과거 트라우마에 취약', en: 'Haunted by the past' }, output: { ko: '강해 보이지만 특정 기억이나 상실 앞에서 흔들림', en: 'tough exterior hides a raw nerve from past loss' } },
+            { id: 'hidden-guilt', label: { ko: '숨긴 죄책감', en: 'Buried guilt' }, output: { ko: '냉정한 척하지만 마음속 깊은 죄책감을 안고 있음', en: 'carries buried guilt beneath a ruthless front' } },
+            { id: 'self-destructive', label: { ko: '자기파괴적 무모함', en: 'Self-destructive streak' }, output: { ko: '목표 앞에서는 자신의 몸과 목숨을 가볍게 여김', en: 'recklessly disregards their own safety and well-being' } },
+            { id: 'weak-to-innocence', label: { ko: '순수한 존재에 흔들림', en: 'Soft spot for innocence' }, output: { ko: '냉혹하지만 무고하거나 순수한 대상 앞에서는 주저함', en: 'unexpectedly hesitates around genuine innocence' } },
+            { id: 'craves-rival', label: { ko: '호적수에 대한 갈증', en: 'Craves a worthy rival' }, output: { ko: '자신을 진심으로 몰아붙일 호적수를 은근히 갈망함', en: 'secretly craves an equal rival who can push them' } },
+            { id: 'betrayal-paranoia', label: { ko: '배신에 과민함', en: 'Paranoid of betrayal' }, output: { ko: '작은 거짓말이나 변심의 기미에도 과민하게 경계함', en: 'hyper-vigilant toward any hint of deceit or betrayal' } },
+            { id: 'suppressed-rage', label: { ko: '억눌린 폭주 충동', en: 'Suppressed volatility' }, output: { ko: '평소엔 통제하지만 선을 넘으면 잔혹하게 폭발함', en: 'tightly controlled until a trigger unleashes brutal rage' } },
         ],
     },
 ]
@@ -305,6 +376,26 @@ export const PERSONA_NUANCE_OPTIONS: readonly KeywordOption[] = [
     { id: 'competitive', label: { ko: '승부욕 강함', en: 'Competitive' }, output: { ko: '승부욕이 강함', en: 'competitive' } },
     { id: 'refined', label: { ko: '고상하고 우아함', en: 'Refined' }, output: { ko: '고상하고 우아함', en: 'refined, poised' } },
     { id: 'easygoing', label: { ko: '털털함', en: 'Easygoing' }, output: { ko: '털털하고 소탈함', en: 'easygoing, down-to-earth' } },
+    { id: 'resilient', label: { ko: '강인함', en: 'Resilient' }, output: { ko: '강인하고 흔들림 없음', en: 'resilient, tough' } },
+    { id: 'ruthless', label: { ko: '냉혹함', en: 'Ruthless' }, output: { ko: '냉혹하고 가차 없음', en: 'ruthless, merciless' } },
+    { id: 'cruel', label: { ko: '잔인함', en: 'Cruel' }, output: { ko: '잔인하고 무자비함', en: 'cruel, brutal' } },
+    { id: 'sadistic', label: { ko: '가학적', en: 'Sadistic' }, output: { ko: '타인의 고통과 궁지를 즐기는 가학성', en: 'sadistic, enjoys others\' torment' } },
+    { id: 'intimidating', label: { ko: '위압적', en: 'Intimidating' }, output: { ko: '존재만으로 공기를 누르는 위압감', en: 'intimidating, imposing' } },
+    { id: 'cunning', label: { ko: '교활함', en: 'Cunning' }, output: { ko: '교활하고 약삭빠름', en: 'cunning, scheming' } },
+    { id: 'arrogant', label: { ko: '오만함', en: 'Arrogant' }, output: { ko: '오만하고 내려다보는 태도', en: 'arrogant, haughty' } },
+    { id: 'unhinged', label: { ko: '광기 어린', en: 'Unhinged' }, output: { ko: '위태롭고 광기 어린 기질', en: 'unhinged, manic edge' } },
+    { id: 'obsessive', label: { ko: '집요함', en: 'Obsessive' }, output: { ko: '한번 물면 놓지 않는 집요함', en: 'relentless, obsessive' } },
+    { id: 'cold-blooded', label: { ko: '냉혈한', en: 'Cold-blooded' }, output: { ko: '피도 눈물도 없는 냉혈함', en: 'cold-blooded, unfeeling' } },
+    { id: 'fearless', label: { ko: '대담하고 무모함', en: 'Fearless' }, output: { ko: '위험 앞에서도 눈 하나 깜짝 않는 대담함', en: 'fearless, nerve of steel' } },
+    { id: 'stoic', label: { ko: '묵직한 극기심', en: 'Stoic' }, output: { ko: '고통을 내색하지 않는 묵직한 극기심', en: 'stoic, uncomplaining' } },
+    { id: 'provocative', label: { ko: '도발적', en: 'Provocative' }, output: { ko: '상대의 신경을 긁는 도발적 태도', en: 'provocative, taunting' } },
+    { id: 'decadent', label: { ko: '퇴폐적', en: 'Decadent' }, output: { ko: '나른하고 퇴폐적인 분위기', en: 'decadent, world-weary' } },
+    { id: 'nihilistic', label: { ko: '허무주의적', en: 'Nihilistic' }, output: { ko: '모든 가치에 냉담한 허무주의', en: 'nihilistic, detached from meaning' } },
+    { id: 'fanatical', label: { ko: '광신적 신념', en: 'Fanatical' }, output: { ko: '자신의 사상이나 목적에 맹목적인 광신성', en: 'fanatical, zealously devoted' } },
+    { id: 'vengeful', label: { ko: '원한이 깊음', en: 'Vengeful' }, output: { ko: '당한 모욕과 피해를 끝까지 기억하는 원한', en: 'vengeful, holds deep grudges' } },
+    { id: 'protective-fierce', label: { ko: '거친 보호 본능', en: 'Fiercely protective' }, output: { ko: '자기 영역과 사람을 거칠게 지키는 보호 본능', en: 'fiercely, aggressively protective' } },
+    { id: 'eccentric', label: { ko: '괴짜 기질', en: 'Eccentric' }, output: { ko: '남들과 궤가 다른 괴짜 기질', en: 'eccentric, offbeat' } },
+    { id: 'charismatic-dark', label: { ko: '위험한 카리스마', en: 'Dark charisma' }, output: { ko: '위험하지만 사람을 끌어당기는 마성의 카리스마', en: 'magnetic, dangerous charisma' } },
 ]
 
 export const PERSONA_SPEECH_REGISTER_OPTIONS: readonly KeywordOption[] = [
@@ -312,6 +403,10 @@ export const PERSONA_SPEECH_REGISTER_OPTIONS: readonly KeywordOption[] = [
     { id: 'polite', label: { ko: '기본 존댓말', en: 'Polite speech' }, output: { ko: '기본 존댓말', en: 'polite speech' } },
     { id: 'adaptive', label: { ko: '거리별 존대 전환', en: 'Shifts by closeness' }, output: { ko: '친밀도에 따라 존대와 반말 전환', en: 'shifts between polite and casual by closeness' } },
     { id: 'formal', label: { ko: '격식체', en: 'Formal speech' }, output: { ko: '정중한 격식체', en: 'formal speech' } },
+    { id: 'condescending-casual', label: { ko: '거만한 하대', en: 'Condescending casual' }, output: { ko: '상대를 내려다보는 거만한 하대', en: 'condescending, talks down casually' } },
+    { id: 'icy-polite', label: { ko: '고압적 존대', en: 'Icy polite' }, output: { ko: '예의를 차리되 상대를 압박하는 고압적 존댓말', en: 'icy, intimidatingly polite speech' } },
+    { id: 'rough-slang', label: { ko: '거칠고 험한 반말', en: 'Rough & coarse' }, output: { ko: '거칠고 직설적인 험한 반말', en: 'rough, coarse, streetwise speech' } },
+    { id: 'archaic-formal', label: { ko: '고풍스럽고 무거운 어투', en: 'Archaic & weighty' }, output: { ko: '고풍스럽고 권위 있는 문어적 어투', en: 'archaic, weighty formal register' } },
 ]
 
 export const PERSONA_SPEECH_STYLE_OPTIONS: readonly KeywordOption[] = [
@@ -321,6 +416,14 @@ export const PERSONA_SPEECH_STYLE_OPTIONS: readonly KeywordOption[] = [
     { id: 'soft', label: { ko: '나긋하고 부드러움', en: 'Soft & gentle' }, output: { ko: '나긋하고 부드러운 어조', en: 'soft, gentle tone' } },
     { id: 'witty', label: { ko: '유머와 비꼬기 섞임', en: 'Dry wit' }, output: { ko: '유머와 가벼운 비꼬기 섞임', en: 'dry wit and banter' } },
     { id: 'courteous-dry', label: { ko: '정중하지만 건조함', en: 'Courteous yet dry' }, output: { ko: '정중하지만 건조한 톤', en: 'courteous yet dry tone' } },
+    { id: 'low-menacing', label: { ko: '낮고 위압적', en: 'Low & menacing' }, output: { ko: '목소리를 깔고 짓누르는 위압적 어조', en: 'low, quiet, menacing delivery' } },
+    { id: 'mocking', label: { ko: '비아냥과 조롱', en: 'Mocking & biting' }, output: { ko: '상대를 깎아내리는 비아냥과 날 선 조롱', en: 'biting sarcasm and open mockery' } },
+    { id: 'ice-cold', label: { ko: '서늘하고 무감정', en: 'Ice-cold & flat' }, output: { ko: '감정이 빠진 서늘하고 무미건조한 어조', en: 'ice-cold, eerily flat tone' } },
+    { id: 'abrasive', label: { ko: '거칠고 공격적', en: 'Abrasive & harsh' }, output: { ko: '거칠고 공격적으로 쏘아붙이는 말투', en: 'abrasive, harsh, confrontational tone' } },
+    { id: 'languid-dark', label: { ko: '나른하고 퇴폐적', en: 'Languid & decadent' }, output: { ko: '길게 끌며 여유 부리는 퇴폐적 호흡', en: 'languid, drawling, decadent cadence' } },
+    { id: 'commanding-clipped', label: { ko: '단호한 명령조', en: 'Commanding & clipped' }, output: { ko: '이견을 허락하지 않는 단호한 명령조', en: 'clipped, commanding, brooks no argument' } },
+    { id: 'silver-tongued', label: { ko: '달변과 선동적', en: 'Silver-tongued' }, output: { ko: '상대를 홀리고 설득하는 매끄러운 달변', en: 'silver-tongued, persuasive rhetoric' } },
+    { id: 'unhinged-playful', label: { ko: '기묘하게 들뜬 어조', en: 'Eerily playful' }, output: { ko: '위험한 말을 천진하거나 들뜬 어조로 건넴', en: 'eerily cheerful or gleeful during dark moments' } },
 ]
 
 export const PERSONA_APPEARANCE_GROUPS: readonly AppearanceGroup[] = [
@@ -345,6 +448,7 @@ export const PERSONA_APPEARANCE_GROUPS: readonly AppearanceGroup[] = [
             { id: '40s-plus', label: { ko: '40대 이상', en: '40s+' }, output: { ko: '40대 이상', en: '40s+' } },
             { id: 'youthful', label: { ko: '어려 보임', en: 'Youthful look' }, output: { ko: '실제보다 어려 보이는 동안', en: 'youthful look' } },
             { id: 'mature', label: { ko: '성숙한 분위기', en: 'Mature aura' }, output: { ko: '성숙한 분위기', en: 'mature aura' } },
+            { id: 'weathered-age', label: { ko: '세월의 흔적', en: 'Weathered by time' }, output: { ko: '세월과 풍파의 흔적이 배어 있음', en: 'weathered, hardened by experience' } },
         ],
     },
     {
@@ -359,6 +463,9 @@ export const PERSONA_APPEARANCE_GROUPS: readonly AppearanceGroup[] = [
             { id: 'athletic', label: { ko: '탄탄한 근육질', en: 'Athletic' }, output: { ko: '탄탄한 근육질', en: 'athletic, toned' } },
             { id: 'sturdy', label: { ko: '듬직하고 건장함', en: 'Broad-shouldered' }, output: { ko: '듬직하고 건장한 체격', en: 'broad-shouldered, sturdy' } },
             { id: 'curvy', label: { ko: '부드럽고 굴곡진 체형', en: 'Soft & curvy' }, output: { ko: '부드럽고 굴곡진 체형', en: 'soft, curvy build' } },
+            { id: 'imposing-giant', label: { ko: '위압적인 거구', en: 'Imposing giant' }, output: { ko: '압도적이고 위압적인 거구', en: 'towering, imposing frame' } },
+            { id: 'gaunt-lean', label: { ko: '수척하고 마른 체형', en: 'Gaunt & lean' }, output: { ko: '수척하고 날 선 마른 체형', en: 'gaunt, wiry frame' } },
+            { id: 'battle-hardened', label: { ko: '전투로 다져진 몸', en: 'Battle-hardened' }, output: { ko: '실전과 상흔으로 다져진 강인한 체격', en: 'battle-hardened, scarred physique' } },
         ],
     },
     {
@@ -373,6 +480,12 @@ export const PERSONA_APPEARANCE_GROUPS: readonly AppearanceGroup[] = [
             { id: 'cool-face', label: { ko: '무표정한 냉미상', en: 'Cool features' }, output: { ko: '무표정한 냉미상', en: 'cool, impassive features' } },
             { id: 'warm-face', label: { ko: '친근하고 선한 인상', en: 'Warm face' }, output: { ko: '친근하고 선한 인상', en: 'warm, approachable face' } },
             { id: 'intense-aura', label: { ko: '짙은 분위기', en: 'Intense aura' }, output: { ko: '짙고 강렬한 분위기', en: 'striking, intense aura' } },
+            { id: 'predatory-gaze', label: { ko: '맹수 같은 안광', en: 'Predatory gaze' }, output: { ko: '상대를 꿰뚫는 맹수 같은 안광', en: 'predatory, piercing gaze' } },
+            { id: 'weathered-face', label: { ko: '거칠고 험한 인상', en: 'Weathered face' }, output: { ko: '풍파를 겪은 거칠고 험한 인상', en: 'rough, weathered features' } },
+            { id: 'dark-circles', label: { ko: '짙은 다크서클', en: 'Dark circles' }, output: { ko: '피로와 불면이 서린 짙은 다크서클', en: 'heavy dark circles under the eyes' } },
+            { id: 'sinister-smile', label: { ko: '서늘한 비웃음', en: 'Sinister smirk' }, output: { ko: '입꼬리에 맴도는 서늘한 비웃음', en: 'cold, sinister smirk' } },
+            { id: 'hollow-eyes', label: { ko: '공허한 눈빛', en: 'Hollow eyes' }, output: { ko: '감정이 메마른 듯 공허한 눈빛', en: 'hollow, dead-eyed stare' } },
+            { id: 'intimidating-aura', label: { ko: '위압적인 기운', en: 'Intimidating aura' }, output: { ko: '가까이 가기 어려운 위압적이고 서늘한 기운', en: 'heavy, intimidating presence' } },
         ],
     },
     {
@@ -385,6 +498,10 @@ export const PERSONA_APPEARANCE_GROUPS: readonly AppearanceGroup[] = [
             { id: 'long-hair', label: { ko: '장발', en: 'Long hair' }, output: { ko: '장발', en: 'long hair' } },
             { id: 'tied-hair', label: { ko: '묶은 머리', en: 'Tied-up hair' }, output: { ko: '묶은 머리', en: 'tied-up hair' } },
             { id: 'messy-hair', label: { ko: '헝클어진 머리', en: 'Messy hair' }, output: { ko: '헝클어진 머리', en: 'messy hair' } },
+            { id: 'buzz-hair', label: { ko: '짧은 반삭', en: 'Buzz cut' }, output: { ko: '짧게 깎은 머리', en: 'buzz-cut hair' } },
+            { id: 'slicked-hair', label: { ko: '넘긴 올백', en: 'Slicked-back' }, output: { ko: '뒤로 넘긴 올백 머리', en: 'slicked-back hair' } },
+            { id: 'braided-hair', label: { ko: '땋은 머리', en: 'Braided' }, output: { ko: '땋은 머리', en: 'braided hair' } },
+            { id: 'wavy-hair', label: { ko: '웨이브 머리', en: 'Wavy' }, output: { ko: '웨이브 머리', en: 'wavy hair' } },
         ],
     },
     {
@@ -396,8 +513,13 @@ export const PERSONA_APPEARANCE_GROUPS: readonly AppearanceGroup[] = [
             { id: 'brown-hair', label: { ko: '갈발', en: 'Brown' }, output: { ko: '갈발', en: 'brown hair' } },
             { id: 'blonde-hair', label: { ko: '금발', en: 'Blonde' }, output: { ko: '금발', en: 'blonde hair' } },
             { id: 'silver-hair', label: { ko: '은발', en: 'Silver' }, output: { ko: '은발', en: 'silver hair' } },
+            { id: 'white-hair', label: { ko: '백발', en: 'White' }, output: { ko: '백발', en: 'white hair' } },
+            { id: 'gray-hair', label: { ko: '회발', en: 'Gray' }, output: { ko: '회발', en: 'gray hair' } },
             { id: 'red-hair', label: { ko: '적발', en: 'Red' }, output: { ko: '적발', en: 'red hair' } },
             { id: 'blue-hair', label: { ko: '청발', en: 'Blue' }, output: { ko: '청발', en: 'blue hair' } },
+            { id: 'green-hair', label: { ko: '녹발', en: 'Green' }, output: { ko: '녹발', en: 'green hair' } },
+            { id: 'purple-hair', label: { ko: '자발', en: 'Purple' }, output: { ko: '자발', en: 'purple hair' } },
+            { id: 'two-tone-hair', label: { ko: '투톤 헤어', en: 'Two-tone' }, output: { ko: '투톤 염색 머리', en: 'two-tone hair' } },
         ],
     },
     {
@@ -411,6 +533,11 @@ export const PERSONA_APPEARANCE_GROUPS: readonly AppearanceGroup[] = [
             { id: 'dark-understated', label: { ko: '어둡고 절제됨', en: 'Dark & understated' }, output: { ko: '어둡고 절제된 차림', en: 'dark, understated style' } },
             { id: 'vivid', label: { ko: '화려하고 눈에 띔', en: 'Vivid & striking' }, output: { ko: '눈에 띄고 화려한 차림', en: 'vivid, eye-catching style' } },
             { id: 'modest', label: { ko: '수수하고 무난함', en: 'Plain & modest' }, output: { ko: '수수하고 무난한 차림', en: 'plain, modest attire' } },
+            { id: 'combat-tactical', label: { ko: '전투복과 전술 장비', en: 'Combat & tactical' }, output: { ko: '실전용 전투복과 전술 장비', en: 'combat-ready tactical gear' } },
+            { id: 'uniform-coat', label: { ko: '제복과 롱코트', en: 'Uniform & long coat' }, output: { ko: '각 잡힌 제복과 롱코트 차림', en: 'crisp uniform and long coat' } },
+            { id: 'worn-gritty', label: { ko: '낡고 거친 차림', en: 'Worn & gritty' }, output: { ko: '먼지와 상처가 밴 낡고 거친 차림', en: 'worn, gritty, battle-scuffed clothes' } },
+            { id: 'aristocratic-dark', label: { ko: '어두운 고풍 정장', en: 'Dark aristocratic' }, output: { ko: '고풍스럽고 어두운 정장 차림', en: 'dark, aristocratic formal wear' } },
+            { id: 'lab-coat', label: { ko: '연구복과 기능성 복장', en: 'Lab coat & gear' }, output: { ko: '연구복과 실용 장비 차림', en: 'lab coat and utilitarian gear' } },
         ],
     },
     {
@@ -423,6 +550,14 @@ export const PERSONA_APPEARANCE_GROUPS: readonly AppearanceGroup[] = [
             { id: 'mole-scar', label: { ko: '점이나 흉터', en: 'Mole or scar' }, output: { ko: '눈에 띄는 점이나 흉터', en: 'distinctive mole or scar' } },
             { id: 'slender-hands', label: { ko: '단정한 손', en: 'Slender hands' }, output: { ko: '단정한 손과 긴 손가락', en: 'slender hands' } },
             { id: 'accessories', label: { ko: '은은한 장신구', en: 'Subtle jewelry' }, output: { ko: '은은한 장신구', en: 'subtle accessories' } },
+            { id: 'deep-scars', label: { ko: '깊은 흉터와 상흔', en: 'Deep scars' }, output: { ko: '얼굴이나 몸의 깊은 흉터와 상흔', en: 'prominent battle scars' } },
+            { id: 'tattoos', label: { ko: '문신과 타투', en: 'Tattoos' }, output: { ko: '몸에 새긴 문신', en: 'tattoos' } },
+            { id: 'bandages', label: { ko: '붕대와 테이핑', en: 'Bandages' }, output: { ko: '손이나 팔에 감은 붕대와 테이핑', en: 'bandages or hand wraps' } },
+            { id: 'gloves', label: { ko: '가죽 장갑', en: 'Leather gloves' }, output: { ko: '손을 감싸는 가죽 장갑', en: 'leather gloves' } },
+            { id: 'mask-visor', label: { ko: '마스크나 안대', en: 'Mask or eyepatch' }, output: { ko: '얼굴 일부를 가리는 마스크나 안대', en: 'mask or eyepatch' } },
+            { id: 'prosthetic', label: { ko: '의수나 기계 부품', en: 'Prosthetic' }, output: { ko: '의수나 특수 기계 부품', en: 'prosthetic or mechanical augmentation' } },
+            { id: 'weapon-gear', label: { ko: '무기나 특수 장비', en: 'Weapon or gear' }, output: { ko: '항상 지니고 다니는 무기나 특수 장비', en: 'signature weapon or specialized gear' } },
+            { id: 'smoking-habit', label: { ko: '담배나 시가', en: 'Cigarette or cigar' }, output: { ko: '손에 든 담배나 시가', en: 'cigarette or cigar' } },
         ],
     },
 ]
@@ -508,6 +643,66 @@ export const PERSONA_KEYWORD_ARCHETYPES: readonly PersonaKeywordArchetype[] = [
         speechRegister: 'formal',
         speechStyles: ['courteous-dry', 'concise'],
     },
+    {
+        id: 'ruthless-mastermind',
+        label: { ko: '냉혹한 책사', en: 'Ruthless Mastermind' },
+        summary: { ko: '도덕을 버리고 판을 짜는 냉혈한 지략가', en: 'Cold-blooded schemer who treats everyone as pawns' },
+        spectrum: { judgment: -2, planning: -2, transparency: -2, morality: -2, resilience: -1 },
+        drives: { motivation: ['power-dominion', 'practical-gain'], conflict: ['manipulation', 'by-any-means'], social: ['uses-people', 'two-faced'], counterweight: ['betrayal-paranoia'] },
+        nuances: ['ruthless', 'cunning', 'cold-blooded'],
+        speechRegister: 'icy-polite',
+        speechStyles: ['ice-cold', 'silver-tongued'],
+    },
+    {
+        id: 'iron-veteran',
+        label: { ko: '강철 같은 베테랑', en: 'Iron-Willed Veteran' },
+        summary: { ko: '꺾이지 않는 강인함과 거친 실전 감각', en: 'Unbreakable grit, battle-hardened and fierce' },
+        spectrum: { energy: -1, initiative: 1, directness: 2, resilience: -2, temperament: -1 },
+        drives: { motivation: ['survival', 'conviction'], conflict: ['head-on', 'endure-wait'], social: ['respects-strength', 'lone-wolf'], counterweight: ['haunted-past'] },
+        nuances: ['resilient', 'stoic', 'fearless'],
+        speechRegister: 'rough-slang',
+        speechStyles: ['concise', 'low-menacing'],
+    },
+    {
+        id: 'dark-vigilante',
+        label: { ko: '어둠의 자경단원', en: 'Dark Vigilante' },
+        summary: { ko: '수단을 가리지 않지만 최소한의 선은 지킴', en: 'Brutal methods bound by one unspoken code' },
+        spectrum: { energy: -2, judgment: -1, outlook: -2, morality: -1, resilience: -2, temperament: -2 },
+        drives: { motivation: ['conviction', 'revenge'], conflict: ['by-any-means', 'intimidation'], social: ['lone-wolf', 'no-mercy-betrayal'], counterweight: ['unspoken-code', 'self-destructive'] },
+        nuances: ['ruthless', 'obsessive', 'intimidating'],
+        speechRegister: 'casual',
+        speechStyles: ['low-menacing', 'concise'],
+    },
+    {
+        id: 'cruel-tyrant',
+        label: { ko: '무자비한 지배자', en: 'Merciless Tyrant' },
+        summary: { ko: '압도적 위압감과 힘으로 굴복시키는 강자', en: 'Dominates through fear, pride, and brutal force' },
+        spectrum: { initiative: 2, directness: 2, morality: -2, resilience: -2, temperament: -2 },
+        drives: { motivation: ['power-dominion', 'proof-of-strength'], conflict: ['ruthless-crush', 'intimidation'], social: ['dominates-others', 'no-mercy-betrayal'], counterweight: ['craves-rival'] },
+        nuances: ['cruel', 'arrogant', 'intimidating', 'charismatic-dark'],
+        speechRegister: 'condescending-casual',
+        speechStyles: ['commanding-clipped', 'low-menacing'],
+    },
+    {
+        id: 'unhinged-heretic',
+        label: { ko: '광기 어린 이단아', en: 'Unhinged Heretic' },
+        summary: { ko: '집착과 파괴 충동, 서늘한 가학성', en: 'Obsessive, sadistic, gleefully dismantles order' },
+        spectrum: { planning: 2, outlook: -2, morality: -2, temperament: -2 },
+        drives: { motivation: ['chaos-destruction', 'obsession'], conflict: ['mock-provoke', 'by-any-means'], social: ['toxic-obsession', 'uses-people'], counterweight: ['self-destructive'] },
+        nuances: ['unhinged', 'sadistic', 'cruel', 'provocative'],
+        speechRegister: 'casual',
+        speechStyles: ['unhinged-playful', 'mocking'],
+    },
+    {
+        id: 'lone-avenger',
+        label: { ko: '고독한 복수자', en: 'Lone Avenger' },
+        summary: { ko: '상실을 품고 홀로 응징을 향해 걸음', en: 'Haunted by loss, driven by relentless vengeance' },
+        spectrum: { energy: -2, transparency: -2, outlook: -2, morality: -1, resilience: -2 },
+        drives: { motivation: ['revenge', 'obsession'], conflict: ['endure-wait', 'calculated-retreat'], social: ['lone-wolf', 'no-mercy-betrayal'], counterweight: ['haunted-past', 'hidden-guilt'] },
+        nuances: ['resilient', 'vengeful', 'cold-blooded', 'stoic'],
+        speechRegister: 'casual',
+        speechStyles: ['ice-cold', 'concise'],
+    },
 ]
 
 function emptySpectrum(): Record<SpectrumAxisId, SpectrumLevel> {
@@ -519,6 +714,9 @@ function emptySpectrum(): Record<SpectrumAxisId, SpectrumLevel> {
         directness: 0,
         transparency: 0,
         outlook: 0,
+        morality: 0,
+        resilience: 0,
+        temperament: 0,
     }
 }
 
@@ -959,6 +1157,10 @@ function formatHairPhrase(
             'long-hair': '긴',
             'tied-hair': '묶은',
             'messy-hair': '헝클어진',
+            'buzz-hair': '짧게 깎은',
+            'slicked-hair': '뒤로 넘긴',
+            'braided-hair': '땋은',
+            'wavy-hair': '웨이브',
         }
         const prefix = lengthMap[lengthOption!.id]
         return prefix ? `${prefix} ${colorOption!.output.ko}` : `${lengthOption!.output.ko}, ${colorOption!.output.ko}`

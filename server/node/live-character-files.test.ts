@@ -588,3 +588,33 @@ test('re-adopts an asset whose file and index hash match when its metadata refer
         expect(monitor.scanCharacterAssets('one')).toBeNull()
     } finally { monitor.close() }
 })
+
+test('async single-character asset scan adopts added/replaced/removed files without full reconciliation', async () => {
+    const { root, repository, store, assets } = liveFixture()
+    fs.writeFileSync(path.join(assets, 'first.webp'), 'first-bytes')
+    fs.writeFileSync(path.join(assets, 'second.png'), 'second-bytes')
+    const reconcileSpy = vi.spyOn(repository, 'reconcileCanonicalProjection')
+    const monitor = createLiveFileMonitoring({ repository, writeAsset: store.kvSet })
+    try {
+        const added = await monitor.scanCharacterAssetsAsync('one', { includeDatabase: false })
+        expect(added).not.toBeNull()
+        expect(added.singleCharacterOnly).toBe(true)
+        expect(added.character.additionalAssets).toHaveLength(2)
+        expect(reconcileSpy).not.toHaveBeenCalled()
+        // Unchanged second scan is a fast no-op.
+        expect(await monitor.scanCharacterAssetsAsync('one', { includeDatabase: false })).toBeNull()
+        // Replacing one file updates its reference without touching the other.
+        fs.writeFileSync(path.join(assets, 'first.webp'), 'first-updated-bytes')
+        const replaced = await monitor.scanCharacterAssetsAsync('one', { includeDatabase: false })
+        expect(replaced?.singleCharacterOnly).toBe(true)
+        expect(replaced.character.additionalAssets).toHaveLength(2)
+        const updatedEntry = replaced.character.additionalAssets.find((e: string[]) => e[0] === 'first')
+        expect(store.kvGet(updatedEntry[1]).toString()).toBe('first-updated-bytes')
+        expect(reconcileSpy).not.toHaveBeenCalled()
+        // Canonical metadata on disk reflects the update with a valid checksum.
+        expect(repository.exportLegacyDatabase().characters[0].additionalAssets).toEqual(replaced.character.additionalAssets)
+    } finally {
+        reconcileSpy.mockRestore()
+        monitor.close()
+    }
+})

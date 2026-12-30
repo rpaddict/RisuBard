@@ -22,7 +22,7 @@
     import { alertError } from "src/ts/alert";
     import { exportRegex, importRegex } from "src/ts/process/scripts";
     import { selectMultipleFile } from "src/ts/util";
-    import { openAssetViewer, hasImageAssets } from "src/ts/assetViewer.svelte";
+    import { getAssetThumbnailSrc, openAssetViewer, hasImageAssets, resolveAssetExt } from "src/ts/assetViewer.svelte";
     import ShButton from "src/lib/UI/GUI/ShButton.svelte";
     
     import { DBState } from 'src/ts/stores.svelte';
@@ -65,7 +65,7 @@
             if(!assetKey || assetFilePath[assetKey] || loadingAssetPreviews.has(assetKey)){
                 continue
             }
-            assetFileExtensions[assetKey] = asset[2] || assetKey.split('.').pop() || ''
+            assetFileExtensions[assetKey] = resolveAssetExt(asset)
             loadingAssetPreviews.add(assetKey)
             getFileSrc(assetKey).then((filePath) => {
                 assetFilePath[assetKey] = filePath
@@ -266,7 +266,7 @@
                                 {:else if assetFileExtensions[assets[1]] === 'mp3'}
                                     <audio controls preload="metadata" class="mt-2 px-2 w-full h-16 m-1 rounded-md" loop><source src={assetFilePath[assets[1]]} type="audio/mpeg"></audio>
                                 {:else}
-                                    <img loading="lazy" src={assetFilePath[assets[1]]} class="w-16 h-16 m-1 rounded-md" alt={assets[0]}/>
+                                    <img loading="lazy" decoding="async" src={getAssetThumbnailSrc(assetFilePath[assets[1]], assetFileExtensions[assets[1]])} class="w-16 h-16 m-1 rounded-md object-cover" alt={assets[0]}/>
                                 {/if}
                             {/if}
                             <TextInput

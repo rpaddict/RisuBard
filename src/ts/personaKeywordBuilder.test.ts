@@ -1,8 +1,12 @@
 import { describe, expect, test } from 'vitest'
 import {
+    PERSONA_APPEARANCE_GROUPS,
     PERSONA_DRIVE_GROUPS,
     PERSONA_KEYWORD_ARCHETYPES,
+    PERSONA_NUANCE_OPTIONS,
     PERSONA_SPECTRUM_AXES,
+    PERSONA_SPEECH_REGISTER_OPTIONS,
+    PERSONA_SPEECH_STYLE_OPTIONS,
     applyPersonaKeywordArchetype,
     buildPersonaKeywordRefinementInstruction,
     buildPersonaKeywordSheet,
@@ -154,10 +158,50 @@ describe('personaKeywordBuilder', () => {
         expect(getPersonaKeywordCounts(state).density).toBe('dense')
     })
 
-    test('covers all catalog invariants and refinement instructions', () => {
-        expect(PERSONA_SPECTRUM_AXES).toHaveLength(7)
+    test('covers all catalog invariants, unique ids, archetype references, and refinement instructions', () => {
+        expect(PERSONA_SPECTRUM_AXES).toHaveLength(10)
         expect(PERSONA_DRIVE_GROUPS).toHaveLength(4)
-        expect(PERSONA_KEYWORD_ARCHETYPES).toHaveLength(8)
+        expect(PERSONA_KEYWORD_ARCHETYPES).toHaveLength(14)
+
+        const axisIds = new Set(PERSONA_SPECTRUM_AXES.map((a) => a.id))
+        expect(axisIds.size).toBe(PERSONA_SPECTRUM_AXES.length)
+        const nuanceIds = new Set(PERSONA_NUANCE_OPTIONS.map((o) => o.id))
+        expect(nuanceIds.size).toBe(PERSONA_NUANCE_OPTIONS.length)
+        const registerIds = new Set(PERSONA_SPEECH_REGISTER_OPTIONS.map((o) => o.id))
+        expect(registerIds.size).toBe(PERSONA_SPEECH_REGISTER_OPTIONS.length)
+        const styleIds = new Set(PERSONA_SPEECH_STYLE_OPTIONS.map((o) => o.id))
+        expect(styleIds.size).toBe(PERSONA_SPEECH_STYLE_OPTIONS.length)
+        for (const group of PERSONA_DRIVE_GROUPS) {
+            expect(new Set(group.options.map((o) => o.id)).size).toBe(group.options.length)
+        }
+        for (const group of PERSONA_APPEARANCE_GROUPS) {
+            expect(new Set(group.options.map((o) => o.id)).size).toBe(group.options.length)
+        }
+        const archetypeIds = new Set(PERSONA_KEYWORD_ARCHETYPES.map((a) => a.id))
+        expect(archetypeIds.size).toBe(PERSONA_KEYWORD_ARCHETYPES.length)
+
+        for (const archetype of PERSONA_KEYWORD_ARCHETYPES) {
+            for (const axisId of Object.keys(archetype.spectrum)) {
+                expect(axisIds.has(axisId as any)).toBe(true)
+            }
+            for (const group of PERSONA_DRIVE_GROUPS) {
+                const valid = new Set(group.options.map((o) => o.id))
+                for (const id of archetype.drives[group.id] ?? []) {
+                    expect(valid.has(id)).toBe(true)
+                }
+            }
+            for (const id of archetype.nuances) expect(nuanceIds.has(id)).toBe(true)
+            if (archetype.speechRegister) expect(registerIds.has(archetype.speechRegister)).toBe(true)
+            for (const id of archetype.speechStyles ?? []) expect(styleIds.has(id)).toBe(true)
+        }
+
+        const villain = applyPersonaKeywordArchetype(createEmptyPersonaKeywordState('ko'), 'cruel-tyrant')
+        const villainSheet = buildPersonaKeywordSheet(villain)
+        expect(villainSheet).toContain('잔혹하고 무자비하며 수단을 가리지 않음')
+        expect(villainSheet).toContain('고통과 역경에도 꺾이지 않는 불굴의 강인함')
+        expect(villainSheet).toContain('서늘한 살기와 압도적인 위협감')
+        expect(villainSheet).toContain('상대를 내려다보는 거만한 하대')
+
         expect(buildPersonaKeywordRefinementInstruction('ko')).toContain('키워드')
         expect(buildPersonaKeywordRefinementInstruction('en')).toContain('keyword')
     })

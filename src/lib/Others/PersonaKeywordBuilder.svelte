@@ -1013,16 +1013,17 @@
                     <label for="persona-builder-core-concept">{copy.coreConceptLabel}</label>
                     <span class="kb-concept-hint">{copy.coreConceptHint}</span>
                 </div>
-                <textarea
-                    id="persona-builder-core-concept"
-                    data-skin-part="input"
-                    data-persona-builder-core-concept
-                    class="kb-concept-input"
-                    rows="2"
-                    bind:value={coreConcept}
-                    placeholder={copy.coreConceptPlaceholder}
-                    disabled={disabled}
-                ></textarea>
+                <div data-skin-part="input" class="kb-concept-input-wrap">
+                    <textarea
+                        id="persona-builder-core-concept"
+                        data-persona-builder-core-concept
+                        class="kb-concept-input"
+                        rows="2"
+                        bind:value={coreConcept}
+                        placeholder={copy.coreConceptPlaceholder}
+                        disabled={disabled}
+                    ></textarea>
+                </div>
             </div>
 
             <div class="kb-dock-selection">
@@ -1950,24 +1951,35 @@
         color: var(--color-textcolor2);
     }
 
+    .kb-concept-input-wrap {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * 1.05);
+        background: var(--color-surface-inset);
+        overflow: hidden;
+        transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+
+    .kb-concept-input-wrap:focus-within {
+        border-color: var(--color-borderc);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-borderc) 32%, transparent);
+    }
+
     .kb-concept-input {
+        display: block;
         width: 100%;
         min-height: 3.35rem;
         resize: vertical;
-        border: 1px solid var(--color-darkborderc);
-        border-radius: calc(var(--risu-radius-lg) * 1.05);
+        border: 0;
+        border-radius: 0;
         padding: .5rem .72rem;
-        background: var(--color-surface-inset);
+        background: transparent;
         color: var(--color-textcolor);
         font-size: .82rem;
         line-height: 1.48;
         outline: none;
-        transition: border-color 140ms ease, box-shadow 140ms ease;
-    }
-
-    .kb-concept-input:focus {
-        border-color: var(--color-borderc);
-        box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-borderc) 32%, transparent);
     }
 
     .kb-concept-input:disabled {

@@ -8,7 +8,7 @@
     import { CharConfigSubMenu, MobileGUI, selectedCharID, hypaV3ModalOpen, characterEditorJumpRequest, type CharacterEditorJumpRequest } from "../../ts/stores.svelte";
     import { tick, untrack } from 'svelte';
     import { get } from 'svelte/store';
-    import { PlusIcon, TrashIcon, DownloadIcon, HardDriveUploadIcon, ImageIcon, ImageOffIcon, RefreshCwIcon, ArrowUp, ArrowDown, TriangleAlertIcon, LayoutTemplateIcon, MergeIcon } from '@lucide/svelte'
+    import { PlusIcon, TrashIcon, DownloadIcon, HardDriveUploadIcon, ImageIcon, ImageOffIcon, RefreshCwIcon, ArrowUp, ArrowDown, TriangleAlertIcon, LayoutTemplateIcon, MergeIcon, SearchIcon, XIcon } from '@lucide/svelte'
     import Check from "../UI/GUI/CheckInput.svelte";
     import { addCharEmotion, addingEmotion, getCharImage, rmCharEmotion, selectCharImg, removeChar, changeCharImage, exportAllChats, importChat } from "../../ts/characters";
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
@@ -24,7 +24,7 @@
     import ChatMergeDialog from "./ChatMergeDialog.svelte";
     import { isNodeServer } from "src/ts/platform";
     import { tooltip } from "src/ts/gui/tooltip";
-import { openAssetViewer, hasImageAssets } from "src/ts/assetViewer.svelte";
+import { ASSET_VIEWER_IMAGE_EXTS, getAssetThumbnailSrc, openAssetViewer, hasImageAssets, resolveAssetExt } from "src/ts/assetViewer.svelte";
     import TextInput from "../UI/GUI/TextInput.svelte";
     import ShInput from "../UI/GUI/ShInput.svelte";
 import ShButton from "../UI/GUI/ShButton.svelte";
@@ -160,10 +160,22 @@ import ShButton from "../UI/GUI/ShButton.svelte";
 
     const charAssetPageSize = 24
     let visibleAssetCount = $state(charAssetPageSize)
+    let additionalAssetSearch = $state('')
     let lastAssetCharId = ''
     let assetFileExtensions:Record<string, string> = $state({})
     let assetFilePath:Record<string, string> = $state({})
     const loadingAssetPreviews = new Set<string>()
+    let filteredAdditionalAssets = $derived.by(() => {
+        if (currentCharacter?.type !== 'character') {
+            return [] as { asset: [string, string, string]; index: number }[]
+        }
+        const additionalAssets = (currentCharacter as character).additionalAssets ?? []
+        const query = additionalAssetSearch.trim().toLowerCase()
+        const indexed = additionalAssets.map((asset, index) => ({ asset, index }))
+        return query
+            ? indexed.filter(({ asset }) => (asset?.[0] ?? '').toLowerCase().includes(query))
+            : indexed
+    })
 
     // Character Assistant links: reveal a field or an alternate greeting once
     // its tab has rendered, then take the request so the assistant knows.
@@ -205,6 +217,7 @@ import ShButton from "../UI/GUI/ShButton.svelte";
         if (nextChaId !== lastAssetCharId) {
             lastAssetCharId = nextChaId
             visibleAssetCount = charAssetPageSize
+            additionalAssetSearch = ''
             assetFilePath = {}
             assetFileExtensions = {}
             loadingAssetPreviews.clear()
@@ -215,21 +228,20 @@ import ShButton from "../UI/GUI/ShButton.svelte";
         if (currentCharacter.type !== 'character') {
             return
         }
-        const additionalAssets = (currentCharacter as character).additionalAssets
-        if (!additionalAssets || additionalAssets.length === 0) {
+        if (filteredAdditionalAssets.length === 0) {
             return
         }
-        const visibleAssets = additionalAssets.slice(0, visibleAssetCount)
+        const visibleAssets = filteredAdditionalAssets.slice(0, visibleAssetCount)
         const pendingKeys: string[] = []
         const nextExts: Record<string, string> = {}
         let hasNewExts = false
         for (let i = 0; i < visibleAssets.length; i++) {
-            const asset = visibleAssets[i]
+            const asset = visibleAssets[i].asset
             const assetKey = asset?.[1]
             if (!assetKey || assetFilePath[assetKey] || loadingAssetPreviews.has(assetKey)) {
                 continue
             }
-            const ext = (asset.length > 2 && asset[2]) ? asset[2] : (assetKey.split('.').pop() || '')
+            const ext = resolveAssetExt(asset)
             if (assetFileExtensions[assetKey] !== ext) {
                 nextExts[assetKey] = ext
                 hasNewExts = true
@@ -754,6 +766,47 @@ import ShButton from "../UI/GUI/ShButton.svelte";
             {/if}
             {/if}
             <div class="w-full max-w-full border border-selected rounded-md p-2 mt-2">
+                <div data-additional-assets-toolbar class="flex flex-wrap items-center gap-2 pb-2 border-b border-darkborderc">
+                    <div class="relative min-w-0 flex-1">
+                        <SearchIcon size={15} class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-textcolor2" />
+                        <ShInput
+                            data-additional-assets-search
+                            className="pl-8 pr-8"
+                            autocomplete="off"
+                            aria-label={language.search}
+                            placeholder={language.search}
+                            bind:value={additionalAssetSearch}
+                            oninput={() => { visibleAssetCount = charAssetPageSize }}
+                        />
+                        {#if additionalAssetSearch}
+                            <button
+                                type="button"
+                                class="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-textcolor2 hover:text-textcolor"
+                                aria-label={language.close}
+                                onclick={() => {
+                                    additionalAssetSearch = ''
+                                    visibleAssetCount = charAssetPageSize
+                                }}
+                            >
+                                <XIcon size={14} />
+                            </button>
+                        {/if}
+                    </div>
+                    {#if DBState.db.characters[$selectedCharID].type === 'character' && hasImageAssets((DBState.db.characters[$selectedCharID] as character).additionalAssets)}
+                        <ShButton
+                            variant="outline"
+                            data-additional-assets-viewer
+                            onclick={() => openAssetViewer(
+                                DBState.db.characters[$selectedCharID].name,
+                                (DBState.db.characters[$selectedCharID] as character).additionalAssets,
+                                { initialSearch: additionalAssetSearch }
+                            )}
+                        >
+                            <ImageIcon size={16} />
+                            <span>{language.viewInAssetViewer}</span>
+                        </ShButton>
+                    {/if}
+                </div>
                 <table class="contain w-full max-w-full tabler mt-2">
                 <tbody>
                     <tr>
@@ -786,8 +839,12 @@ import ShButton from "../UI/GUI/ShButton.svelte";
                         <tr>
                             <td class="text-textcolor2"> No Assets</td>
                         </tr>
+                    {:else if filteredAdditionalAssets.length === 0}
+                        <tr>
+                            <td class="text-textcolor2">{language.noData}</td>
+                        </tr>
                     {:else}
-                        {#each DBState.db.characters[$selectedCharID].additionalAssets.slice(0, visibleAssetCount) as assets, i}
+                        {#each filteredAdditionalAssets.slice(0, visibleAssetCount) as { asset: assets, index: origIndex }}
                             <tr>
                                 <td class="font-medium truncate">
                                     {#if assetFilePath[assets[1]] && DBState.db.useAdditionalAssetsPreview}
@@ -796,14 +853,25 @@ import ShButton from "../UI/GUI/ShButton.svelte";
                                             <video controls preload="metadata" class="mt-2 px-2 w-full m-1 rounded-md"><source src={assetFilePath[assets[1]]} type="video/mp4"></video>
                                         {:else if assetFileExtensions[assets[1]] === 'mp3'}
                                             <audio controls preload="metadata" class="mt-2 px-2 w-full h-16 m-1 rounded-md" loop><source src={assetFilePath[assets[1]]} type="audio/mpeg"></audio>
-                                        {:else if ['png', 'webp', 'jpeg', 'jpg', 'gif'].includes(assetFileExtensions[assets[1]])}
-                                            <img loading="lazy" src={assetFilePath[assets[1]]} class="w-16 h-16 m-1 rounded-md" alt={assets[0]}/>
+                                        {:else if ASSET_VIEWER_IMAGE_EXTS.includes(assetFileExtensions[assets[1]])}
+                                            <button
+                                                type="button"
+                                                class="m-1 rounded-md overflow-hidden border border-transparent hover:border-borderc focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-borderc/50"
+                                                title={language.viewInAssetViewer}
+                                                onclick={() => openAssetViewer(
+                                                    DBState.db.characters[$selectedCharID].name,
+                                                    (DBState.db.characters[$selectedCharID] as character).additionalAssets,
+                                                    { initialSearch: additionalAssetSearch, initialPath: assets[1] }
+                                                )}
+                                            >
+                                                <img loading="lazy" decoding="async" src={getAssetThumbnailSrc(assetFilePath[assets[1]], assetFileExtensions[assets[1]])} class="w-16 h-16 object-cover block" alt={assets[0]}/>
+                                            </button>
                                         {/if}
                                     {/if}
                                     <ShInput
                                         className="mb-4"
                                         autocomplete="off"
-                                        bind:value={DBState.db.characters[$selectedCharID].additionalAssets[i][0]}
+                                        bind:value={DBState.db.characters[$selectedCharID].additionalAssets[origIndex][0]}
                                         oninput={() => {
                                             const charRef = DBState.db.characters[$selectedCharID]
                                             if (charRef?.type === 'character') {
@@ -827,7 +895,7 @@ import ShButton from "../UI/GUI/ShButton.svelte";
                                             const charRef = DBState.db.characters[$selectedCharID]
                                             charRef.chats[charRef.chatPage].fmIndex = -1
                                             let additionalAssets = charRef.additionalAssets
-                                            additionalAssets.splice(i, 1)
+                                            additionalAssets.splice(origIndex, 1)
                                             charRef.additionalAssets = additionalAssets.slice()
                                             invalidateAssetsCache(charRef.additionalAssets, `char:${charRef.chaId}`)
                                         }
@@ -857,13 +925,13 @@ import ShButton from "../UI/GUI/ShButton.svelte";
                     {/if}
                 </tbody>
                 </table>
-                {#if DBState.db.characters[$selectedCharID].additionalAssets && visibleAssetCount < DBState.db.characters[$selectedCharID].additionalAssets.length}
+                {#if visibleAssetCount < filteredAdditionalAssets.length}
                     <ShButton
                         variant="outline"
                         className="w-full mt-2"
                         onclick={() => { visibleAssetCount += charAssetPageSize }}
                     >
-                        {language.loadMore} ({Math.min(visibleAssetCount, DBState.db.characters[$selectedCharID].additionalAssets.length)} / {DBState.db.characters[$selectedCharID].additionalAssets.length})
+                        {language.loadMore} ({Math.min(visibleAssetCount, filteredAdditionalAssets.length)} / {filteredAdditionalAssets.length})
                     </ShButton>
                 {/if}
             </div>

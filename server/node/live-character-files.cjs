@@ -8,7 +8,10 @@ const { createCharacterDirectoryResolver } = require('./character-directories.cj
 const INDEX = 'index/live-character-assets.json';
 const IGNORED_FILES = /\.(?:sha256|bak|tmp|part|swp|crdownload)$/i;
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const hashAsync = async bytes => Buffer.from(await crypto.webcrypto.subtle.digest('SHA-256', bytes)).toString('hex');
 const json = value => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
+const ASSET_STAT_BATCH_SIZE = 64;
+const ASSET_HASH_BATCH_SIZE = 16;
 // This is a change hint, not an integrity proof: reuse only a previously hashed
 // file with the same identity and timestamps. Content checks remain SHA-256.
 const fileStamp = stat => `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
@@ -438,4 +441,371 @@ function createActiveLiveCharacterFiles({ repository, writeAsset, writeAssets, r
     };
 }
 
-module.exports = { createLiveCharacterFiles, metadataSnapshot, mergePendingLiveDatabase, createLiveFileRecovery };
+function assertSafeRelative(root, relative) {
+    const target = resolveInside(root, relative);
+    let current = root;
+    for (const part of path.relative(root, target).split(path.sep)) {
+        current = path.join(current, part);
+        if (fs.existsSync(current) && fs.lstatSync(current).isSymbolicLink()) {
+            throw new Error(`External edit uses a symbolic link: ${relative}`);
+        }
+    }
+    return target;
+}
+
+function readSafeIndex(root, relative, initial) {
+    assertSafeRelative(root, relative);
+    return fs.existsSync(resolveInside(root, relative)) ? readVerifiedJson(root, relative, { allowBackup: false }) : initial;
+}
+
+function buildOldAssetMap(previous, replicas, id) {
+    return {
+        ...previous.characters[id],
+        ...Object.fromEntries(
+            (replicas.characters?.[id]?.enabled ? replicas.characters[id].entries || [] : [])
+                .map(entry => {
+                    const filename = entry.filename || entry.hash;
+                    const prior = previous.characters[id]?.[filename];
+                    return [filename, { ...(prior?.key === entry.key && prior?.hash === entry.hash ? prior : {}), key: entry.key, hash: entry.hash }];
+                }),
+        ),
+    };
+}
+
+function applySingleCharacterScanPlan({
+    root,
+    id,
+    relative,
+    previous,
+    replicas,
+    old,
+    scannedEntries,
+    directoryStat,
+}) {
+    const metadataPath = `${relative}/metadata.json`;
+    const original = fs.readFileSync(assertSafeRelative(root, metadataPath));
+    const character = JSON.parse(original.toString('utf8'));
+    let changed = false;
+    let contentChanged = false;
+    let replicasChanged = false;
+    const filenameSet = new Set();
+    const values = Object.create(null);
+    const pending = [];
+
+    const referencedKeys = new Set();
+    if (character.image) referencedKeys.add(character.image);
+    for (const field of ['additionalAssets', 'emotionImages']) {
+        if (!Array.isArray(character[field])) continue;
+        for (const entry of character[field]) {
+            if (entry?.[1]) referencedKeys.add(entry[1]);
+        }
+    }
+    function retireReplica(filename) {
+        const record = replicas.characters?.[id];
+        if (!record?.entries) return;
+        const nextEntries = record.entries.filter(entry => (entry.filename || entry.hash) !== filename);
+        if (nextEntries.length !== record.entries.length) {
+            record.entries = nextEntries;
+            record.copied = nextEntries.length;
+            replicasChanged = true;
+        }
+    }
+    function replaceReference(from, to) {
+        if (character.image === from) { character.image = to || ''; changed = true; }
+        for (const field of ['additionalAssets', 'emotionImages']) {
+            if (!Array.isArray(character[field])) continue;
+            character[field] = character[field].flatMap(entry => {
+                if (entry?.[1] !== from) return [entry];
+                changed = true;
+                return to ? [[entry[0], to, ...entry.slice(2)]] : [];
+            });
+        }
+    }
+
+    for (const item of scannedEntries) {
+        const { name, target, stamp, digest, ignoredSidecar } = item;
+        let { bytes } = item;
+        const prior = old[name];
+        filenameSet.add(name);
+        if (prior?.hash === digest && (!prior.key || referencedKeys.has(prior.key))) {
+            values[name] = { ...prior, stamp };
+            continue;
+        }
+        contentChanged = true;
+        if (!prior && ignoredSidecar) {
+            values[name] = { hash: digest, ignored: true, stamp };
+            continue;
+        }
+        retireReplica(name);
+        bytes ||= fs.readFileSync(target);
+        const after = fs.lstatSync(target, { bigint: true });
+        if (!after.isFile() || after.isSymbolicLink()) throw new Error(`Asset must be a regular file: ${name}`);
+        if (fileStamp(after) !== stamp || hash(bytes) !== digest) throw new Error(`Asset changed while reading: ${name}`);
+        const suffix = path.extname(name).slice(1).toLowerCase();
+        const extension = /^[a-z0-9]{1,16}$/.test(suffix) ? suffix : 'bin';
+        const key = `assets/live-${hash(Buffer.from(`${id}\0${name}`)).slice(0, 16)}-${digest}.${extension}`;
+        pending.push({ key, bytes });
+        values[name] = { key, hash: digest, stamp };
+        if (prior?.key && referencedKeys.has(prior.key)) replaceReference(prior.key, key);
+        else {
+            character.additionalAssets ||= [];
+            character.additionalAssets.push([path.basename(name, path.extname(name)), key, extension]);
+            changed = true;
+        }
+        referencedKeys.add(key);
+    }
+
+    for (const [filename, entry] of Object.entries(old)) {
+        if (!filenameSet.has(filename)) {
+            contentChanged = true;
+            if (entry.key) replaceReference(entry.key, null);
+            retireReplica(filename);
+        }
+    }
+
+    // Reject directory/ancestor swaps and concurrent directory changes before publishing.
+    const checkedAssetRoot = assertSafeRelative(root, `${relative}/assets`);
+    const afterDir = fs.existsSync(checkedAssetRoot) ? fs.lstatSync(checkedAssetRoot, { bigint: true }) : null;
+    const expectedStamp = directoryStat && fileStamp(directoryStat);
+    if ((afterDir && (!afterDir.isDirectory() || afterDir.isSymbolicLink())) || (afterDir && fileStamp(afterDir)) !== expectedStamp) {
+        throw new Error(`Asset directory changed while scanning: ${relative}/assets`);
+    }
+
+    const indexChanged = JSON.stringify(previous.characters[id] ?? null) !== JSON.stringify(values);
+    const next = indexChanged ? { ...previous, characters: { ...previous.characters, [id]: values } } : previous;
+    const operations = indexChanged ? [{ path: INDEX, data: json(next) }] : [];
+    if (replicasChanged) operations.push({ path: 'index/character-asset-replicas.json', data: json(replicas) });
+    const metadata = new Map();
+    const originals = new Map();
+    const characterBytes = changed ? json(character) : null;
+    if (changed) {
+        metadata.set(metadataPath, characterBytes);
+        originals.set(metadataPath, original);
+    }
+    return {
+        character,
+        metadataPath,
+        original,
+        characterBytes,
+        metadata,
+        originals,
+        pending,
+        operations,
+        replicasChanged,
+        cacheOnly: !contentChanged && !replicasChanged,
+    };
+}
+
+function finalizeSingleCharacterScan({
+    root,
+    repository,
+    writeAsset,
+    writeAssets,
+    reloadAssets,
+    characterId,
+    plan,
+    includeDatabase,
+}) {
+    if (!plan.metadata.size && (!plan.operations.length || plan.cacheOnly)) {
+        if (plan.operations.length) {
+            try { commitTransaction(root, plan.operations); }
+            catch (error) { recoverTransactions(root); throw error; }
+        }
+        return null;
+    }
+
+    if (plan.pending.length && writeAssets) writeAssets(plan.pending.map(asset => ({ key: asset.key, value: asset.bytes })));
+    else for (const asset of plan.pending) writeAsset(asset.key, asset.bytes);
+
+    if (!includeDatabase) {
+        const metadataTarget = assertSafeRelative(root, plan.metadataPath);
+        const checksumPath = `${metadataTarget}.sha256`;
+        const currentOriginal = fs.readFileSync(metadataTarget);
+        const originalDigest = hash(plan.original);
+        const checksumClean = fs.existsSync(checksumPath)
+            && fs.readFileSync(checksumPath, 'utf8').trim() === originalDigest;
+        if (checksumClean && currentOriginal.equals(plan.original)) {
+            const operations = [
+                ...(plan.characterBytes ? [{ path: plan.metadataPath, data: plan.characterBytes }] : []),
+                ...plan.operations,
+            ];
+            try { commitTransaction(root, operations); }
+            catch (error) { recoverTransactions(root); throw error; }
+            if (plan.replicasChanged) reloadAssets();
+            return {
+                singleCharacterOnly: true,
+                characterId,
+                character: plan.character,
+                revision: repository.getProjectionRevision(),
+            };
+        }
+    }
+
+    const result = repository.reconcileCanonicalProjection({
+        externalEditing: true,
+        externalMetadata: plan.metadata,
+        externalOriginals: plan.originals,
+        externalOperations: plan.operations,
+    });
+    if (plan.replicasChanged) reloadAssets();
+    return result;
+}
+
+function resolveSingleCharacterTarget(root, characterId) {
+    const directories = createCharacterDirectoryResolver(root);
+    if (!directories.characterIds().includes(characterId)) {
+        const error = new Error('Character not found');
+        error.code = 'CHARACTER_NOT_FOUND';
+        throw error;
+    }
+    const relative = directories.characterDirectory(characterId).replaceAll('\\', '/');
+    const previous = readSafeIndex(root, INDEX, { schemaVersion: 1, characters: {} });
+    if (previous.schemaVersion !== 1 || !previous.characters || Array.isArray(previous.characters)) {
+        throw new Error('Invalid live asset index');
+    }
+    const replicas = readSafeIndex(root, 'index/character-asset-replicas.json', { characters: {} });
+    const old = buildOldAssetMap(previous, replicas, characterId);
+    const assetRoot = assertSafeRelative(root, `${relative}/assets`);
+    return { relative, previous, replicas, old, assetRoot };
+}
+
+function scanSingleCharacterAssets({
+    repository,
+    writeAsset,
+    writeAssets,
+    reloadAssets = () => {},
+    characterId,
+    includeDatabase = true,
+}) {
+    const root = repository.dataRoot;
+    const { relative, previous, replicas, old, assetRoot } = resolveSingleCharacterTarget(root, characterId);
+    const directoryStat = fs.existsSync(assetRoot) ? fs.lstatSync(assetRoot, { bigint: true }) : null;
+    if (directoryStat && (!directoryStat.isDirectory() || directoryStat.isSymbolicLink())) {
+        throw new Error(`Asset directory must be a regular directory: ${relative}`);
+    }
+    const entries = directoryStat ? fs.readdirSync(assetRoot, { withFileTypes: true }) : [];
+    if (!entries.length && !Object.keys(old).length) return null;
+
+    const scannedEntries = [];
+    for (const entry of entries) {
+        if (entry.name.startsWith('.') || IGNORED_FILES.test(entry.name)) continue;
+        if (!entry.isFile() || entry.isSymbolicLink()) throw new Error(`Asset must be a regular file: ${entry.name}`);
+        const target = path.join(assetRoot, entry.name);
+        const stat = fs.lstatSync(target, { bigint: true });
+        if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Asset must be a regular file: ${entry.name}`);
+        if (stat.size > 64n * 1024n * 1024n) throw new Error(`Asset exceeds 64 MiB: ${entry.name}`);
+        if (!stat.size) throw new Error(`Asset is still empty: ${entry.name}`);
+        const stamp = fileStamp(stat);
+        const prior = old[entry.name];
+        let bytes;
+        const digest = prior?.stamp === stamp && /^[a-f0-9]{64}$/.test(prior.hash)
+            ? prior.hash
+            : hash(bytes = fs.readFileSync(target));
+        if (bytes && fileStamp(fs.lstatSync(target, { bigint: true })) !== stamp) {
+            throw new Error(`Asset changed while reading: ${entry.name}`);
+        }
+        const ignoredSidecar = !prior
+            && fs.existsSync(`${target}.sha256`)
+            && fs.readFileSync(`${target}.sha256`, 'utf8').trim() === digest;
+        scannedEntries.push({ name: entry.name, target, stamp, digest, bytes, ignoredSidecar });
+    }
+
+    const plan = applySingleCharacterScanPlan({
+        root, id: characterId, relative, previous, replicas, old, scannedEntries, directoryStat,
+    });
+    return finalizeSingleCharacterScan({
+        root, repository, writeAsset, writeAssets, reloadAssets, characterId, plan, includeDatabase,
+    });
+}
+
+async function scanSingleCharacterAssetsAsync({
+    repository,
+    writeAsset,
+    writeAssets,
+    reloadAssets = () => {},
+    characterId,
+    includeDatabase = false,
+}) {
+    const root = repository.dataRoot;
+    const { relative, previous, replicas, old, assetRoot } = resolveSingleCharacterTarget(root, characterId);
+    let directoryStat = null;
+    try { directoryStat = await fs.promises.lstat(assetRoot, { bigint: true }); }
+    catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    if (directoryStat && (!directoryStat.isDirectory() || directoryStat.isSymbolicLink())) {
+        throw new Error(`Asset directory must be a regular directory: ${relative}`);
+    }
+    const entries = directoryStat ? await fs.promises.readdir(assetRoot, { withFileTypes: true }) : [];
+    if (!entries.length && !Object.keys(old).length) return null;
+
+    const regularEntries = [];
+    for (const entry of entries) {
+        if (entry.name.startsWith('.') || IGNORED_FILES.test(entry.name)) continue;
+        if (!entry.isFile() || entry.isSymbolicLink()) throw new Error(`Asset must be a regular file: ${entry.name}`);
+        regularEntries.push(entry);
+    }
+
+    // Batch concurrent lstat calls so large asset folders skip unchanged files quickly.
+    const statItems = [];
+    for (let index = 0; index < regularEntries.length; index += ASSET_STAT_BATCH_SIZE) {
+        const batch = regularEntries.slice(index, index + ASSET_STAT_BATCH_SIZE);
+        const batchStats = await Promise.all(batch.map(async (entry) => {
+            const target = path.join(assetRoot, entry.name);
+            const stat = await fs.promises.lstat(target, { bigint: true });
+            if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Asset must be a regular file: ${entry.name}`);
+            if (stat.size > 64n * 1024n * 1024n) throw new Error(`Asset exceeds 64 MiB: ${entry.name}`);
+            if (!stat.size) throw new Error(`Asset is still empty: ${entry.name}`);
+            return { name: entry.name, target, stamp: fileStamp(stat) };
+        }));
+        statItems.push(...batchStats);
+    }
+
+    // Hash only files whose stat stamp changed (or lacks a cached stamp), in bounded parallel batches.
+    const scannedEntries = new Array(statItems.length);
+    const toHash = [];
+    for (let i = 0; i < statItems.length; i++) {
+        const item = statItems[i];
+        const prior = old[item.name];
+        if (prior?.stamp === item.stamp && /^[a-f0-9]{64}$/.test(prior.hash)) {
+            scannedEntries[i] = { ...item, digest: prior.hash, bytes: undefined, ignoredSidecar: false };
+        } else {
+            toHash.push({ index: i, item, prior });
+        }
+    }
+
+    for (let index = 0; index < toHash.length; index += ASSET_HASH_BATCH_SIZE) {
+        const batch = toHash.slice(index, index + ASSET_HASH_BATCH_SIZE);
+        await Promise.all(batch.map(async ({ index: slot, item, prior }) => {
+            const bytes = await fs.promises.readFile(item.target);
+            const [digest, after] = await Promise.all([
+                hashAsync(bytes),
+                fs.promises.lstat(item.target, { bigint: true }),
+            ]);
+            if (!after.isFile() || after.isSymbolicLink()) throw new Error(`Asset must be a regular file: ${item.name}`);
+            if (fileStamp(after) !== item.stamp) throw new Error(`Asset changed while reading: ${item.name}`);
+            let ignoredSidecar = false;
+            if (!prior) {
+                try {
+                    const sidecar = await fs.promises.readFile(`${item.target}.sha256`, 'utf8');
+                    ignoredSidecar = sidecar.trim() === digest;
+                } catch {}
+            }
+            scannedEntries[slot] = { ...item, digest, bytes, ignoredSidecar };
+        }));
+    }
+
+    const plan = applySingleCharacterScanPlan({
+        root, id: characterId, relative, previous, replicas, old, scannedEntries, directoryStat,
+    });
+    return finalizeSingleCharacterScan({
+        root, repository, writeAsset, writeAssets, reloadAssets, characterId, plan, includeDatabase,
+    });
+}
+
+module.exports = {
+    createLiveCharacterFiles,
+    scanSingleCharacterAssets,
+    scanSingleCharacterAssetsAsync,
+    metadataSnapshot,
+    mergePendingLiveDatabase,
+    createLiveFileRecovery,
+};

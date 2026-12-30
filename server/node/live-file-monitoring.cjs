@@ -1,8 +1,7 @@
 'use strict';
 
 const { recoverTransactions } = require('./file-store.cjs');
-const { createLiveCharacterFiles } = require('./live-character-files.cjs');
-const { createCharacterDirectoryResolver } = require('./character-directories.cjs');
+const { createLiveCharacterFiles, scanSingleCharacterAssets, scanSingleCharacterAssetsAsync } = require('./live-character-files.cjs');
 
 // Live external file monitoring is retired. Outside Windows and macOS, Node
 // emulates a recursive watch with one watcher per file and rereads a whole
@@ -25,15 +24,11 @@ function createLiveFileMonitoring(options) {
         // files added or replaced there since the last adoption become that character's
         // assets (same rules as the retired monitor). Returns the reconcile result, or
         // null when the folder holds nothing new.
-        scanCharacterAssets(characterId) {
-            if (!createCharacterDirectoryResolver(options.repository.dataRoot).characterIds().includes(characterId)) {
-                const error = new Error('Character not found');
-                error.code = 'CHARACTER_NOT_FOUND';
-                throw error;
-            }
-            const once = createLiveCharacterFiles({ ...options, enabled: true, watch: false, onlyCharacterIds: [characterId] });
-            try { return once.reconcile(); }
-            finally { once.close(); }
+        scanCharacterAssets(characterId, scanOptions = {}) {
+            return scanSingleCharacterAssets({ ...options, characterId, ...scanOptions });
+        },
+        scanCharacterAssetsAsync(characterId, scanOptions = {}) {
+            return scanSingleCharacterAssetsAsync({ ...options, characterId, ...scanOptions });
         },
     };
 }

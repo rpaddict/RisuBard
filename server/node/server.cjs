@@ -88,11 +88,11 @@ const { decodeRisuSave, encodeRisuSaveLegacyBuffer, createCachedHash, copyPatchP
 // Patch-sync hashes reuse cached subtree hashes; patched containers are copies.
 const calculateHash = createCachedHash();
 const { spawn, execSync, execFileSync } = require('child_process');
-const dns = require('dns');
 const os = require('os');
 const { Readable, Transform } = require('stream');
 const { createProxyAbortController } = require('./proxy-abort-controller.cjs');
 const { classifyProxyError, createProxyErrorLogThrottle } = require('./proxy-error.cjs');
+const { createTunnelDnsResolver } = require('./tunnel-dns.cjs');
 
 // Install process-level error handlers before any other init so early crashes get logged.
 installProcessHandlers();
@@ -3920,18 +3920,64 @@ app.post('/api/live-files/scan-assets', async (req, res, next) => {
                 return res.status(409).json({ code: 'LIVE_FILES_PENDING', error: 'Finish pending saves before scanning assets' })
             }
             let scanned
-            try { scanned = liveCharacterFiles.scanCharacterAssets(characterId) }
+            const canFastAdopt = Boolean(canonicalProjectionReady && dbCache[DB_HEX_KEY] && !liveFilesAdoption && !liveFilesPendingWrites)
+            try { scanned = await liveCharacterFiles.scanCharacterAssetsAsync(characterId, { includeDatabase: !canFastAdopt }) }
             catch (error) {
                 if (error?.code === 'CHARACTER_NOT_FOUND') return res.status(404).json({ code: error.code, error: error.message })
                 throw error
             }
             if (!scanned) return res.json({ changed: false })
+            if (scanned.singleCharacterOnly && dbCache[DB_HEX_KEY]) {
+                const cachedDb = dbCache[DB_HEX_KEY]
+                const index = Array.isArray(cachedDb.characters)
+                    ? cachedDb.characters.findIndex(character => character?.chaId === characterId)
+                    : -1
+                if (index >= 0) {
+                    const existing = cachedDb.characters[index]
+                    const updatedCharacter = normalizeJSON({
+                        ...scanned.character,
+                        chats: existing.chats,
+                        chatPage: existing.chatPage,
+                    })
+                    cachedDb.characters[index] = updatedCharacter
+                    prepareDatabaseRead._cache = null
+                    if (saveTimers[DB_HEX_KEY]) {
+                        clearTimeout(saveTimers[DB_HEX_KEY])
+                        delete saveTimers[DB_HEX_KEY]
+                    }
+                    directWriteTracker.clear(DB_HEX_KEY)
+                    dbEtag = computeBufferEtag(encodeRisuSaveLegacyBuffer(cachedDb))
+                    externallyAdoptedDbEtag = dbEtag
+                    canonicalProjectionSync.accept()
+                    liveFilesRevision = nodeCrypto.randomUUID()
+                    if (compatibilityCache.canDefer() || isRemoteMigrationDone()) {
+                        compatibilityCache.invalidate()
+                    } else {
+                        kvSet('database/database.bin', encodeRisuSaveLegacyBuffer(reassembleFullDb(cachedDb)))
+                    }
+                    liveFileEvents.notify()
+                    const { chats: _chats, chatPage: _chatPage, ...characterMetadata } = updatedCharacter
+                    return res.json({
+                        changed: true,
+                        etag: dbEtag,
+                        snapshot: {
+                            characters: [structuredClone(characterMetadata)],
+                            loreBook: structuredClone(cachedDb.loreBook || []),
+                        },
+                    })
+                }
+            }
             const adopted = adoptExternallyChangedCanonicalProjection(false, scanned)
             liveFileEvents.notify()
             // The open tab merges this character's metadata in place instead of reloading.
-            const snapshot = metadataSnapshot(dbCache[DB_HEX_KEY] || userDataRepository.exportLegacyDatabase({ metadataOnly: true }))
-            snapshot.characters = snapshot.characters.filter(character => character.chaId === characterId)
-            delete snapshot.chatMetadata
+            const sourceDb = dbCache[DB_HEX_KEY] || userDataRepository.exportLegacyDatabase({ metadataOnly: true })
+            const targetCharacter = (sourceDb.characters || []).find(character => character?.chaId === characterId)
+            const snapshot = {
+                characters: targetCharacter
+                    ? [(() => { const { chats: _chats, chatPage: _chatPage, ...meta } = targetCharacter; return structuredClone(meta) })()]
+                    : [],
+                loreBook: structuredClone(sourceDb.loreBook || []),
+            }
             res.json({ changed: true, etag: adopted?.etag ?? dbEtag, snapshot })
         })
     } catch (error) { next(error) }
@@ -4162,6 +4208,14 @@ function resolveAssetPayload(key, rawValue) {
 const THUMB_MAX_SIDE = 320;
 const THUMB_QUALITY = 75;
 const THUMB_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
+const ASSET_THUMB_CACHE_MAX_ENTRIES = 256;
+const ASSET_THUMB_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+const ASSET_THUMB_MAX_CONCURRENCY = 4;
+const assetThumbCache = new Map();
+const assetThumbInFlight = new Map();
+let assetThumbCacheBytes = 0;
+let activeThumbJobs = 0;
+const thumbWaitQueue = [];
 
 async function generateThumbnail(buffer) {
     const vips = await getVips()
@@ -4175,6 +4229,70 @@ async function generateThumbnail(buffer) {
     } finally {
         img.delete()
     }
+}
+
+function withThumbConcurrency(task) {
+    if (activeThumbJobs < ASSET_THUMB_MAX_CONCURRENCY) {
+        activeThumbJobs += 1
+        return Promise.resolve().then(task).finally(() => {
+            activeThumbJobs -= 1
+            const next = thumbWaitQueue.shift()
+            if (next) next()
+        })
+    }
+    return new Promise((resolve, reject) => {
+        thumbWaitQueue.push(() => {
+            activeThumbJobs += 1
+            Promise.resolve().then(task).then(resolve, reject).finally(() => {
+                activeThumbJobs -= 1
+                const next = thumbWaitQueue.shift()
+                if (next) next()
+            })
+        })
+    })
+}
+
+function getCachedAssetThumb(cacheKey) {
+    const hit = assetThumbCache.get(cacheKey)
+    if (!hit) return null
+    assetThumbCache.delete(cacheKey)
+    assetThumbCache.set(cacheKey, hit)
+    return hit
+}
+
+function setCachedAssetThumb(cacheKey, buffer) {
+    if (!Buffer.isBuffer(buffer) || buffer.length > ASSET_THUMB_CACHE_MAX_BYTES / 4) return
+    const existing = assetThumbCache.get(cacheKey)
+    if (existing) {
+        assetThumbCacheBytes -= existing.length
+        assetThumbCache.delete(cacheKey)
+    }
+    assetThumbCache.set(cacheKey, buffer)
+    assetThumbCacheBytes += buffer.length
+    while (assetThumbCache.size > ASSET_THUMB_CACHE_MAX_ENTRIES || assetThumbCacheBytes > ASSET_THUMB_CACHE_MAX_BYTES) {
+        const oldestKey = assetThumbCache.keys().next().value
+        if (oldestKey === undefined) break
+        const oldest = assetThumbCache.get(oldestKey)
+        assetThumbCache.delete(oldestKey)
+        if (oldest) assetThumbCacheBytes -= oldest.length
+    }
+}
+
+async function generateAssetThumbnail(key, updatedAt, binary) {
+    const cacheKey = `${key}:${updatedAt}`
+    const cached = getCachedAssetThumb(cacheKey)
+    if (cached) return cached
+    const pending = assetThumbInFlight.get(cacheKey)
+    if (pending) return pending
+    const work = withThumbConcurrency(async () => {
+        const thumb = await generateThumbnail(binary)
+        setCachedAssetThumb(cacheKey, thumb)
+        return thumb
+    }).finally(() => {
+        assetThumbInFlight.delete(cacheKey)
+    })
+    assetThumbInFlight.set(cacheKey, work)
+    return work
 }
 
 const ALLOWED_ASSET_KEY_PREFIXES = ['assets/', 'inlay/', 'inlay_thumb/', 'bgm/'];
@@ -4233,15 +4351,44 @@ app.get('/api/asset/:hexKey', sessionAuthMiddleware, async (req, res) => {
         const updatedAt = kvGetUpdatedAt(key)
         if (updatedAt === null) return res.status(404).set('Cache-Control', 'no-store').end()
 
-        const etag = `"${updatedAt}"`
+        const wantThumb = req.query.thumb === '1' && key.startsWith('assets/')
+        const etag = wantThumb ? `"thumb-${updatedAt}"` : `"${updatedAt}"`
         if (req.headers['if-none-match'] === etag) {
             return res.status(304).set('Cache-Control', PRIVATE_IMMUTABLE_CACHE).end()
+        }
+
+        if (wantThumb) {
+            const cachedThumb = getCachedAssetThumb(`${key}:${updatedAt}`)
+            if (cachedThumb) {
+                res.set({
+                    'Content-Type': 'image/webp',
+                    'Cache-Control': PRIVATE_IMMUTABLE_CACHE,
+                    'ETag': etag,
+                })
+                return res.send(cachedThumb)
+            }
         }
 
         const data = await kvGetAsync(key)
         if (!data) return res.status(404).set('Cache-Control', 'no-store').end()
 
         const { binary, contentType } = resolveAssetPayload(key, data)
+        if (wantThumb && contentType.startsWith('image/') && contentType !== 'image/svg+xml') {
+            try {
+                const thumb = await generateAssetThumbnail(key, updatedAt, binary)
+                if (thumb) {
+                    res.set({
+                        'Content-Type': 'image/webp',
+                        'Cache-Control': PRIVATE_IMMUTABLE_CACHE,
+                        'ETag': etag,
+                    })
+                    return res.send(thumb)
+                }
+            } catch {
+                // Fall back to the original asset if thumbnail decoding fails.
+            }
+        }
+
         res.set({
             'Content-Type': contentType,
             'Cache-Control': PRIVATE_IMMUTABLE_CACHE,
@@ -7989,15 +8136,7 @@ app.post('/api/tunnel/start', async (req, res) => {
     res.json({ status: 'starting' });
 });
 
-function defaultResolveTunnelDns(hostname) {
-    const resolver = new dns.promises.Resolver({ timeout: 2000, tries: 1 });
-    resolver.setServers(['8.8.8.8', '1.1.1.1']);
-    return resolver.resolve4(hostname)
-        .then((addrs) => Array.isArray(addrs) && addrs.length > 0)
-        .catch(() => resolver.resolve6(hostname)
-            .then((addrs) => Array.isArray(addrs) && addrs.length > 0)
-            .catch(() => false));
-}
+const defaultResolveTunnelDns = createTunnelDnsResolver();
 
 function startTunnelProcess(cfPath, attempt = 0) {
     const port = process.env.PORT || DEFAULT_PORT;

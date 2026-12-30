@@ -164,3 +164,118 @@ describe('Quick Tunnel readiness', () => {
         expect(context.tunnelError).toContain(errMsg)
     })
 })
+
+describe('Quick Tunnel authoritative DNS probe', async () => {
+    const { createTunnelDnsResolver, getParentZone } = await import('./tunnel-dns.cjs')
+
+    it('extracts the parent zone for tunnel hostnames', () => {
+        expect(getParentZone('sample-name.trycloudflare.com')).toBe('trycloudflare.com')
+        expect(getParentZone('SAMPLE-NAME.TRYCLOUDFLARE.COM.')).toBe('trycloudflare.com')
+        expect(getParentZone('trycloudflare.com')).toBeNull()
+        expect(getParentZone('')).toBeNull()
+    })
+
+    it('queries authoritative nameservers directly and never queries 8.8.8.8 or 1.1.1.1 for the tunnel subdomain', async () => {
+        const calls: Array<{ servers: string[] | null; op: string; host: string }> = []
+        class FakeResolver {
+            servers: string[] | null = null
+            setServers(servers: string[]) {
+                this.servers = [...servers]
+            }
+            async resolveNs(zone: string) {
+                calls.push({ servers: this.servers, op: 'NS', host: zone })
+                if (zone === 'trycloudflare.com') return ['kevin.ns.cloudflare.com', 'marjory.ns.cloudflare.com']
+                throw new Error('ENOTFOUND')
+            }
+            async resolve4(host: string) {
+                calls.push({ servers: this.servers, op: 'A', host })
+                if (host === 'kevin.ns.cloudflare.com') return ['108.162.193.191']
+                if (host === 'marjory.ns.cloudflare.com') return ['108.162.192.193']
+                if (host === 'live-tunnel.trycloudflare.com') {
+                    expect(this.servers).toEqual(['108.162.193.191', '108.162.192.193'])
+                    return ['104.16.1.1']
+                }
+                throw new Error('ENOTFOUND')
+            }
+            async resolve6(host: string) {
+                calls.push({ servers: this.servers, op: 'AAAA', host })
+                throw new Error('ENOTFOUND')
+            }
+        }
+
+        let clock = 1000
+        const resolveTunnelDns = createTunnelDnsResolver({
+            Resolver: FakeResolver,
+            nsCacheTtlMs: 60_000,
+            now: () => clock,
+        })
+
+        expect(await resolveTunnelDns('missing-tunnel.trycloudflare.com')).toBe(false)
+        expect(await resolveTunnelDns('live-tunnel.trycloudflare.com')).toBe(true)
+
+        // Subdomain lookups must only target discovered authoritative NS IPs.
+        const subdomainCalls = calls.filter(c => c.host.endsWith('.trycloudflare.com'))
+        expect(subdomainCalls.length).toBeGreaterThan(0)
+        for (const call of subdomainCalls) {
+            expect(call.servers).toEqual(['108.162.193.191', '108.162.192.193'])
+        }
+        // Parent NS discovery should be cached across polls until TTL expires.
+        expect(calls.filter(c => c.op === 'NS')).toHaveLength(1)
+
+        clock += 60_001
+        expect(await resolveTunnelDns('live-tunnel.trycloudflare.com')).toBe(true)
+        expect(calls.filter(c => c.op === 'NS')).toHaveLength(2)
+    })
+
+    it('falls back to public resolvers only for parent zone NS discovery and returns false without poisoning recursive resolvers when discovery fails', async () => {
+        const subdomainQueriedOnRecursive: string[] = []
+        class FallbackResolver {
+            servers: string[] | null = null
+            setServers(servers: string[]) {
+                this.servers = [...servers]
+            }
+            async resolveNs(zone: string) {
+                if (!this.servers) throw new Error('ETIMEOUT')
+                if (zone === 'trycloudflare.com') return ['kevin.ns.cloudflare.com']
+                throw new Error('ENOTFOUND')
+            }
+            async resolve4(host: string) {
+                if (host === 'kevin.ns.cloudflare.com') return ['108.162.193.191']
+                if (!this.servers || this.servers.includes('1.1.1.1') || this.servers.includes('8.8.8.8')) {
+                    subdomainQueriedOnRecursive.push(host)
+                }
+                throw new Error('ENOTFOUND')
+            }
+            async resolve6(host: string) {
+                if (host === 'ipv6-only.trycloudflare.com' && this.servers?.includes('108.162.193.191')) {
+                    return ['2606:4700::1']
+                }
+                if (!this.servers || this.servers.includes('1.1.1.1') || this.servers.includes('8.8.8.8')) {
+                    subdomainQueriedOnRecursive.push(host)
+                }
+                throw new Error('ENOTFOUND')
+            }
+        }
+
+        const resolveTunnelDns = createTunnelDnsResolver({ Resolver: FallbackResolver })
+        expect(await resolveTunnelDns('ipv6-only.trycloudflare.com')).toBe(true)
+        expect(subdomainQueriedOnRecursive).toEqual([])
+
+        class OfflineResolver {
+            setServers() {}
+            async resolveNs() { throw new Error('ETIMEOUT') }
+            async resolve4(host: string) {
+                subdomainQueriedOnRecursive.push(host)
+                return ['104.16.1.1']
+            }
+            async resolve6(host: string) {
+                subdomainQueriedOnRecursive.push(host)
+                return ['2606:4700::1']
+            }
+        }
+
+        const offlineResolve = createTunnelDnsResolver({ Resolver: OfflineResolver })
+        expect(await offlineResolve('never-poison.trycloudflare.com')).toBe(false)
+        expect(subdomainQueriedOnRecursive).toEqual([])
+    })
+})

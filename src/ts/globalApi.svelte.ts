@@ -406,7 +406,7 @@ export async function scanCharacterAssetFolder(characterId: string) {
     if (assetFolderScan.busy) return
     assetFolderScan.busy = true
     try {
-        await requestImmediateSave({ flushServer: true, rejectOnFailure: true })
+        await requestImmediateSave({ flushServer: 'canonical', rejectOnFailure: true })
         const result = await forageStorage.scanCharacterAssets(characterId)
         if (!result.changed) {
             notifyInfo(language.assetFolderScanNone)
