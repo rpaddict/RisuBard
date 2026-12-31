@@ -193,6 +193,8 @@ describe('persona builder UI connections', () => {
         expect(builder).toContain("use:persistElementHeight={'persona-builder-instruction'}")
         expect(builder).toContain("use:persistElementHeight={'persona-builder-original'}")
         expect(builder).toContain("use:persistElementHeight={'persona-builder-revision'}")
+        const keywordBuilder = source('src/lib/Others/PersonaKeywordBuilder.svelte')
+        expect(keywordBuilder).toContain("use:persistElementHeight={'persona-builder-core-concept'}")
         expect(builder).toMatch(/\.draft-pane \.builder-textarea \{[^}]*resize: vertical;[^}]*overflow-y: scroll;/)
     })
 

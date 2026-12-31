@@ -31,7 +31,11 @@
         snapshotCurrentToggleValues,
         type TogglePreset,
     } from 'src/ts/storage/database.svelte'
-    import { isDirectPromptPresetMatch, matchTogglePreset } from 'src/ts/storage/togglePresetMatching'
+    import {
+        isDirectPromptPresetMatch,
+        matchTogglePreset,
+        sortTogglePresetGroups,
+    } from 'src/ts/storage/togglePresetMatching'
     import { DBState } from 'src/ts/stores.svelte'
     import { parseToggleSyntax, selectSingleFile } from 'src/ts/util'
     import ManagerResizeHandles from '../UI/GUI/ManagerResizeHandles.svelte'
@@ -51,7 +55,15 @@
     }
 
     interface Entry { preset: TogglePreset }
-    interface Group { key: string; label: string; current: boolean; compatible: boolean; entries: Entry[] }
+    interface Group {
+        key: string
+        label: string
+        hasPromptName: boolean
+        current: boolean
+        compatible: boolean
+        lastIndex: number
+        entries: Entry[]
+    }
     type CheckState = 'on' | 'off' | 'mixed'
 
     let { open, onOpenChange }: Props = $props()
@@ -79,31 +91,35 @@
     const groups = $derived.by(() => {
         if (!open) return []
         const map = new Map<string, Group>()
-        for (const preset of DBState.db?.togglePresets ?? []) {
+        const list = DBState.db?.togglePresets ?? []
+        for (let index = 0; index < list.length; index++) {
+            const preset = list[index]
             const match = matchTogglePreset(preset, matchContext)
             const current = isDirectPromptPresetMatch(match)
             const compatible = match !== 'none'
             if (!showAll && !compatible) continue
             if (query && !preset.name.toLocaleLowerCase().includes(query)) continue
+            const rawPromptName = current
+                ? (currentPromptPresetName ?? preset.promptPresetName)?.trim()
+                : preset.promptPresetName?.trim()
+            const hasPromptName = Boolean(rawPromptName)
             const key = current
                 ? (currentPromptPresetId ? `id:${currentPromptPresetId}` : (currentPromptPresetName ?? '\u0000'))
-                : (preset.promptPresetName ?? '\u0000')
-            const label = current
-                ? (currentPromptPresetName ?? preset.promptPresetName ?? language.togglePresetNoPromptPreset)
-                : (preset.promptPresetName ?? language.togglePresetNoPromptPreset)
+                : (rawPromptName || '\u0000')
+            const label = rawPromptName || language.togglePresetNoPromptPreset
             let group = map.get(key)
             if (!group) {
-                group = { key, label, current, compatible, entries: [] }
+                group = { key, label, hasPromptName, current, compatible, lastIndex: index, entries: [] }
                 map.set(key, group)
             } else {
                 group.current = group.current || current
                 group.compatible = group.compatible || compatible
+                group.hasPromptName = group.hasPromptName || hasPromptName
+                group.lastIndex = index
             }
             group.entries.push({ preset })
         }
-        // Current prompt preset first, then key-compatible older versions, then the rest.
-        const rank = (g: Group) => (g.current ? 2 : g.compatible ? 1 : 0)
-        return [...map.values()].sort((a, b) => rank(b) - rank(a))
+        return sortTogglePresetGroups([...map.values()])
     })
     const visible = $derived(groups.flatMap(group => group.entries.map(entry => entry.preset)))
     const selectedVisible = $derived(visible.filter(preset => selected.has(preset)))

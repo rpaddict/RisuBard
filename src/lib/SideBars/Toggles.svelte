@@ -6,7 +6,7 @@
     import type { PromptItem } from "src/ts/process/prompt";
     import type { character, TogglePreset } from "src/ts/storage/database.svelte";
     import { applyTogglePresetToChat, ensureChatOwnsToggleValues, fillMissingPinnedToggleValues, getActivePromptOverlayTemplate, getActivePromptOverlayToggleTemplate, getCurrentChat, pinToggleValuesToChat, resetPinnedToggleValues, saveTogglesToChat } from "src/ts/storage/database.svelte";
-    import { getCompatibleTogglePresets } from "src/ts/storage/togglePresetMatching";
+    import { getCompatibleTogglePresets, splitPromptPresetNameVersion } from "src/ts/storage/togglePresetMatching";
     import { getToggleValueDifferences } from "src/ts/storage/togglePresetBaseline";
     import { alertConfirmMulti, alertTogglePresets, notifySuccess } from "src/ts/alert";
     import { tooltip } from "src/ts/gui/tooltip";
@@ -37,6 +37,33 @@
     }
 
     let { chara = $bindable(), noContainer, minimal = false, leading }: Props = $props();
+
+    let bindingRowEl = $state<HTMLDivElement | null>(null)
+    let quickMenuOpen = $state(false)
+    let quickMenuWidth = $state<number | null>(null)
+
+    function measureQuickMenuWidth(): number | null {
+        const container = bindingRowEl?.closest<HTMLElement>('[data-character-sidebar]') ?? bindingRowEl
+        const width = container?.getBoundingClientRect().width ?? 0
+        return width > 0 ? Math.round(width * 0.9) : null
+    }
+
+    $effect(() => {
+        if (!minimal || !quickMenuOpen) return
+        const container = bindingRowEl?.closest<HTMLElement>('[data-character-sidebar]') ?? bindingRowEl
+        const updateWidth = () => {
+            quickMenuWidth = measureQuickMenuWidth()
+        }
+        updateWidth()
+        if (!container) return
+        const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateWidth) : null
+        observer?.observe(container)
+        window.addEventListener('resize', updateWidth)
+        return () => {
+            observer?.disconnect()
+            window.removeEventListener('resize', updateWidth)
+        }
+    })
 
     let sectionBotId = $derived(DBState.db.characters[$selectedCharID]?.chaId)
 
@@ -500,10 +527,15 @@
 {/snippet}
 
 {#if minimal}
-<div data-sidebar-binding-row class="mt-3 flex items-stretch gap-1">
+<div bind:this={bindingRowEl} data-sidebar-binding-row class="mt-3 flex items-stretch gap-1">
     {@render leading?.()}
     {#if !DBState.db.disableToggleBinding}
-        <ShDropdownMenu>
+        <ShDropdownMenu
+            bind:open={quickMenuOpen}
+            onOpenChange={(next) => {
+                if (next) quickMenuWidth = measureQuickMenuWidth()
+            }}
+        >
             <ShDropdownMenuTrigger>
                 {#snippet child({ props })}
                     <ShButton
@@ -523,7 +555,12 @@
                     </ShButton>
                 {/snippet}
             </ShDropdownMenuTrigger>
-            <ShDropdownMenuContent align="end" class="w-64 max-w-[calc(100vw-2rem)]">
+            <ShDropdownMenuContent
+                align="end"
+                data-quick-toggle-menu
+                class="w-64 max-w-[calc(100vw-2rem)]"
+                style={quickMenuWidth ? `width: ${quickMenuWidth}px;` : undefined}
+            >
                 <div class="px-2 pt-1 pb-1.5">
                     <div class="text-[11px] text-textcolor2">{language.toggleBindingLabel}</div>
                     <div class="flex min-w-0 items-baseline gap-1 text-sm">
@@ -536,14 +573,28 @@
                 <ShDropdownMenuSeparator />
                 {#if compatibleTogglePresets.length > 0}
                     <div class="px-2 py-1 text-[11px] text-textcolor2">{language.togglePresetList}</div>
-                    <div class="max-h-56 overflow-y-auto">
+                    <div class="max-h-64 overflow-y-auto">
                         {#each compatibleTogglePresets as item}
                             {@const isActivePreset = isPinned && pinnedPresetName === item.preset.name && dirtyDifferences.length === 0}
-                            <ShDropdownMenuItem data-quick-toggle-preset={item.preset.name} onSelect={() => quickApplyTogglePreset(item.preset)}>
+                            {@const promptParts = item.match === 'keys' && item.preset.promptPresetName ? splitPromptPresetNameVersion(item.preset.promptPresetName) : null}
+                            <ShDropdownMenuItem data-quick-toggle-preset={item.preset.name} class="gap-2 py-1.5" onSelect={() => quickApplyTogglePreset(item.preset)}>
                                 <CheckIcon size={14} class={`shrink-0 ${isActivePreset ? 'opacity-100 text-primary' : 'opacity-0'}`} />
-                                <span class="truncate flex-1">{item.preset.name}</span>
-                                {#if item.match === 'keys' && item.preset.promptPresetName}
-                                    <span class="shrink-0 max-w-20 truncate text-[10px] text-textcolor2" title={item.preset.promptPresetName}>{item.preset.promptPresetName}</span>
+                                <span class="min-w-0 flex-1 truncate font-medium">{item.preset.name}</span>
+                                {#if promptParts}
+                                    <span
+                                        data-quick-toggle-preset-source
+                                        class="ml-2 flex min-w-0 max-w-[60%] shrink-0 items-baseline justify-end gap-1 text-xs text-textcolor2"
+                                        title={item.preset.promptPresetName}
+                                    >
+                                        {#if promptParts.version}
+                                            {#if promptParts.prefix}
+                                                <span class="min-w-0 truncate">{promptParts.prefix}</span>
+                                            {/if}
+                                            <span class="shrink-0 font-medium tabular-nums text-textcolor/80">{promptParts.version}{promptParts.suffix}</span>
+                                        {:else}
+                                            <span class="min-w-0 truncate">{item.preset.promptPresetName}</span>
+                                        {/if}
+                                    </span>
                                 {/if}
                             </ShDropdownMenuItem>
                         {/each}

@@ -7,14 +7,24 @@ import { ensureChatOwnsToggleValues, pinToggleValuesToChat, unpinToggleValuesFro
 
 import { parseToggleSyntax } from 'src/ts/util'
 
-const { chat } = vi.hoisted(() => ({ chat: {
-    useLocallySetGlobalVariables: true,
-    GLGlobalVariables: { toggle_one: 'changed' },
-    togglePresetBaseline: { name: 'Story', values: { toggle_one: 'original' } },
-} }))
+const { chat, db } = vi.hoisted(() => {
+    const chat = {
+        useLocallySetGlobalVariables: true,
+        GLGlobalVariables: { toggle_one: 'changed' },
+        togglePresetBaseline: { name: 'Story', values: { toggle_one: 'original' } },
+    }
+    const db: any = {
+        characters: [{ chatPage: 0, chats: [chat] }],
+        globalChatVariables: {},
+        botPresetsId: 0,
+        botPresets: [{ id: 'p-1415', name: '바드 프롬프트 젬4 1.4.15' }],
+        togglePresets: [],
+    }
+    return { chat, db }
+})
 
 vi.mock('src/ts/stores.svelte', () => ({
-    DBState: { db: { characters: [{ chatPage: 0, chats: [chat] }], globalChatVariables: {} } },
+    DBState: { db },
     selectedCharID: writable(0),
     selIdState: { selId: -1 },
 }))
@@ -83,5 +93,38 @@ describe('pinned toggle button', () => {
             expect(input.classList.contains('w-full')).toBe(true)
             expect(input.classList.contains('min-w-0')).toBe(true)
         }
+    })
+
+    test('sizes the minimal quick toggle list to 90% of the sidebar width and keeps newer versions on top', async () => {
+        vi.mocked(parseToggleSyntax).mockReturnValue([
+            { key: 'a', value: 'A', type: undefined },
+            { key: 'b', value: 'B', type: undefined },
+            { key: 'c', value: 'C', type: undefined },
+        ])
+        db.togglePresets = [
+            { name: 'sini-sfw', promptPresetName: '바드 프롬프트 젬4 1.4.6', values: { toggle_a: '1', toggle_b: '1', toggle_c: '1' } },
+            { name: 'mha-nsfw-1', promptPresetName: '바드 프롬프트 젬4 1.4.14', values: { toggle_a: '1', toggle_b: '1', toggle_c: '1' } },
+        ]
+        const sidebar = document.createElement('div')
+        sidebar.setAttribute('data-character-sidebar', '')
+        sidebar.getBoundingClientRect = () => ({ width: 440, height: 800, top: 0, left: 0, right: 440, bottom: 800, x: 0, y: 0, toJSON: () => ({}) })
+        document.body.appendChild(sidebar)
+
+        component = mount(Toggles, { target: sidebar, props: { minimal: true, noContainer: true } })
+        await tick()
+
+        const trigger = sidebar.querySelector<HTMLButtonElement>('[data-toggle-binding-minimal]')
+        expect(trigger).not.toBeNull()
+        trigger!.click()
+        await vi.waitFor(() => expect(document.querySelector('[data-quick-toggle-menu]')).not.toBeNull())
+
+        const menu = document.querySelector<HTMLElement>('[data-quick-toggle-menu]')
+        expect(menu).not.toBeNull()
+        expect(menu!.style.width).toBe('396px')
+
+        const items = [...menu!.querySelectorAll<HTMLElement>('[data-quick-toggle-preset]')]
+        expect(items.map((el) => el.getAttribute('data-quick-toggle-preset'))).toEqual(['mha-nsfw-1', 'sini-sfw'])
+        expect(items[0].querySelector('[data-quick-toggle-preset-source]')?.textContent?.replace(/\s+/g, ' ').trim())
+            .toBe('바드 프롬프트 젬4 1.4.14')
     })
 })

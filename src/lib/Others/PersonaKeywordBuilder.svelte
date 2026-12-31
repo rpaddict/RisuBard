@@ -15,6 +15,7 @@
         XIcon,
     } from '@lucide/svelte'
     import { getCurrentLocale, language } from 'src/lang'
+    import { persistElementHeight } from 'src/ts/gui/resizableSize'
     import ShButton from 'src/lib/UI/GUI/ShButton.svelte'
     import {
         PERSONA_APPEARANCE_GROUPS,
@@ -1013,17 +1014,16 @@
                     <label for="persona-builder-core-concept">{copy.coreConceptLabel}</label>
                     <span class="kb-concept-hint">{copy.coreConceptHint}</span>
                 </div>
-                <div data-skin-part="input" class="kb-concept-input-wrap">
-                    <textarea
-                        id="persona-builder-core-concept"
-                        data-persona-builder-core-concept
-                        class="kb-concept-input"
-                        rows="2"
-                        bind:value={coreConcept}
-                        placeholder={copy.coreConceptPlaceholder}
-                        disabled={disabled}
-                    ></textarea>
-                </div>
+                <textarea
+                    id="persona-builder-core-concept"
+                    data-persona-builder-core-concept
+                    class="kb-concept-input"
+                    rows="2"
+                    use:persistElementHeight={'persona-builder-core-concept'}
+                    bind:value={coreConcept}
+                    placeholder={copy.coreConceptPlaceholder}
+                    disabled={disabled}
+                ></textarea>
             </div>
 
             <div class="kb-dock-selection">
@@ -1951,35 +1951,23 @@
         color: var(--color-textcolor2);
     }
 
-    .kb-concept-input-wrap {
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        border: 1px solid var(--color-darkborderc);
-        border-radius: calc(var(--risu-radius-lg) * 1.05);
-        background: var(--color-surface-inset);
-        overflow: hidden;
-        transition: border-color 140ms ease, box-shadow 140ms ease;
-    }
-
-    .kb-concept-input-wrap:focus-within {
-        border-color: var(--color-borderc);
-        box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-borderc) 32%, transparent);
-    }
-
     .kb-concept-input {
-        display: block;
         width: 100%;
         min-height: 3.35rem;
         resize: vertical;
-        border: 0;
-        border-radius: 0;
-        padding: .5rem .72rem;
-        background: transparent;
+        border: 1px solid var(--color-darkborderc);
+        border-radius: calc(var(--risu-radius-lg) * 1.05);
+        padding: .65rem .75rem;
+        background: var(--color-surface-inset);
         color: var(--color-textcolor);
-        font-size: .82rem;
-        line-height: 1.48;
+        font-size: .85rem;
+        line-height: 1.55;
         outline: none;
+    }
+
+    .kb-concept-input:focus {
+        border-color: var(--color-borderc);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-borderc) 32%, transparent);
     }
 
     .kb-concept-input:disabled {

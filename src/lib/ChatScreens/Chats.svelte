@@ -356,7 +356,7 @@
 
 </script>
 
-<div class="flex flex-col-reverse" bind:this={chatBody}></div>
+<div class="flex flex-col-reverse [contain:style]" bind:this={chatBody}></div>
 {#if pageOnlyHasOoc}
     <p class="p-4 text-center text-textcolor2" data-ooc-page-hidden>이 페이지의 OOC 턴을 숨겼습니다. 바드위키의 OOC 메모장에서 확인하거나 숨김 옵션을 꺼 주세요.</p>
 {/if}
