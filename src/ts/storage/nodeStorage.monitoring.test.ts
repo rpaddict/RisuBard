@@ -6,6 +6,7 @@ vi.mock('./database.svelte', () => ({ normalizeChat: (value: unknown) => value, 
 vi.mock('./risuSave', () => ({ decodeRisuSave: vi.fn(), encodeRisuSaveLegacy: vi.fn() }))
 
 import { NodeStorage } from './nodeStorage'
+import { createSessionLock } from '../../../server/node/session-lock.cjs'
 
 const response = (enabled: boolean) => new Response(JSON.stringify({ enabled, defaultEnabled: false }))
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
@@ -194,4 +195,48 @@ describe('external file monitoring transport', () => {
         await pending
         expect(await storage.getLiveFileMonitoring()).toMatchObject({ enabled: true })
     })
+})
+
+it.each(['live reconnect', 'backup download'])('%s cannot turn a stale page into a fresh writer', async (action) => {
+    vi.useFakeTimers()
+    let now = 100
+    const lock = createSessionLock({ now: () => ++now })
+    const storage = new NodeStorage()
+    storage.createAuth = async () => 'test'
+    ;(storage as any).checkAuth = async () => {}
+    let sessions = 0
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const headers = new Headers(init.headers)
+        const id = headers.get('x-session-id')
+        if (url === '/api/session') {
+            if (headers.get('risu-auth') !== 'test') return new Response(null, { status: 401 })
+            sessions++
+            if (id) lock.register(id)
+            return Response.json({})
+        }
+        if (url === '/api/session/lock-status') return Response.json({ state: lock.peek(id) })
+        throw new Error('Unexpected request')
+    })
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    let stop: (() => void) | undefined
+    try {
+        await (storage as any)._doInitSession()
+        expect(await storage.getWriterLockState()).toBe('active')
+        if (action === 'live reconnect') {
+            stop = await storage.subscribeLiveFileChanges(() => {})
+            await vi.advanceTimersByTimeAsync(0)
+        }
+        lock.register('other')
+        expect(lock.checkWrite('other', true).tookOver).toBe(true)
+        expect(await storage.getWriterLockState()).toBe('stale')
+        if (stop) await vi.advanceTimersByTimeAsync(60_000)
+        else await storage.exportBackup()
+        expect(sessions).toBe(stop ? 3 : 2)
+        expect(await storage.getWriterLockState()).toBe('stale')
+    } finally {
+        stop?.()
+        click.mockRestore()
+        ;(NodeStorage as any).sessionInitialized = false
+    }
 })
