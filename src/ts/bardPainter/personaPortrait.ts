@@ -1,4 +1,4 @@
-import { unzip } from 'fflate'
+import { unzip, zipSync } from 'fflate'
 import { parseSingleJsonObject } from '../../../packages/risubard-core/src/modelOutput'
 import { buildPainterImageRequest } from './prompt'
 import { PAINTER_STYLES } from './styles'
@@ -123,4 +123,46 @@ export async function unzipPortraitPng(data: Uint8Array): Promise<Uint8Array> {
     const png = Object.entries(files).find(([name]) => /\.png$/i.test(name))?.[1]
     if (!png?.length) throw new Error('생성 응답에서 PNG 이미지를 찾지 못했습니다.')
     return png
+}
+
+export function sanitizePortraitFileBase(personaName: string): string {
+    const cleaned = personaName
+        .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/^\.+|\.+$/g, '')
+        .trim()
+        .slice(0, 60)
+    return cleaned || 'persona'
+}
+
+export function buildPortraitDownloadFilename(personaName: string, number: number): string {
+    const safeNumber = Math.max(1, Math.trunc(number))
+    return `${sanitizePortraitFileBase(personaName)}-portrait-${String(safeNumber).padStart(3, '0')}.png`
+}
+
+export function buildPortraitArchiveFilename(personaName: string, count: number): string {
+    const safeCount = Math.max(1, Math.trunc(count))
+    return `${sanitizePortraitFileBase(personaName)}-portraits-${safeCount}.zip`
+}
+
+/** Bundles generated portraits with unique sequential filenames (stored uncompressed, as PNG is already compressed). */
+export function zipPortraitCandidates(
+    personaName: string,
+    candidates: ReadonlyArray<{ png: Uint8Array; number?: number }>,
+): Uint8Array {
+    const used = new Set<string>()
+    const entries: Record<string, [Uint8Array, { level: 0 }]> = {}
+    const ordered = [...candidates].sort((a, b) => (a.number ?? 0) - (b.number ?? 0))
+    ordered.forEach((item, idx) => {
+        let seq = item.number && item.number > 0 ? Math.trunc(item.number) : idx + 1
+        let name = buildPortraitDownloadFilename(personaName, seq)
+        while (used.has(name)) {
+            seq += 1
+            name = buildPortraitDownloadFilename(personaName, seq)
+        }
+        used.add(name)
+        entries[name] = [item.png, { level: 0 }]
+    })
+    return zipSync(entries)
 }

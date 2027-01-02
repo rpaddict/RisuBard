@@ -77,6 +77,10 @@ export type ToolCall = {
     arguments: string;
 }
 
+export type RequestModelOverride =
+    | { kind: 'preset'; presetId: string }
+    | { kind: 'legacy'; modelId: string }
+
 interface requestDataArgument{
     formated: OpenAIChat[]
     requestSettings?: Database
@@ -118,6 +122,9 @@ interface requestDataArgument{
     // Non-chat workspaces can enter the same classic/preset routing contract
     // with their own snapshotted binding bundle.
     modelBindingTarget?: ModelBindingTarget
+    // Explicit per-request model override (e.g. BardWiki worker model).
+    // Regime-independent: bypasses chat modelBinding / db.seperateModels on the primary attempt.
+    modelOverride?: RequestModelOverride
     /** Overrides the request log's source/purpose tag. */
     logSource?:RequestLogSource
     /** Explicit user-visible reason for the request. */
@@ -476,32 +483,45 @@ export async function requestChatDataMain(arg:requestDataArgument, model:ModelMo
     // binding BEFORE any classic model selection so a binding chat never touches
     // db.aiModel / db.seperateModels. Skipped when a staticModel (fallback retry)
     // is forced — fallbacks are classic model ids.
+    let explicitLegacyModel = ''
     if(!arg.staticModel){
-        const currentChat = resolveRequestModelBindingTarget(
-            arg.modelBindingTarget,
-            arg.realChatId,
-            getCurrentChat(),
-        )
-        const binding = resolveChatModelBinding(currentChat, model, arg.moduleId)
-        if(binding.kind === 'modelPreset'){
-            return requestModelPreset(targ, applyPromptPresetParams(binding.preset, currentChat, model, db), abortSignal, model)
-        }
-        if(binding.kind === 'block'){
-            return {
-                type: 'fail',
-                noRetry: true,
-                bindingFailure: binding.reason,
-                result: binding.reason === 'main-unset'
-                    ? language.modelPresetBindingMainUnset
-                    : language.modelPresetBindingSubUnset,
+        if(arg.modelOverride?.kind === 'preset'){
+            const overridePresetId = arg.modelOverride.presetId
+            const overridePreset = (db.modelPresets ?? []).find(p => p.id === overridePresetId)
+            if(overridePreset){
+                return requestModelPreset(targ, overridePreset, abortSignal, model)
             }
         }
-        // binding.kind === 'classic' → fall through to the classic path below.
+        if(arg.modelOverride?.kind === 'legacy' && arg.modelOverride.modelId){
+            explicitLegacyModel = arg.modelOverride.modelId
+        }
+        if(!explicitLegacyModel){
+            const currentChat = resolveRequestModelBindingTarget(
+                arg.modelBindingTarget,
+                arg.realChatId,
+                getCurrentChat(),
+            )
+            const binding = resolveChatModelBinding(currentChat, model, arg.moduleId)
+            if(binding.kind === 'modelPreset'){
+                return requestModelPreset(targ, applyPromptPresetParams(binding.preset, currentChat, model, db), abortSignal, model)
+            }
+            if(binding.kind === 'block'){
+                return {
+                    type: 'fail',
+                    noRetry: true,
+                    bindingFailure: binding.reason,
+                    result: binding.reason === 'main-unset'
+                        ? language.modelPresetBindingMainUnset
+                        : language.modelPresetBindingSubUnset,
+                }
+            }
+            // binding.kind === 'classic' → fall through to the classic path below.
+        }
     }
 
-    targ.aiModel = arg.staticModel ? arg.staticModel : (model === 'model' ? db.aiModel : db.subModel)
+    targ.aiModel = arg.staticModel || explicitLegacyModel || (model === 'model' ? db.aiModel : db.subModel)
     targ.modelInfo = getModelInfo(targ.aiModel)
-    if(db.seperateModelsForAxModels && !arg.staticModel){
+    if(db.seperateModelsForAxModels && !arg.staticModel && !explicitLegacyModel){
         if(db.seperateModels[model]){
             targ.aiModel = db.seperateModels[model]
             targ.modelInfo = getModelInfo(targ.aiModel)

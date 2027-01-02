@@ -27,10 +27,14 @@
         PERSONA_SPEECH_STYLE_OPTIONS,
         applyPersonaKeywordArchetype,
         buildPersonaKeywordSheet,
+        buildSelectedConflictSummaryMap,
         createEmptyPersonaKeywordState,
+        getConflictingOptionKinds,
+        getOptionConflictsAgainstSelected,
         getPersonaKeywordCounts,
         getSelectedKeywordCategories,
         getSelectedKeywordChips,
+        getSelectedKeywordConflicts,
         hasPersonaKeywordSelections,
         parsePersonaKeywordPayload,
         randomizePersonaKeywords,
@@ -45,6 +49,7 @@
         toggleSpeechStyle,
         type AppearanceMultiGroupId,
         type AppearanceSingleGroupId,
+        type KeywordConflictKind,
         type PersonaKeywordBuilderUiSnapshot,
         type PersonaKeywordCategoryId,
         type PersonaKeywordImportCandidate,
@@ -52,6 +57,7 @@
         type PersonaKeywordRefineMode,
         type PersonaKeywordState,
         type PersonaKeywordTabId,
+        type SelectedKeywordConflictPair,
         type SpectrumLevel,
     } from 'src/ts/personaKeywordBuilder'
 
@@ -104,6 +110,7 @@
     let pasteFallbackOpen = $state(false)
     let pasteFallbackText = $state('')
     let copiedRecently = $state(false)
+    let hoveredOptionKey = $state<string | null>(null)
     let feedbackMessage = $state('')
     let feedbackKind = $state<'success' | 'error'>('success')
     let feedbackTimer: ReturnType<typeof setTimeout> | null = null
@@ -118,6 +125,14 @@
     const copy = $derived(language.settingsWorkspace.personaManager.builder.keywordBuilder)
     const counts = $derived(getPersonaKeywordCounts(keywordState))
     const selectedChips = $derived(getSelectedKeywordChips(keywordState, uiLang))
+    const selectedConflicts = $derived(getSelectedKeywordConflicts(keywordState, uiLang))
+    const selectedConflictMap = $derived(buildSelectedConflictSummaryMap(selectedConflicts))
+    const contradictionPairs = $derived(selectedConflicts.filter((pair) => pair.kind === 'contradiction'))
+    const contrastPairs = $derived(selectedConflicts.filter((pair) => pair.kind === 'contrast'))
+    const hoveredConflictMap = $derived(hoveredOptionKey ? getConflictingOptionKinds(hoveredOptionKey) : null)
+    const hoveredSelfConflict = $derived(
+        hoveredOptionKey ? getOptionConflictsAgainstSelected(hoveredOptionKey, selectedChips) : undefined,
+    )
     const selectedCategories = $derived(getSelectedKeywordCategories(keywordState))
     const visibleChips = $derived(selectedChips.slice(0, 14))
     const hiddenChipCount = $derived(Math.max(0, selectedChips.length - visibleChips.length))
@@ -188,6 +203,7 @@
 
     export function resetSelections() {
         keywordState = createEmptyPersonaKeywordState(keywordState.outputLang)
+        hoveredOptionKey = null
         refineModeChoice = null
         importPanelOpen = false
         pasteFallbackOpen = false
@@ -384,6 +400,66 @@
             return keywordState.appearanceSingle[groupId as AppearanceSingleGroupId] === optionId
         }
         return keywordState.appearanceMulti[groupId as AppearanceMultiGroupId].includes(optionId)
+    }
+
+    function setHoveredOption(optionKey: string) {
+        if (disabled) return
+        hoveredOptionKey = optionKey
+    }
+
+    function clearHoveredOption(optionKey: string) {
+        if (hoveredOptionKey === optionKey) {
+            hoveredOptionKey = null
+        }
+    }
+
+    function getOptionVisualConflict(optionKey: string, isSelected: boolean): {
+        highlight?: KeywordConflictKind
+        preview?: KeywordConflictKind
+        selected?: KeywordConflictKind
+    } {
+        if (hoveredOptionKey === optionKey && hoveredSelfConflict) {
+            return { highlight: hoveredSelfConflict.kind }
+        }
+        if (hoveredOptionKey && hoveredOptionKey !== optionKey && hoveredConflictMap) {
+            const kind = hoveredConflictMap.get(optionKey)
+            if (kind) {
+                return isSelected ? { highlight: kind } : { preview: kind }
+            }
+        }
+        if (isSelected) {
+            const existing = selectedConflictMap.get(optionKey)
+            if (existing) {
+                return { selected: existing.kind }
+            }
+        }
+        return {}
+    }
+
+    function formatConflictNote(kind: KeywordConflictKind, peerLabels: string): string {
+        return kind === 'contradiction'
+            ? copy.conflictContradictionTitle(peerLabels)
+            : copy.conflictContrastTitle(peerLabels)
+    }
+
+    function buildOptionTitle(optionKey: string, baseTitle: string): string {
+        const conflict = getOptionConflictsAgainstSelected(optionKey, selectedChips)
+        if (!conflict) return baseTitle
+        const peerLabels = conflict.peers.map((peer) => peer.label).join(', ')
+        return `${baseTitle} (${formatConflictNote(conflict.kind, peerLabels)})`
+    }
+
+    function buildChipTitle(chipKey: string, chipLabel: string): string {
+        const base = copy.removeChip(chipLabel)
+        const conflict = selectedConflictMap.get(chipKey)
+        if (!conflict) return base
+        const peerLabels = conflict.peers.map((peer) => peer.label).join(', ')
+        return `${base} (${formatConflictNote(conflict.kind, peerLabels)})`
+    }
+
+    function formatConflictPairs(pairs: readonly SelectedKeywordConflictPair[]): string {
+        const shown = pairs.slice(0, 3).map((pair) => `${pair.aLabel} ↔ ${pair.bLabel}`).join(', ')
+        return pairs.length > 3 ? `${shown} (+${pairs.length - 3})` : shown
     }
 </script>
 
@@ -651,7 +727,7 @@
                         aria-selected={activeTab === tab.id}
                         class="kb-tab"
                         class:active={activeTab === tab.id}
-                        onclick={() => { activeTab = tab.id }}
+                        onclick={() => { activeTab = tab.id; hoveredOptionKey = null }}
                     >
                         <span>{tab.label}</span>
                         {#if tab.count > 0}
@@ -725,26 +801,27 @@
                                 {#if isGroupOpen(groupKey)}
                                     <div class="kb-group-body">
                                         <div class="kb-spectrum-track" role="group" aria-label={axis.title[uiLang]}>
-                                            <button
-                                                type="button"
-                                                data-persona-spectrum-option={`${axis.id}:-2`}
-                                                class="kb-spectrum-cell"
-                                                class:active={activeLevel === -2}
-                                                aria-pressed={activeLevel === -2}
-                                                disabled={disabled}
-                                                title={axis.options[0].output[keywordState.outputLang]}
-                                                onclick={() => handleSpectrum(axis.id, -2)}
-                                            >{axis.options[0].label[uiLang]}</button>
-                                            <button
-                                                type="button"
-                                                data-persona-spectrum-option={`${axis.id}:-1`}
-                                                class="kb-spectrum-cell"
-                                                class:active={activeLevel === -1}
-                                                aria-pressed={activeLevel === -1}
-                                                disabled={disabled}
-                                                title={axis.options[1].output[keywordState.outputLang]}
-                                                onclick={() => handleSpectrum(axis.id, -1)}
-                                            >{axis.options[1].label[uiLang]}</button>
+                                            {#each [axis.options[0], axis.options[1]] as opt (opt.level)}
+                                                {@const optKey = `spectrum:${axis.id}:${opt.level}`}
+                                                {@const optConflict = getOptionVisualConflict(optKey, activeLevel === opt.level)}
+                                                <button
+                                                    type="button"
+                                                    data-persona-spectrum-option={`${axis.id}:${opt.level}`}
+                                                    data-conflict-highlight={optConflict.highlight}
+                                                    data-conflict-preview={optConflict.preview}
+                                                    data-conflict-selected={optConflict.selected}
+                                                    class="kb-spectrum-cell"
+                                                    class:active={activeLevel === opt.level}
+                                                    aria-pressed={activeLevel === opt.level}
+                                                    disabled={disabled}
+                                                    title={buildOptionTitle(optKey, opt.output[keywordState.outputLang])}
+                                                    onpointerenter={() => setHoveredOption(optKey)}
+                                                    onpointerleave={() => clearHoveredOption(optKey)}
+                                                    onfocus={() => setHoveredOption(optKey)}
+                                                    onblur={() => clearHoveredOption(optKey)}
+                                                    onclick={() => handleSpectrum(axis.id, opt.level)}
+                                                >{opt.label[uiLang]}</button>
+                                            {/each}
                                             <button
                                                 type="button"
                                                 data-persona-spectrum-option={`${axis.id}:0`}
@@ -756,26 +833,27 @@
                                                 disabled={disabled}
                                                 onclick={() => handleSpectrum(axis.id, 0)}
                                             >{copy.neutral}</button>
-                                            <button
-                                                type="button"
-                                                data-persona-spectrum-option={`${axis.id}:1`}
-                                                class="kb-spectrum-cell"
-                                                class:active={activeLevel === 1}
-                                                aria-pressed={activeLevel === 1}
-                                                disabled={disabled}
-                                                title={axis.options[2].output[keywordState.outputLang]}
-                                                onclick={() => handleSpectrum(axis.id, 1)}
-                                            >{axis.options[2].label[uiLang]}</button>
-                                            <button
-                                                type="button"
-                                                data-persona-spectrum-option={`${axis.id}:2`}
-                                                class="kb-spectrum-cell"
-                                                class:active={activeLevel === 2}
-                                                aria-pressed={activeLevel === 2}
-                                                disabled={disabled}
-                                                title={axis.options[3].output[keywordState.outputLang]}
-                                                onclick={() => handleSpectrum(axis.id, 2)}
-                                            >{axis.options[3].label[uiLang]}</button>
+                                            {#each [axis.options[2], axis.options[3]] as opt (opt.level)}
+                                                {@const optKey = `spectrum:${axis.id}:${opt.level}`}
+                                                {@const optConflict = getOptionVisualConflict(optKey, activeLevel === opt.level)}
+                                                <button
+                                                    type="button"
+                                                    data-persona-spectrum-option={`${axis.id}:${opt.level}`}
+                                                    data-conflict-highlight={optConflict.highlight}
+                                                    data-conflict-preview={optConflict.preview}
+                                                    data-conflict-selected={optConflict.selected}
+                                                    class="kb-spectrum-cell"
+                                                    class:active={activeLevel === opt.level}
+                                                    aria-pressed={activeLevel === opt.level}
+                                                    disabled={disabled}
+                                                    title={buildOptionTitle(optKey, opt.output[keywordState.outputLang])}
+                                                    onpointerenter={() => setHoveredOption(optKey)}
+                                                    onpointerleave={() => clearHoveredOption(optKey)}
+                                                    onfocus={() => setHoveredOption(optKey)}
+                                                    onblur={() => clearHoveredOption(optKey)}
+                                                    onclick={() => handleSpectrum(axis.id, opt.level)}
+                                                >{opt.label[uiLang]}</button>
+                                            {/each}
                                         </div>
                                     </div>
                                 {/if}
@@ -805,16 +883,25 @@
                                         <div class="kb-chip-grid">
                                             {#each group.options as option (option.id)}
                                                 {@const active = keywordState.drives[group.id].includes(option.id)}
+                                                {@const optionKey = `drive:${group.id}:${option.id}`}
+                                                {@const conflict = getOptionVisualConflict(optionKey, active)}
                                                 <button
                                                     type="button"
                                                     data-skin-part="button"
                                                     data-skin-variant={active ? 'binding' : 'default'}
                                                     data-persona-drive-option={`${group.id}:${option.id}`}
+                                                    data-conflict-highlight={conflict.highlight}
+                                                    data-conflict-preview={conflict.preview}
+                                                    data-conflict-selected={conflict.selected}
                                                     class="risu-button-lift kb-pill-btn"
                                                     class:active
                                                     aria-pressed={active}
-                                                    title={option.output[keywordState.outputLang]}
+                                                    title={buildOptionTitle(optionKey, option.output[keywordState.outputLang])}
                                                     disabled={disabled}
+                                                    onpointerenter={() => setHoveredOption(optionKey)}
+                                                    onpointerleave={() => clearHoveredOption(optionKey)}
+                                                    onfocus={() => setHoveredOption(optionKey)}
+                                                    onblur={() => clearHoveredOption(optionKey)}
                                                     onclick={() => { keywordState = toggleDriveOption(keywordState, group.id, option.id) }}
                                                 >{option.label[uiLang]}</button>
                                             {/each}
@@ -843,16 +930,25 @@
                                     <div class="kb-chip-grid">
                                         {#each PERSONA_NUANCE_OPTIONS as option (option.id)}
                                             {@const active = keywordState.nuances.includes(option.id)}
+                                            {@const optionKey = `nuance:${option.id}`}
+                                            {@const conflict = getOptionVisualConflict(optionKey, active)}
                                             <button
                                                 type="button"
                                                 data-skin-part="button"
                                                 data-skin-variant={active ? 'binding' : 'default'}
                                                 data-persona-nuance-option={option.id}
+                                                data-conflict-highlight={conflict.highlight}
+                                                data-conflict-preview={conflict.preview}
+                                                data-conflict-selected={conflict.selected}
                                                 class="risu-button-lift kb-pill-btn"
                                                 class:active
                                                 aria-pressed={active}
-                                                title={option.output[keywordState.outputLang]}
+                                                title={buildOptionTitle(optionKey, option.output[keywordState.outputLang])}
                                                 disabled={disabled}
+                                                onpointerenter={() => setHoveredOption(optionKey)}
+                                                onpointerleave={() => clearHoveredOption(optionKey)}
+                                                onfocus={() => setHoveredOption(optionKey)}
+                                                onblur={() => clearHoveredOption(optionKey)}
                                                 onclick={() => { keywordState = toggleNuanceOption(keywordState, option.id) }}
                                             >{option.label[uiLang]}</button>
                                         {/each}
@@ -877,16 +973,25 @@
                                     <div class="kb-chip-grid">
                                         {#each PERSONA_SPEECH_REGISTER_OPTIONS as option (option.id)}
                                             {@const active = keywordState.speechRegister === option.id}
+                                            {@const optionKey = `speechRegister:${option.id}`}
+                                            {@const conflict = getOptionVisualConflict(optionKey, active)}
                                             <button
                                                 type="button"
                                                 data-skin-part="button"
                                                 data-skin-variant={active ? 'binding' : 'default'}
                                                 data-persona-speech-register={option.id}
+                                                data-conflict-highlight={conflict.highlight}
+                                                data-conflict-preview={conflict.preview}
+                                                data-conflict-selected={conflict.selected}
                                                 class="risu-button-lift kb-pill-btn"
                                                 class:active
                                                 aria-pressed={active}
-                                                title={option.output[keywordState.outputLang]}
+                                                title={buildOptionTitle(optionKey, option.output[keywordState.outputLang])}
                                                 disabled={disabled}
+                                                onpointerenter={() => setHoveredOption(optionKey)}
+                                                onpointerleave={() => clearHoveredOption(optionKey)}
+                                                onfocus={() => setHoveredOption(optionKey)}
+                                                onblur={() => clearHoveredOption(optionKey)}
                                                 onclick={() => { keywordState = toggleSpeechRegister(keywordState, option.id) }}
                                             >{option.label[uiLang]}</button>
                                         {/each}
@@ -911,16 +1016,25 @@
                                     <div class="kb-chip-grid">
                                         {#each PERSONA_SPEECH_STYLE_OPTIONS as option (option.id)}
                                             {@const active = keywordState.speechStyles.includes(option.id)}
+                                            {@const optionKey = `speechStyle:${option.id}`}
+                                            {@const conflict = getOptionVisualConflict(optionKey, active)}
                                             <button
                                                 type="button"
                                                 data-skin-part="button"
                                                 data-skin-variant={active ? 'binding' : 'default'}
                                                 data-persona-speech-style={option.id}
+                                                data-conflict-highlight={conflict.highlight}
+                                                data-conflict-preview={conflict.preview}
+                                                data-conflict-selected={conflict.selected}
                                                 class="risu-button-lift kb-pill-btn"
                                                 class:active
                                                 aria-pressed={active}
-                                                title={option.output[keywordState.outputLang]}
+                                                title={buildOptionTitle(optionKey, option.output[keywordState.outputLang])}
                                                 disabled={disabled}
+                                                onpointerenter={() => setHoveredOption(optionKey)}
+                                                onpointerleave={() => clearHoveredOption(optionKey)}
+                                                onfocus={() => setHoveredOption(optionKey)}
+                                                onblur={() => clearHoveredOption(optionKey)}
                                                 onclick={() => { keywordState = toggleSpeechStyle(keywordState, option.id) }}
                                             >{option.label[uiLang]}</button>
                                         {/each}
@@ -949,16 +1063,25 @@
                                         <div class="kb-chip-grid">
                                             {#each group.options as option (option.id)}
                                                 {@const active = isAppearanceSelected(group.id, group.mode, option.id)}
+                                                {@const optionKey = `${group.mode === 'single' ? 'appearanceSingle' : 'appearanceMulti'}:${group.id}:${option.id}`}
+                                                {@const conflict = getOptionVisualConflict(optionKey, active)}
                                                 <button
                                                     type="button"
                                                     data-skin-part="button"
                                                     data-skin-variant={active ? 'binding' : 'default'}
                                                     data-persona-appearance-option={`${group.id}:${option.id}`}
+                                                    data-conflict-highlight={conflict.highlight}
+                                                    data-conflict-preview={conflict.preview}
+                                                    data-conflict-selected={conflict.selected}
                                                     class="risu-button-lift kb-pill-btn"
                                                     class:active
                                                     aria-pressed={active}
-                                                    title={option.output[keywordState.outputLang]}
+                                                    title={buildOptionTitle(optionKey, option.output[keywordState.outputLang])}
                                                     disabled={disabled}
+                                                    onpointerenter={() => setHoveredOption(optionKey)}
+                                                    onpointerleave={() => clearHoveredOption(optionKey)}
+                                                    onfocus={() => setHoveredOption(optionKey)}
+                                                    onblur={() => clearHoveredOption(optionKey)}
                                                     onclick={() => { keywordState = toggleAppearanceOption(keywordState, group.id, option.id) }}
                                                 >{option.label[uiLang]}</button>
                                             {/each}
@@ -1030,16 +1153,30 @@
                 {#if visibleChips.length > 0}
                     <div class="kb-selected-chips">
                         {#each visibleChips as chip (chip.key)}
+                            {@const chipConflict = getOptionVisualConflict(chip.key, true)}
+                            {@const chipMarkKind = chipConflict.highlight ?? chipConflict.selected}
                             <button
                                 type="button"
                                 data-skin-part="chip"
                                 data-skin-variant="secondary"
+                                data-persona-selected-chip={chip.key}
+                                data-conflict-highlight={chipConflict.highlight}
+                                data-conflict-selected={chipConflict.selected}
                                 class="kb-selected-chip"
                                 aria-label={copy.removeChip(chip.label)}
-                                title={copy.removeChip(chip.label)}
+                                title={buildChipTitle(chip.key, chip.label)}
                                 disabled={disabled}
-                                onclick={() => { keywordState = removePersonaKeywordChip(keywordState, chip) }}
+                                onpointerenter={() => setHoveredOption(chip.key)}
+                                onpointerleave={() => clearHoveredOption(chip.key)}
+                                onfocus={() => setHoveredOption(chip.key)}
+                                onblur={() => clearHoveredOption(chip.key)}
+                                onclick={() => { clearHoveredOption(chip.key); keywordState = removePersonaKeywordChip(keywordState, chip) }}
                             >
+                                {#if chipMarkKind}
+                                    <span class="kb-chip-conflict-mark" data-conflict-kind={chipMarkKind} aria-hidden="true">
+                                        {chipMarkKind === 'contradiction' ? '!' : '↔'}
+                                    </span>
+                                {/if}
                                 <span>{chip.label}</span>
                                 <XIcon size={12} />
                             </button>
@@ -1050,6 +1187,18 @@
                     </div>
                 {:else}
                     <p class="kb-empty-hint">{copy.emptySelection}</p>
+                {/if}
+                {#if contradictionPairs.length > 0}
+                    <p class="kb-conflict-summary kb-conflict-summary--contradiction" data-persona-keyword-conflict-summary="contradiction" role="status">
+                        <span class="kb-conflict-badge" aria-hidden="true">!</span>
+                        <span>{copy.conflictContradictionSummary(formatConflictPairs(contradictionPairs))}</span>
+                    </p>
+                {/if}
+                {#if contrastPairs.length > 0}
+                    <p class="kb-conflict-summary kb-conflict-summary--contrast" data-persona-keyword-conflict-summary="contrast" role="status">
+                        <span class="kb-conflict-badge" aria-hidden="true">↔</span>
+                        <span>{copy.conflictContrastSummary(formatConflictPairs(contrastPairs))}</span>
+                    </p>
                 {/if}
                 {#if counts.density === 'dense'}
                     <p class="kb-dense-warning" role="status">{copy.denseHint}</p>
@@ -1131,6 +1280,8 @@
 
 <style>
     .kb-shell-host {
+        --kb-contradiction: var(--color-danger);
+        --kb-contrast: color-mix(in srgb, var(--color-info) 52%, var(--color-success));
         container: kb-shell / inline-size;
         display: flex;
         flex-direction: column;
@@ -1840,7 +1991,7 @@
         font-size: .74rem;
     }
 
-    .kb-pill-btn:hover:not(:disabled):not(.active) {
+    .kb-pill-btn:hover:not(:disabled):not(.active):not([data-conflict-highlight]) {
         border-color: var(--color-borderc);
         background: var(--color-selected);
         color: var(--color-textcolor);
@@ -1873,6 +2024,7 @@
     .kb-spectrum-cell {
         min-height: 1.95rem;
         padding: .2rem .22rem;
+        border: 1px solid transparent;
         border-radius: 9999px;
         font-size: .72rem;
         font-weight: 550;
@@ -1881,10 +2033,10 @@
         text-align: center;
         word-break: keep-all;
         overflow-wrap: break-word;
-        transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+        transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
     }
 
-    .kb-spectrum-cell:hover:not(:disabled):not(.active) {
+    .kb-spectrum-cell:hover:not(:disabled):not(.active):not([data-conflict-highlight]) {
         background: color-mix(in srgb, var(--color-selected) 60%, transparent);
         color: var(--color-textcolor);
     }
@@ -2032,9 +2184,134 @@
         transition: background-color 140ms ease, border-color 140ms ease;
     }
 
-    .kb-selected-chip:hover:not(:disabled) {
+    .kb-selected-chip:hover:not(:disabled):not([data-conflict-highlight]) {
         background: color-mix(in srgb, var(--color-binding) 40%, var(--color-darkbutton));
         border-color: var(--color-binding-border);
+    }
+
+    /* Colorblind-safe conflict/contrast cues:
+       contradiction = red solid (+ !), contrast = teal dashed (+ ↔). */
+    .kb-pill-btn[data-conflict-preview="contradiction"],
+    .kb-spectrum-cell[data-conflict-preview="contradiction"] {
+        border-style: solid;
+        border-color: color-mix(in srgb, var(--kb-contradiction) 58%, var(--color-darkborderc));
+        background: color-mix(in srgb, var(--kb-contradiction) 11%, var(--color-darkbutton));
+        color: color-mix(in srgb, var(--kb-contradiction) 45%, var(--color-textcolor));
+    }
+
+    .kb-pill-btn[data-conflict-preview="contrast"],
+    .kb-spectrum-cell[data-conflict-preview="contrast"] {
+        border-style: dashed;
+        border-color: color-mix(in srgb, var(--kb-contrast) 64%, var(--color-darkborderc));
+        background: color-mix(in srgb, var(--kb-contrast) 11%, var(--color-darkbutton));
+        color: color-mix(in srgb, var(--kb-contrast) 45%, var(--color-textcolor));
+    }
+
+    .kb-pill-btn[data-conflict-selected="contradiction"],
+    .kb-spectrum-cell[data-conflict-selected="contradiction"],
+    .kb-selected-chip[data-conflict-selected="contradiction"] {
+        border-style: solid;
+        border-color: color-mix(in srgb, var(--kb-contradiction) 84%, var(--color-darkborderc));
+        box-shadow: 0 0 0 1px color-mix(in srgb, var(--kb-contradiction) 42%, transparent);
+    }
+
+    .kb-pill-btn[data-conflict-selected="contrast"],
+    .kb-spectrum-cell[data-conflict-selected="contrast"],
+    .kb-selected-chip[data-conflict-selected="contrast"] {
+        border-style: dashed;
+        border-color: color-mix(in srgb, var(--kb-contrast) 86%, var(--color-darkborderc));
+        box-shadow: 0 0 0 1px color-mix(in srgb, var(--kb-contrast) 36%, transparent);
+    }
+
+    .kb-pill-btn[data-conflict-highlight="contradiction"],
+    .kb-spectrum-cell[data-conflict-highlight="contradiction"],
+    .kb-selected-chip[data-conflict-highlight="contradiction"] {
+        border-style: solid;
+        border-color: var(--kb-contradiction);
+        background: color-mix(in srgb, var(--kb-contradiction) 24%, var(--color-surface-raised));
+        color: var(--color-textcolor);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--kb-contradiction) 36%, transparent);
+    }
+
+    .kb-pill-btn[data-conflict-highlight="contrast"],
+    .kb-spectrum-cell[data-conflict-highlight="contrast"],
+    .kb-selected-chip[data-conflict-highlight="contrast"] {
+        border-style: dashed;
+        border-color: var(--kb-contrast);
+        background: color-mix(in srgb, var(--kb-contrast) 22%, var(--color-surface-raised));
+        color: var(--color-textcolor);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--kb-contrast) 34%, transparent);
+    }
+
+    .kb-chip-conflict-mark {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: .95rem;
+        height: .95rem;
+        padding: 0 .18rem;
+        border-radius: 9999px;
+        font-size: .64rem;
+        font-weight: 800;
+        line-height: 1;
+    }
+
+    .kb-chip-conflict-mark[data-conflict-kind="contradiction"] {
+        background: color-mix(in srgb, var(--kb-contradiction) 24%, transparent);
+        color: var(--kb-contradiction);
+    }
+
+    .kb-chip-conflict-mark[data-conflict-kind="contrast"] {
+        background: color-mix(in srgb, var(--kb-contrast) 24%, transparent);
+        color: var(--kb-contrast);
+    }
+
+    .kb-conflict-summary {
+        display: flex;
+        align-items: flex-start;
+        gap: .38rem;
+        margin: 0;
+        padding: .34rem .55rem;
+        border-radius: calc(var(--risu-radius-lg) * .85);
+        font-size: .72rem;
+        line-height: 1.42;
+        word-break: keep-all;
+    }
+
+    .kb-conflict-summary--contradiction {
+        border: 1px solid color-mix(in srgb, var(--kb-contradiction) 62%, var(--color-darkborderc));
+        background: color-mix(in srgb, var(--kb-contradiction) 12%, var(--color-surface-inset));
+        color: var(--color-textcolor);
+    }
+
+    .kb-conflict-summary--contrast {
+        border: 1px dashed color-mix(in srgb, var(--kb-contrast) 68%, var(--color-darkborderc));
+        background: color-mix(in srgb, var(--kb-contrast) 11%, var(--color-surface-inset));
+        color: var(--color-textcolor);
+    }
+
+    .kb-conflict-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        min-width: 1.05rem;
+        height: 1.05rem;
+        margin-top: .08rem;
+        border-radius: 9999px;
+        font-size: .66rem;
+        font-weight: 800;
+        line-height: 1;
+    }
+
+    .kb-conflict-summary--contradiction .kb-conflict-badge {
+        background: color-mix(in srgb, var(--kb-contradiction) 25%, transparent);
+        color: var(--kb-contradiction);
+    }
+
+    .kb-conflict-summary--contrast .kb-conflict-badge {
+        background: color-mix(in srgb, var(--kb-contrast) 25%, transparent);
+        color: var(--kb-contrast);
     }
 
     .kb-more-chips {

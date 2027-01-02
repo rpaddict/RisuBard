@@ -162,4 +162,65 @@ describe('Arca chat log clipboard composition', () => {
             'Chat One\n\n1. Alice <Admin> · Model & One\nFirst reply\n\n2. User\nSecond message',
         )
     })
+
+    test('wraps multi-block messages in collapsible details while keeping title and top preview visible', () => {
+        const html = buildArcaLogClipboardHtml({
+            title: 'Chat One',
+            messages: [
+                {
+                    number: 1,
+                    role: 'char',
+                    displayName: 'Alice',
+                    badge: 'Gemini',
+                    bodyHtml: '<div style="line-height: 1.5;"><p style="margin-bottom: 1em;">첫 번째 문단입니다.</p><p>두 번째 문단은 접혀야 합니다.</p></div>',
+                    plainText: '첫 번째 문단입니다.\n두 번째 문단은 접혀야 합니다.',
+                },
+                {
+                    number: 2,
+                    role: 'user',
+                    displayName: 'User',
+                    bodyHtml: '<p>짧은 한 줄</p>',
+                    plainText: '짧은 한 줄',
+                },
+            ],
+            collapsibleResponses: true,
+            collapseToggleLabel: '펼치기 / 접기',
+            paragraphSpacingPercent: 100,
+            fontSizePx: 18,
+        })
+
+        const host = document.createElement('div')
+        host.innerHTML = html
+        const detailsList = host.querySelectorAll('details')
+        expect(detailsList).toHaveLength(1)
+
+        const summary = detailsList[0].querySelector('summary')!
+        expect(summary.textContent).toContain('Alice')
+        expect(summary.textContent).toContain('Gemini')
+        expect(summary.textContent).toContain('펼치기 / 접기')
+        expect(summary.textContent).toContain('첫 번째 문단입니다.')
+        expect(summary.textContent).not.toContain('두 번째 문단은 접혀야 합니다.')
+
+        const remainder = detailsList[0].lastElementChild as HTMLElement
+        expect(remainder.textContent).toContain('두 번째 문단은 접혀야 합니다.')
+        expect(host.textContent).toContain('짧은 한 줄')
+    })
+
+    test('keeps responses expanded without details tags when collapsibleResponses is off', () => {
+        const html = buildArcaLogClipboardHtml({
+            title: 'Chat One',
+            messages: [
+                {
+                    number: 1,
+                    role: 'char',
+                    displayName: 'Alice',
+                    bodyHtml: '<p>First</p><p>Second</p>',
+                    plainText: 'First\nSecond',
+                },
+            ],
+            collapsibleResponses: false,
+        })
+
+        expect(html).not.toContain('<details')
+    })
 })

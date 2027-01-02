@@ -14,6 +14,7 @@
     import { exportArcaHtml, resolveArcaImageSource, resolveArcaLineHeightRatio } from 'src/ts/arcaExport'
     import { renderArcaComplexBlock } from 'src/ts/arcaSnapshot'
     import {
+        normalizeArcaChatCollapsibleResponses,
         normalizeArcaChatFontSizePx,
         normalizeArcaChatDialogSize,
         normalizeArcaChatIncludeUserMessages,
@@ -75,6 +76,7 @@
     let draftParagraphSpacingPercent = $state(100)
     let draftImageWidthPercent = $state(60)
     let draftShowProfileImages = $state(true)
+    let draftCollapsibleResponses = $state(false)
     let renderedMessages = $state.raw<ArcaLogRenderedMessage[]>([])
     let preparedKey = $state('')
     let busy = $state(false)
@@ -144,8 +146,11 @@
         title: previewTitle,
         messages: renderedMessages,
         fontSizePx: DBState.db.risuBardArcaChatFontSizePx,
+        paragraphSpacingPercent: DBState.db.risuBardArcaChatParagraphSpacingPercent,
         lineHeight: resolveArcaLineHeightRatio(DBState.db.lineHeight),
         showTitleImage: DBState.db.risuBardArcaChatShowTitleImage,
+        collapsibleResponses: DBState.db.risuBardArcaChatCollapsibleResponses,
+        collapseToggleLabel: language.arcaChatLog.toggleResponse,
         colors: themeColors(),
     }))
     const previewPlainText = $derived(buildArcaLogPlainText(previewTitle, renderedMessages))
@@ -164,7 +169,8 @@
         draftFontSizePx !== DBState.db.risuBardArcaChatFontSizePx
         || draftParagraphSpacingPercent !== DBState.db.risuBardArcaChatParagraphSpacingPercent
         || draftImageWidthPercent !== DBState.db.risuBardArcaChatImageWidthPercent
-        || draftShowProfileImages !== (DBState.db.risuBardArcaChatShowTitleImage !== false),
+        || draftShowProfileImages !== (DBState.db.risuBardArcaChatShowTitleImage !== false)
+        || draftCollapsibleResponses !== normalizeArcaChatCollapsibleResponses(DBState.db.risuBardArcaChatCollapsibleResponses),
     )
     const savedDialogSize = $derived(normalizeArcaChatDialogSize(DBState.db.risuBardArcaChatDialogSize))
     const dialogContentStyle = $derived([
@@ -230,6 +236,7 @@
         )
         draftImageWidthPercent = normalizeArcaChatImageWidthPercent(DBState.db.risuBardArcaChatImageWidthPercent)
         draftShowProfileImages = DBState.db.risuBardArcaChatShowTitleImage !== false
+        draftCollapsibleResponses = normalizeArcaChatCollapsibleResponses(DBState.db.risuBardArcaChatCollapsibleResponses)
     }
 
     function updateNumberDraft(
@@ -256,6 +263,10 @@
         draftShowProfileImages = (event.currentTarget as HTMLInputElement).checked
     }
 
+    function updateCollapsibleResponsesDraft(event: Event): void {
+        draftCollapsibleResponses = (event.currentTarget as HTMLInputElement).checked
+    }
+
     function applyAppearanceSettings(): void {
         const bodiesChange = draftParagraphSpacingPercent !== DBState.db.risuBardArcaChatParagraphSpacingPercent
             || draftImageWidthPercent !== DBState.db.risuBardArcaChatImageWidthPercent
@@ -266,6 +277,7 @@
         )
         DBState.db.risuBardArcaChatImageWidthPercent = normalizeArcaChatImageWidthPercent(draftImageWidthPercent)
         DBState.db.risuBardArcaChatShowTitleImage = draftShowProfileImages
+        DBState.db.risuBardArcaChatCollapsibleResponses = draftCollapsibleResponses
         copied = false
         // Body-level changes on a finished log rebuild it; everything else just updates the frame.
         if (rebuild) void tick().then(() => generatePreview())
@@ -577,6 +589,12 @@
                         <input data-arca-log-setting="profile-images" type="checkbox"
                             checked={draftShowProfileImages} disabled={busy}
                             onchange={updateProfileImagesDraft} />
+                    </label>
+                    <label class="arca-log-check">
+                        <span>{language.arcaChatLog.collapsibleResponses}</span>
+                        <input data-arca-log-setting="collapsible-responses" type="checkbox"
+                            checked={draftCollapsibleResponses} disabled={busy}
+                            onchange={updateCollapsibleResponsesDraft} />
                     </label>
                 </div>
                 <div class="arca-log-setting-actions">

@@ -677,4 +677,33 @@ describe('RisuBardCurrentChatSettings', () => {
             /\.settings-popover\s*\{[^}]*width:\s*var\(--manager-width,\s*58rem\)/s
         )
     })
+
+    test('expands model picker and shows fallback warning when preset or legacy worker model is selected', async () => {
+        const chat = chatWithLongMessages()
+        chat.risuBardSettings = {}
+        const global: RisuBardChatSettings & { risuBardWikiSettingsView?: 'simple' | 'advanced' } = {}
+        mounted = mount(RisuBardCurrentChatSettings, { target: document.body, props: { chat, global } })
+        await tick()
+
+        const select = document.querySelector<HTMLSelectElement>('[data-memory-model-mode]')!
+        expect([...select.options].map((option) => option.value)).toEqual(['memory', 'model', 'preset', 'legacy'])
+        expect(document.querySelector('[data-wiki-model-picker]')).toBeNull()
+
+        select.value = 'preset'
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+        await tick()
+
+        expect(chat.risuBardSettings.risuBardModelMode).toBe('preset')
+        expect(document.querySelector('[data-wiki-model-picker="preset"]')).not.toBeNull()
+        expect(document.querySelector('[data-wiki-model-fallback-warning]')).not.toBeNull()
+
+        const selectAfterPreset = document.querySelector<HTMLSelectElement>('[data-memory-model-mode]')!
+        selectAfterPreset.value = 'legacy'
+        selectAfterPreset.dispatchEvent(new Event('change', { bubbles: true }))
+        await tick()
+
+        expect(chat.risuBardSettings.risuBardModelMode).toBe('legacy')
+        expect(document.querySelector('[data-wiki-model-picker="legacy"]')).not.toBeNull()
+        expect(document.querySelector('[data-wiki-model-fallback-warning]')).not.toBeNull()
+    })
 })

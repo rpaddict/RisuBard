@@ -371,4 +371,69 @@ describe('PersonaBuilder interactive flows', () => {
         expect(savedMeta?.keywordState.spectrum.planning).toBe(-2)
         expect(savedMeta?.coreConcept).toBe('활기찬 탐험가')
     })
+
+    test('highlights contrasting and contradicting options on hover and across tabs without blocking selection', async () => {
+        const key = personaBuilderDraftStorageKey('conflict-1', '충돌테스트')
+        clearPersonaBuilderSessionDraft(key)
+
+        const state = $state({ open: true })
+        mounted = mount(PersonaBuilder, {
+            target: document.body,
+            props: {
+                get open() { return state.open },
+                set open(v: boolean) { state.open = v },
+                personaId: 'conflict-1',
+                personaName: '충돌테스트',
+                currentDescription: '',
+                onCopyDraft: vi.fn(),
+            },
+        })
+        await tick()
+        await new Promise((r) => setTimeout(r, 20))
+
+        // Select a spectrum option on tab 1 ("헌신적 이타심"), then switch to Tone tab
+        document.querySelector<HTMLButtonElement>('[data-persona-spectrum-option="morality:2"]')?.click()
+        await tick()
+        document.querySelector<HTMLButtonElement>('[data-persona-keyword-tab="tone"]')?.click()
+        await tick()
+
+        const ruthlessBtn = document.querySelector<HTMLButtonElement>('[data-persona-nuance-option="ruthless"]')!
+        const gentleBtn = document.querySelector<HTMLButtonElement>('[data-persona-nuance-option="gentle"]')!
+        const moralityChip = document.querySelector<HTMLButtonElement>('[data-persona-selected-chip="spectrum:morality:2"]')!
+
+        // Hovering "Ruthless" previews unselected "Gentle" softly and highlights the cross-tab selected chip
+        ruthlessBtn.dispatchEvent(new Event('pointerenter', { bubbles: true }))
+        await tick()
+        expect(gentleBtn.getAttribute('data-conflict-preview')).toBe('contrast')
+        expect(ruthlessBtn.getAttribute('data-conflict-highlight')).toBe('contrast')
+        expect(moralityChip.getAttribute('data-conflict-highlight')).toBe('contrast')
+        expect(ruthlessBtn.getAttribute('title')).toContain('Contrasts with selected: Altruistic')
+
+        // Selecting "Ruthless" is still allowed and shows resting contrast cues + summary line
+        ruthlessBtn.click()
+        ruthlessBtn.dispatchEvent(new Event('pointerleave', { bubbles: true }))
+        await tick()
+        expect(ruthlessBtn.getAttribute('aria-pressed')).toBe('true')
+        expect(ruthlessBtn.getAttribute('data-conflict-selected')).toBe('contrast')
+        expect(moralityChip.getAttribute('data-conflict-selected')).toBe('contrast')
+        expect(document.querySelector('[data-persona-keyword-conflict-summary="contrast"]')?.textContent).toContain('Altruistic ↔ Ruthless')
+
+        // Appearance tab: selecting physically contradicting "Petite" + "Tall" shows contradiction cue + summary
+        document.querySelector<HTMLButtonElement>('[data-persona-keyword-tab="appearance"]')?.click()
+        await tick()
+        const petiteBtn = document.querySelector<HTMLButtonElement>('[data-persona-appearance-option="build:petite"]')!
+        const tallBtn = document.querySelector<HTMLButtonElement>('[data-persona-appearance-option="build:tall"]')!
+
+        petiteBtn.click()
+        await tick()
+        tallBtn.dispatchEvent(new Event('pointerenter', { bubbles: true }))
+        await tick()
+        expect(tallBtn.getAttribute('data-conflict-highlight')).toBe('contradiction')
+        expect(petiteBtn.getAttribute('data-conflict-highlight')).toBe('contradiction')
+
+        tallBtn.click()
+        tallBtn.dispatchEvent(new Event('pointerleave', { bubbles: true }))
+        await tick()
+        expect(document.querySelector('[data-persona-keyword-conflict-summary="contradiction"]')?.textContent).toContain('Petite ↔ Tall')
+    })
 })

@@ -774,6 +774,23 @@ export function getModelInfo(id?: string | null): LLMModel{
     }
 }
 
+export function hasLegacyModel(
+    id?: string | null,
+    db: Pick<ReturnType<typeof getDatabase>, 'customModels'> | null = getDatabase(),
+): boolean {
+    if (!id) return false
+    if (id.startsWith('pluginmodel:::')) {
+        return customV3ProviderMetaStore.some((model) => model.id === id)
+    }
+    if (id.startsWith('xcustom:::')) {
+        return (db?.customModels ?? []).some((model) => model.id === id)
+    }
+    if (id.startsWith('hf:::') || id.startsWith('horde:::')) {
+        return true
+    }
+    return LLMModels.some((model) => model.id === id)
+}
+
 interface GetModelListGroup {
     providerName: string
     models: LLMModel[]

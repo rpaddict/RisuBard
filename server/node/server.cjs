@@ -5008,6 +5008,15 @@ app.get('/api/storage-diagnostics/report', async (req, res, next) => {
     });
 }
 
+{
+    const { createPortraitAutoSave, registerPortraitAutoSaveRoutes } = require('./portrait-autosave.cjs');
+    registerPortraitAutoSaveRoutes(app, {
+        auth: checkAuth,
+        activeSession: checkActiveSession,
+        store: createPortraitAutoSave(processDataRoot),
+    });
+}
+
 async function prepareStorageTransitionDatabase() {
     if (!canonicalProjectionReady || canonicalProjectionSync.hasExternalChanges()) return null;
     await flushPendingDbWithinQueue({ materialize: false });

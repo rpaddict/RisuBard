@@ -166,17 +166,11 @@ export const risuBardCommonSettingsItems: SettingItem[] = [
     },
     {
         id: 'risubard.chat.modelMode',
-        type: 'select',
+        type: 'custom',
+        componentId: 'RisuBardWikiModelSettings',
         labelKey: 'risuBardModelModeLabel',
-        getValue: (db) => db.risuBardModelMode === 'model' ? 'model' : 'memory',
-        setValue: (db, value) => { db.risuBardModelMode = value === 'model' ? 'model' : 'memory' },
-        options: {
-            selectOptions: [
-                { value: 'memory', labelKey: 'modelModeSub' },
-                { value: 'model', labelKey: 'modelModeMain' },
-            ],
-        },
-        keywords: ['model', 'auxiliary', 'sub model', 'main model', '작업 모델', '보조 모델', '메인 모델'],
+        fallbackLabel: '바드위키 작업 모델',
+        keywords: ['model', 'auxiliary', 'sub model', 'main model', 'preset', 'legacy', 'plugin', 'custom', '작업 모델', '보조 모델', '메인 모델', '모델 프리셋', '레거시 모델', '플러그인'],
     },
     {
         id: 'risubard.chat.analysisTurnInterval',
@@ -598,6 +592,14 @@ export const risuBardCommonSettingsItems: SettingItem[] = [
         bindKey: 'risuBardArcaChatParagraphSpacingPercent',
         options: { min: 0, max: 300, step: 10 },
         keywords: ['arca', 'paragraph', 'spacing', 'line break', '아카라이브', '문단', '개행', '간격'],
+    },
+    {
+        id: 'risubard.common.arcaChatCollapsibleResponses',
+        type: 'check',
+        labelKey: 'risuBardArcaChatCollapsibleResponses',
+        helpKey: 'risuBardArcaChatCollapsibleResponses',
+        bindKey: 'risuBardArcaChatCollapsibleResponses',
+        keywords: ['arca', 'collapsible', 'collapse', 'fold', 'details', 'toggle', 'response', '아카라이브', '응답', '접기', '펼치기', '접어두기'],
     },
 ]
 

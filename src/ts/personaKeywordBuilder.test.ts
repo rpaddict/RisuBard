@@ -3,6 +3,7 @@ import {
     PERSONA_APPEARANCE_GROUPS,
     PERSONA_DRIVE_GROUPS,
     PERSONA_KEYWORD_ARCHETYPES,
+    PERSONA_KEYWORD_CONFLICT_AXES,
     PERSONA_NUANCE_OPTIONS,
     PERSONA_SPECTRUM_AXES,
     PERSONA_SPEECH_REGISTER_OPTIONS,
@@ -10,12 +11,16 @@ import {
     applyPersonaKeywordArchetype,
     buildPersonaKeywordRefinementInstruction,
     buildPersonaKeywordSheet,
+    buildSelectedConflictSummaryMap,
     collectPersonaKeywordImportCandidates,
     createEmptyPersonaKeywordState,
     createPersonaBuilderMetadata,
+    getConflictingOptionKinds,
+    getOptionConflictsAgainstSelected,
     getPersonaKeywordCounts,
     getSelectedKeywordCategories,
     getSelectedKeywordChips,
+    getSelectedKeywordConflicts,
     mergePersonaKeywordSheet,
     parsePersonaKeywordPayload,
     randomizePersonaKeywords,
@@ -418,6 +423,82 @@ describe('personaKeywordBuilder', () => {
             name: '민수',
             scope: 'global',
             totalCount: 1,
+        })
+    })
+
+    test('validates all conflict axis keys exist and built-in archetypes stay conflict-free', () => {
+        const validKeys = new Set<string>()
+        for (const axis of PERSONA_SPECTRUM_AXES) {
+            for (const opt of axis.options) validKeys.add(`spectrum:${axis.id}:${opt.level}`)
+        }
+        for (const group of PERSONA_DRIVE_GROUPS) {
+            for (const opt of group.options) validKeys.add(`drive:${group.id}:${opt.id}`)
+        }
+        for (const opt of PERSONA_NUANCE_OPTIONS) validKeys.add(`nuance:${opt.id}`)
+        for (const opt of PERSONA_SPEECH_REGISTER_OPTIONS) validKeys.add(`speechRegister:${opt.id}`)
+        for (const opt of PERSONA_SPEECH_STYLE_OPTIONS) validKeys.add(`speechStyle:${opt.id}`)
+        for (const group of PERSONA_APPEARANCE_GROUPS) {
+            const prefix = group.mode === 'single' ? 'appearanceSingle' : 'appearanceMulti'
+            for (const opt of group.options) validKeys.add(`${prefix}:${group.id}:${opt.id}`)
+        }
+
+        for (const axis of PERSONA_KEYWORD_CONFLICT_AXES) {
+            for (const group of axis.groups) {
+                for (const key of group) {
+                    expect(validKeys.has(key), `Unknown conflict key: ${key}`).toBe(true)
+                    expect(key.startsWith('drive:counterweight:')).toBe(false)
+                }
+            }
+        }
+
+        for (const archetype of PERSONA_KEYWORD_ARCHETYPES) {
+            const state = applyPersonaKeywordArchetype(createEmptyPersonaKeywordState('ko'), archetype.id)
+            expect(getSelectedKeywordConflicts(state, 'ko'), `Archetype ${archetype.id} should not self-conflict`).toEqual([])
+        }
+    })
+
+    test('classifies contradictions vs contrasts, skips single-select peers and counterweights', () => {
+        // Hard contradiction: appearance height/age
+        expect(getConflictingOptionKinds('appearanceMulti:build:petite').get('appearanceMulti:build:tall')).toBe('contradiction')
+        expect(getConflictingOptionKinds('appearanceMulti:age:early-20s').get('appearanceMulti:age:40s-plus')).toBe('contradiction')
+
+        // Soft contrast: personality nuances and cross-tab spectrum <-> nuance
+        expect(getConflictingOptionKinds('nuance:ruthless').get('nuance:gentle')).toBe('contrast')
+        expect(getConflictingOptionKinds('spectrum:morality:2').get('nuance:ruthless')).toBe('contrast')
+
+        // Single-select peers auto-replace on click, so they must not report as conflicts
+        expect(getConflictingOptionKinds('spectrum:morality:2').has('spectrum:morality:-2')).toBe(false)
+        expect(getConflictingOptionKinds('speechRegister:polite').has('speechRegister:rough-slang')).toBe(false)
+
+        // Counterweight and deliberate "cold except inner circle" combo stay conflict-free
+        let deliberate = createEmptyPersonaKeywordState('ko')
+        deliberate = toggleNuanceOption(deliberate, 'ruthless')
+        deliberate = toggleDriveOption(deliberate, 'social', 'inner-circle')
+        deliberate = toggleDriveOption(deliberate, 'counterweight', 'awkward-care')
+        expect(getSelectedKeywordConflicts(deliberate, 'ko')).toEqual([])
+
+        // Combined contradiction + contrast sorts contradictions first and builds summary maps
+        let mixed = createEmptyPersonaKeywordState('ko')
+        mixed = toggleNuanceOption(mixed, 'ruthless')
+        mixed = toggleNuanceOption(mixed, 'gentle')
+        mixed = toggleAppearanceOption(mixed, 'build', 'petite')
+        mixed = toggleAppearanceOption(mixed, 'build', 'tall')
+
+        const pairs = getSelectedKeywordConflicts(mixed, 'ko')
+        expect(pairs).toHaveLength(2)
+        expect(pairs[0]).toMatchObject({ kind: 'contradiction', aLabel: '아담함', bLabel: '장신' })
+        expect(pairs[1]).toMatchObject({ kind: 'contrast', aLabel: '냉혹함', bLabel: '다정함' })
+
+        const summaryMap = buildSelectedConflictSummaryMap(pairs)
+        expect(summaryMap.get('nuance:ruthless')?.kind).toBe('contrast')
+        expect(summaryMap.get('nuance:ruthless')?.peers.map((p) => p.label)).toEqual(['다정함'])
+
+        // Preview against selected chips works before the opposing option is clicked
+        const chips = getSelectedKeywordChips(toggleNuanceOption(createEmptyPersonaKeywordState('ko'), 'gentle'), 'ko')
+        const preview = getOptionConflictsAgainstSelected('nuance:ruthless', chips)
+        expect(preview).toMatchObject({
+            kind: 'contrast',
+            peers: [{ key: 'nuance:gentle', label: '다정함', kind: 'contrast' }],
         })
     })
 })

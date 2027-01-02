@@ -1,7 +1,12 @@
 import {
+    normalizeArcaChatCollapsibleResponses,
     normalizeArcaChatFontSizePx,
     normalizeArcaChatShowTitleImage,
 } from './arcaChatSaverSettings'
+import {
+    resolveArcaCollapsibleSeamGapPx,
+    splitArcaResponsePreview,
+} from './arcaCollapsible'
 import type { ArcaClipboardColors } from './arcaExport'
 
 export type ArcaLogRange =
@@ -45,8 +50,11 @@ export interface ArcaLogClipboardHtmlOptions {
     title: string
     messages: readonly ArcaLogRenderedMessage[]
     fontSizePx?: number
+    paragraphSpacingPercent?: number
     lineHeight?: string | number
     showTitleImage?: boolean
+    collapsibleResponses?: boolean
+    collapseToggleLabel?: string
     colors?: Partial<ArcaClipboardColors>
 }
 
@@ -174,6 +182,9 @@ export function buildArcaLogClipboardHtml(options: ArcaLogClipboardHtmlOptions):
     const colors = { ...DEFAULT_COLORS, ...options.colors }
     const fontSizePx = normalizeArcaChatFontSizePx(options.fontSizePx)
     const showTitleImage = normalizeArcaChatShowTitleImage(options.showTitleImage)
+    const collapsibleResponses = normalizeArcaChatCollapsibleResponses(options.collapsibleResponses)
+    const seamGapPx = resolveArcaCollapsibleSeamGapPx(fontSizePx, options.paragraphSpacingPercent)
+    const toggleLabel = escapeHtml(options.collapseToggleLabel?.trim() || 'Expand / Collapse')
     const title = escapeHtml(options.title)
 
     const messageHtml = options.messages.map((message) => {
@@ -185,6 +196,34 @@ export function buildArcaLogClipboardHtml(options: ArcaLogClipboardHtmlOptions):
         const badgeHtml = badge
             ? `<span style="display:inline-block;margin-left:8px;padding:2px 8px;color:${colors.mutedText};background:${colors.background};border:1px solid ${colors.border};border-radius:999px;font-size:11px;line-height:1.4;vertical-align:middle;">${badge}</span>`
             : ''
+
+        if (collapsibleResponses) {
+            const split = splitArcaResponsePreview(message.bodyHtml, seamGapPx)
+            if (split.collapsible) {
+                const previewBlock = split.previewHtml
+                    ? `<div style="padding:16px 18px ${split.hasDecoratedWrapper ? 0 : seamGapPx}px 18px;color:${colors.text};">${split.previewHtml}</div>`
+                    : ''
+                const remainderPadding = split.previewHtml ? '0 18px 16px 18px' : '16px 18px'
+                return `<section style="margin:0 0 14px 0;overflow:hidden;background:${colors.background};border:1px solid ${colors.border};border-radius:12px;">
+<details style="margin:0;">
+<summary style="display:block;list-style:none;cursor:pointer;margin:0;padding:0;color:${colors.text};">
+<div style="display:table;width:100%;background:${colors.panel};border-bottom:1px solid ${colors.border};">
+${icon ? `<div style="display:table-cell;width:64px;padding:12px 0 12px 14px;vertical-align:middle;">${icon}</div>` : ''}
+<div style="display:table-cell;padding:12px 14px;vertical-align:middle;">
+<span style="display:inline-block;min-width:24px;margin-right:8px;color:${colors.mutedText};font-size:11px;font-variant-numeric:tabular-nums;">${String(message.number).padStart(2, '0')}</span>
+<strong style="color:${colors.text};font-size:15px;font-weight:650;">${name}</strong>${badgeHtml}
+</div>
+<div style="display:table-cell;padding:12px 14px;vertical-align:middle;text-align:right;white-space:nowrap;">
+<span style="display:inline-block;padding:3px 10px;color:${colors.text};background:${colors.background};border:1px solid ${colors.border};border-radius:999px;font-size:11px;font-weight:600;line-height:1.4;">${toggleLabel}</span>
+</div>
+</div>
+${previewBlock}
+</summary>
+<div style="padding:${remainderPadding};color:${colors.text};">${split.remainderHtml}</div>
+</details>
+</section>`
+            }
+        }
 
         return `<section style="margin:0 0 14px 0;overflow:hidden;background:${colors.background};border:1px solid ${colors.border};border-radius:12px;">
 <table style="width:100%;border-collapse:collapse;background:${colors.panel};"><tbody><tr>

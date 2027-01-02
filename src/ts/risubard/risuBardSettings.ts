@@ -26,6 +26,8 @@ export const RISUBARD_ANALYSIS_LORE_EXCLUDE_WORDS_MAX_LENGTH = 2_000
 export type RisuBardDynamicMemoryMode = 'off' | 'economy' | 'balanced' | 'recall'
 export const RISUBARD_DYNAMIC_MEMORY_MODE_DEFAULT: RisuBardDynamicMemoryMode = 'economy'
 
+export type RisuBardModelMode = 'memory' | 'model' | 'preset' | 'legacy'
+
 export type RisuBardCanonicalWritingStyle =
     | 'standard'
     | 'concise'
@@ -35,7 +37,9 @@ export type RisuBardCanonicalWritingStyle =
 export interface RisuBardChatSettings {
     risuBardDynamicMemoryMode?: RisuBardDynamicMemoryMode
     risuBardDynamicMemoryMaximumTokens?: number
-    risuBardModelMode?: 'memory' | 'model'
+    risuBardModelMode?: RisuBardModelMode
+    risuBardModelPresetId?: string
+    risuBardLegacyModelId?: string
     showRequestStatus?: boolean
     risuBardInquiryTargetTokenBudget?: number
     risuBardInquiryEventTokenBudget?: number
@@ -71,7 +75,9 @@ export interface RisuBardChatSettings {
 export interface ResolvedRisuBardChatSettings {
     risuBardDynamicMemoryMode: RisuBardDynamicMemoryMode
     risuBardDynamicMemoryMaximumTokens: number
-    risuBardModelMode: 'memory' | 'model'
+    risuBardModelMode: RisuBardModelMode
+    risuBardModelPresetId: string
+    risuBardLegacyModelId: string
     showRequestStatus: boolean
     risuBardInquiryTargetTokenBudget: number
     risuBardInquiryEventTokenBudget: number
@@ -194,7 +200,9 @@ export function resolveRisuBardChatSettings(
     return {
         risuBardDynamicMemoryMode: normalizeRisuBardDynamicMemoryMode(value('risuBardDynamicMemoryMode')),
         risuBardDynamicMemoryMaximumTokens: normalizeRisuBardDynamicMemoryMaximum(value('risuBardDynamicMemoryMaximumTokens')),
-        risuBardModelMode: value('risuBardModelMode') === 'model' ? 'model' : 'memory',
+        risuBardModelMode: normalizeRisuBardModelMode(value('risuBardModelMode')),
+        risuBardModelPresetId: normalizeRisuBardModelId(value('risuBardModelPresetId')),
+        risuBardLegacyModelId: normalizeRisuBardModelId(value('risuBardLegacyModelId')),
         showRequestStatus: value('showRequestStatus') !== false,
         risuBardInquiryTargetTokenBudget: inquiry.target,
         risuBardInquiryEventTokenBudget: inquiry.events,
@@ -258,6 +266,16 @@ export function resolveRisuBardChatSettings(
         bardChatIncludeModuleLorebook:
             value('bardChatIncludeModuleLorebook') === true,
     }
+}
+
+export function normalizeRisuBardModelMode(value: unknown): RisuBardModelMode {
+    return value === 'model' || value === 'preset' || value === 'legacy' || value === 'memory'
+        ? value
+        : 'memory'
+}
+
+export function normalizeRisuBardModelId(value: unknown): string {
+    return typeof value === 'string' ? value.trim() : ''
 }
 
 export function normalizeRisuBardDynamicMemoryMode(value: unknown): RisuBardDynamicMemoryMode {

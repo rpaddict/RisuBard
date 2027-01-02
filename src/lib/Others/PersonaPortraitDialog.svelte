@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onDestroy } from 'svelte'
     import { v4 } from 'uuid'
-    import { BrushIcon, CheckIcon, DownloadIcon, LoaderCircleIcon, SparklesIcon, WandSparklesIcon } from '@lucide/svelte'
+    import { BrushIcon, CheckIcon, DownloadIcon, FolderDownIcon, LoaderCircleIcon, SparklesIcon, WandSparklesIcon } from '@lucide/svelte'
     import { language } from 'src/lang'
     import ShButton from 'src/lib/UI/GUI/ShButton.svelte'
     import ShDialog from 'src/lib/UI/GUI/ShDialog.svelte'
@@ -13,14 +13,22 @@
     import {
         buildPersonaPortraitImageRequest,
         buildPersonaPortraitMessages,
+        buildPortraitArchiveFilename,
+        buildPortraitDownloadFilename,
         emptyPersonaPortraitFields,
         parsePersonaPortraitFields,
         personaDescriptionHash,
         personaPainterIdentityFields,
         personaPortraitStyles,
         unzipPortraitPng,
+        zipPortraitCandidates,
         type PersonaPortraitFields,
     } from 'src/ts/bardPainter/personaPortrait'
+    import {
+        getPortraitAutoSaveConfig,
+        savePortraitToAutoSaveFolder,
+        type PortraitAutoSaveConfig,
+    } from 'src/ts/bardPainter/portraitAutoSaveApi'
 
     interface Props {
         open?: boolean
@@ -28,7 +36,7 @@
         onAssign: (png: Uint8Array) => Promise<void>
     }
 
-    interface Candidate { id: string; png: Uint8Array; url: string; seed: number }
+    interface Candidate { id: string; png: Uint8Array; url: string; seed: number; number: number }
 
     let { open = $bindable(false), persona, onAssign }: Props = $props()
     const copy = $derived(language.settingsWorkspace.personaManager.portrait)
@@ -43,6 +51,8 @@
     let notice = $state('')
     let candidates = $state.raw<Candidate[]>([])
     let selectedId = $state('')
+    let nextCandidateNumber = 1
+    let autoSaveConfig = $state<PortraitAutoSaveConfig>({ enabled: false, folderPath: '' })
     let controller: AbortController | null = null
     let wasOpen = false
 
@@ -56,11 +66,20 @@
     const hasPrompt = $derived(Boolean(fields.appearance.trim() || fields.clothing.trim() || fields.expression.trim()))
     const descriptionChanged = $derived(Boolean(sourceHash) && hasDescription && sourceHash !== personaDescriptionHash(persona.personaPrompt))
 
+    async function refreshAutoSaveConfig() {
+        try {
+            autoSaveConfig = await getPortraitAutoSaveConfig()
+        } catch {
+            autoSaveConfig = { enabled: false, folderPath: '' }
+        }
+    }
+
     function initialize() {
         const saved = persona.portraitPrompt
         error = ''
         notice = ''
         instruction = ''
+        void refreshAutoSaveConfig()
         if (saved) {
             fields = { composition: saved.composition, appearance: saved.appearance, clothing: saved.clothing, expression: saved.expression }
             styleId = saved.styleId ?? ''
@@ -89,6 +108,7 @@
         for (const item of candidates) URL.revokeObjectURL(item.url)
         candidates = []
         selectedId = ''
+        nextCandidateNumber = 1
     }
 
     const errorText = (cause: unknown) => cause instanceof Error && cause.message ? cause.message : copy.requestFailed
@@ -161,11 +181,32 @@
             }
             const png = await unzipPortraitPng(new Uint8Array(response.data))
             if (current.signal.aborted) return
-            const item: Candidate = { id: v4(), png, url: URL.createObjectURL(new Blob([new Uint8Array(png)], { type: 'image/png' })), seed }
+            const item: Candidate = {
+                id: v4(),
+                png,
+                url: URL.createObjectURL(new Blob([new Uint8Array(png)], { type: 'image/png' })),
+                seed,
+                number: nextCandidateNumber++,
+            }
             const kept = [item, ...candidates].slice(0, 12)
             for (const dropped of candidates.slice(11)) URL.revokeObjectURL(dropped.url)
             candidates = kept
             selectedId = item.id
+
+            if (autoSaveConfig.enabled && autoSaveConfig.folderPath) {
+                try {
+                    const saved = await savePortraitToAutoSaveFolder(persona.name, png)
+                    if (!current.signal.aborted) {
+                        if ('filename' in saved) {
+                            notice = copy.autoSaved(saved.filename)
+                        } else if (saved.reason !== 'disabled') {
+                            error = copy.autoSaveFailed(saved.error || copy.autoSaveErrors.notWritable)
+                        }
+                    }
+                } catch (saveCause) {
+                    if (!current.signal.aborted) error = copy.autoSaveFailed(errorText(saveCause))
+                }
+            }
         } catch (cause) {
             if (!current.signal.aborted) error = errorText(cause)
         } finally {
@@ -188,8 +229,19 @@
     async function download() {
         const item = selected
         if (!item) return
-        const name = (persona.name.trim() || 'persona').replace(/[\\/:*?"<>|]/g, '_')
-        await downloadFile(`${name}-portrait.png`, item.png)
+        await downloadFile(buildPortraitDownloadFilename(persona.name, item.number), item.png)
+    }
+
+    async function downloadAll() {
+        if (!candidates.length) return
+        if (candidates.length === 1) {
+            const only = candidates[0]
+            await downloadFile(buildPortraitDownloadFilename(persona.name, only.number), only.png)
+            return
+        }
+        const zipBytes = zipPortraitCandidates(persona.name, candidates)
+        await downloadFile(buildPortraitArchiveFilename(persona.name, candidates.length), zipBytes)
+        notice = copy.downloadedAll(candidates.length)
     }
 
     $effect(() => {
@@ -293,9 +345,14 @@
             {/if}
             <div class="result-actions">
                 <ShButton variant="primary" size="sm" disabled={!selected || busy !== null} onclick={assign}><CheckIcon size={15} />{copy.assign}</ShButton>
-                <ShButton variant="outline" size="sm" disabled={!selected} onclick={download}><DownloadIcon size={15} />{copy.download}</ShButton>
+                <ShButton data-persona-portrait-download variant="outline" size="sm" disabled={!selected} onclick={download}><DownloadIcon size={15} />{copy.download}</ShButton>
+                <ShButton data-persona-portrait-download-all variant="outline" size="sm" disabled={!candidates.length} onclick={downloadAll}><FolderDownIcon size={15} />{copy.downloadAll(candidates.length)}</ShButton>
             </div>
-            {#if candidates.length}<p class="hint">{copy.sessionOnly}</p>{/if}
+            {#if autoSaveConfig.enabled && autoSaveConfig.folderPath}
+                <p class="hint" data-persona-portrait-autosave-hint>{copy.autoSaveActiveHint(autoSaveConfig.folderPath)}</p>
+            {:else if candidates.length}
+                <p class="hint">{copy.sessionOnly}</p>
+            {/if}
         </section>
     </div>
 

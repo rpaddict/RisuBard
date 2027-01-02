@@ -1,18 +1,25 @@
 <script lang="ts">
+    import { TriangleAlert } from '@lucide/svelte'
     import { language } from 'src/lang'
     import { tooltip } from 'src/ts/gui/tooltip'
     import tippy from 'tippy.js'
+    import ModelList from 'src/lib/UI/ModelList.svelte'
+    import ModelPresetList from 'src/lib/UI/ModelPresetList.svelte'
     import RisuBardRecommendedPreset from './RisuBardRecommendedPreset.svelte'
+    import { DBState } from 'src/ts/stores.svelte'
     import type { Chat, character as Character } from 'src/ts/storage/database.svelte'
     import { alertConfirm } from 'src/ts/alert'
     import type { RisuBardChatSettings, RisuBardNumberSettingKey } from 'src/ts/risubard/risuBardSettings'
     import {
         normalizeRisuBardDynamicMemoryMode,
+        normalizeRisuBardModelMode,
         normalizeRisuBardNumberSetting,
         resolveRisuBardChatSettings,
         risuBardNumberSettingBounds,
         RISUBARD_ANALYSIS_LORE_EXCLUDE_WORDS_MAX_LENGTH,
     } from 'src/ts/risubard/risuBardSettings'
+    import { hasLegacyModel } from 'src/ts/model/modellist'
+    import { resolveBardWikiModelSelection } from 'src/ts/risubard/wikiModelSelection'
     import { dynamicMemoryGrowth, measureActiveMemoryCharacters, resolveDynamicMemoryBudget } from 'src/ts/risubard/dynamicMemoryBudget'
     import {
         MEMORY_BUDGET_PRESETS,
@@ -95,6 +102,14 @@
     })
     let simple = $derived(view === 'simple' && !globalDynamicOnly)
     let scaleSelection = $derived<WikiScalePresetId | 'custom'>(detectWikiScalePreset(settings))
+    let modelSelectionExpanded = $derived(
+        settings.risuBardModelMode === 'preset' || settings.risuBardModelMode === 'legacy'
+    )
+    let modelResolution = $derived(resolveBardWikiModelSelection(
+        settings,
+        DBState?.db ?? {},
+        (id) => hasLegacyModel(id, DBState?.db),
+    ))
 
     function setView(next: RisuBardWikiSettingsView) {
         global.risuBardWikiSettingsView = next
@@ -296,6 +311,70 @@
     </span>
 {/snippet}
 
+{#snippet modelModeField()}
+    <div
+        class="setting-field"
+        class:model-field-expanded={modelSelectionExpanded}
+        data-chat-setting-field="risuBardModelMode"
+    >
+        {#if modelSelectionExpanded}
+            <div class="model-field-controls">
+                {@render settingTitle('risuBardModelMode', '작업 모델', 'bardwiki-model-mode')}
+                <select id="bardwiki-model-mode" data-memory-model-mode value={settings.risuBardModelMode}
+                    onchange={(event) => setValue('risuBardModelMode', normalizeRisuBardModelMode((event.currentTarget as HTMLSelectElement).value))}>
+                    <option value="memory">{language.modelModeSub}</option>
+                    <option value="model">{language.modelModeMain}</option>
+                    <option value="preset">{language.modelModePreset}</option>
+                    <option value="legacy">{language.modelModeLegacy}</option>
+                </select>
+            </div>
+            <div class="model-field-picker" data-wiki-model-picker={settings.risuBardModelMode}>
+                <span class="model-field-picker-label">
+                    {settings.risuBardModelMode === 'preset'
+                        ? language.risuBardWikiModelPresetSelectLabel
+                        : language.risuBardWikiModelLegacySelectLabel}
+                </span>
+                <div class="model-field-picker-control">
+                    {#if settings.risuBardModelMode === 'preset'}
+                        <ModelPresetList
+                            warnIfEmpty
+                            disabled={formDisabled}
+                            titleLabel={language.risuBardWikiModelPresetSelectLabel}
+                            value={settings.risuBardModelPresetId}
+                            onChange={(id) => setValue('risuBardModelPresetId', id)}
+                        />
+                    {:else}
+                        <ModelList
+                            compact
+                            blankable
+                            disabled={formDisabled}
+                            blankLabel={language.risuBardWikiModelSelectPlaceholder}
+                            titleLabel={language.risuBardWikiModelLegacySelectLabel}
+                            value={settings.risuBardLegacyModelId}
+                            onChange={(id) => setValue('risuBardLegacyModelId', id)}
+                        />
+                    {/if}
+                </div>
+            </div>
+            {#if modelResolution.fallbackMessage}
+                <small class="model-fallback-warning" role="status" data-wiki-model-fallback-warning>
+                    <TriangleAlert size={13} class="shrink-0 text-warning" aria-hidden="true" />
+                    <span>{modelResolution.fallbackMessage}</span>
+                </small>
+            {/if}
+        {:else}
+            {@render settingTitle('risuBardModelMode', '작업 모델', 'bardwiki-model-mode')}
+            <select id="bardwiki-model-mode" data-memory-model-mode value={settings.risuBardModelMode}
+                onchange={(event) => setValue('risuBardModelMode', normalizeRisuBardModelMode((event.currentTarget as HTMLSelectElement).value))}>
+                <option value="memory">{language.modelModeSub}</option>
+                <option value="model">{language.modelModeMain}</option>
+                <option value="preset">{language.modelModePreset}</option>
+                <option value="legacy">{language.modelModeLegacy}</option>
+            </select>
+        {/if}
+    </div>
+{/snippet}
+
 {#snippet sourceRerankField()}
     <div class="setting-field" data-chat-setting-field="risuBardSourceRerank">
         {@render settingTitle('risuBardSourceRerank', '과거 원문 재순위', 'bardwiki-source-rerank')}
@@ -439,13 +518,7 @@
     <section class="settings-section" aria-label="위키 분석">
         {@render wikiScaleControl()}
         <div class="settings-grid">
-            <div class="setting-field" data-chat-setting-field="risuBardModelMode">
-                {@render settingTitle('risuBardModelMode', '작업 모델', 'bardwiki-model-mode')}
-                <select id="bardwiki-model-mode" data-memory-model-mode value={settings.risuBardModelMode}
-                    onchange={(event) => setValue('risuBardModelMode', (event.currentTarget as HTMLSelectElement).value === 'model' ? 'model' : 'memory')}>
-                    <option value="memory">보조 모델</option><option value="model">메인 모델</option>
-                </select>
-            </div>
+            {@render modelModeField()}
             {@render sourceRerankField()}
             <div class="setting-field" data-chat-setting-field="risuBardWikiWritingLanguage">
                 {@render settingTitle('risuBardWikiWritingLanguage', language.risuBardWikiWritingLanguage, 'bardwiki-writing-language')}
@@ -513,13 +586,7 @@
     <section class="settings-section" aria-labelledby="bardwiki-operation-settings">
         <h3 id="bardwiki-operation-settings">작동 방식</h3>
         <div class="settings-grid">
-            <div class="setting-field" data-chat-setting-field="risuBardModelMode">
-                {@render settingTitle('risuBardModelMode', '작업 모델', 'bardwiki-model-mode')}
-                <select id="bardwiki-model-mode" data-memory-model-mode value={settings.risuBardModelMode}
-                    onchange={(event) => setValue('risuBardModelMode', (event.currentTarget as HTMLSelectElement).value === 'model' ? 'model' : 'memory')}>
-                    <option value="memory">보조 모델</option><option value="model">메인 모델</option>
-                </select>
-            </div>
+            {@render modelModeField()}
             <div class="setting-field" data-chat-setting-field="showRequestStatus">
                 {@render settingTitle('showRequestStatus', '요청 컨텍스트 상태 표시', 'bardwiki-request-status')}
                 <label class="toggle-control" for="bardwiki-request-status">
@@ -714,6 +781,14 @@
     .setting-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(5.75rem, .72fr); min-width: 0; align-items: center; gap: .38rem; padding: .3rem .38rem; border: 1px solid color-mix(in srgb, var(--risu-theme-darkborderc) 72%, transparent); border-radius: calc(var(--risu-radius-md) * 0.96); background: color-mix(in srgb, var(--risu-theme-darkbg) 76%, var(--color-bgcolor)); }
     .setting-field.wide { grid-column: 1 / -1; grid-template-columns: minmax(8rem, .3fr) 1fr; }
     .setting-field.preset-field { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr); row-gap: .3rem; }
+    .setting-field.model-field-expanded { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr); row-gap: .36rem; }
+    .model-field-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem .6rem; min-width: 0; }
+    .model-field-controls .setting-heading { flex: 0 0 auto; }
+    .model-field-controls select { flex: 1 1 7.5rem; width: auto; max-width: min(14rem, 100%); }
+    .model-field-picker { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem .6rem; padding-top: .34rem; border-top: 1px solid color-mix(in srgb, var(--risu-theme-darkborderc) 60%, transparent); min-width: 0; }
+    .model-field-picker-label { color: var(--risu-theme-textcolor2); font-size: .75rem; font-weight: 600; }
+    .model-field-picker-control { flex: 1 1 11rem; max-width: min(18rem, 100%); min-width: 0; }
+    .model-fallback-warning { display: flex; align-items: flex-start; gap: .38rem; padding: .36rem .5rem; border: 1px solid color-mix(in srgb, var(--color-warning) 45%, var(--risu-theme-darkborderc)); border-radius: calc(var(--risu-radius-sm) * 1.3); background: color-mix(in srgb, var(--color-warning) 10%, var(--risu-theme-darkbg)); color: var(--risu-theme-textcolor); font-size: .75rem; line-height: 1.4; }
     .preset-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; min-width: 0; }
     .preset-controls .setting-heading { flex: 0 0 auto; }
     .preset-controls select { flex: 1 1 7rem; width: auto; max-width: min(16rem, 100%); }

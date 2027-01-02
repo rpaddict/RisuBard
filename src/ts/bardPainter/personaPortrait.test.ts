@@ -1,11 +1,16 @@
+import { unzipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
 import {
     buildPersonaPortraitImageRequest,
     buildPersonaPortraitMessages,
+    buildPortraitArchiveFilename,
+    buildPortraitDownloadFilename,
     parsePersonaPortraitFields,
     personaDescriptionHash,
     personaPainterIdentityFields,
     PERSONA_PORTRAIT_SIZE,
+    sanitizePortraitFileBase,
+    zipPortraitCandidates,
 } from './personaPortrait'
 import { PAINTER_STYLES } from './styles'
 
@@ -55,5 +60,32 @@ describe('persona portrait', () => {
     it('detects description changes', () => {
         expect(personaDescriptionHash('a')).toBe(personaDescriptionHash('a'))
         expect(personaDescriptionHash('a')).not.toBe(personaDescriptionHash('b'))
+    })
+
+    it('builds numbered filenames and zips portrait candidates without collisions', () => {
+        expect(sanitizePortraitFileBase('New/Persona:01')).toBe('New_Persona_01')
+        expect(sanitizePortraitFileBase('   ...   ')).toBe('persona')
+        expect(buildPortraitDownloadFilename('New Persona', 1)).toBe('New Persona-portrait-001.png')
+        expect(buildPortraitDownloadFilename('New Persona', 12)).toBe('New Persona-portrait-012.png')
+        expect(buildPortraitArchiveFilename('New Persona', 4)).toBe('New Persona-portraits-4.zip')
+
+        const pngA = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1])
+        const pngB = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 2])
+        const pngDup = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 3])
+        // Candidates stored newest-first still archive in ascending numbered order without overwriting
+        const zipped = zipPortraitCandidates('Volga', [
+            { png: pngB, number: 2 },
+            { png: pngA, number: 1 },
+            { png: pngDup, number: 2 },
+        ])
+        const extracted = unzipSync(zipped)
+        expect(Object.keys(extracted)).toEqual([
+            'Volga-portrait-001.png',
+            'Volga-portrait-002.png',
+            'Volga-portrait-003.png',
+        ])
+        expect(Array.from(extracted['Volga-portrait-001.png'])).toEqual([0x89, 0x50, 0x4e, 0x47, 1])
+        expect(Array.from(extracted['Volga-portrait-002.png'])).toEqual([0x89, 0x50, 0x4e, 0x47, 2])
+        expect(Array.from(extracted['Volga-portrait-003.png'])).toEqual([0x89, 0x50, 0x4e, 0x47, 3])
     })
 })

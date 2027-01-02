@@ -110,6 +110,7 @@ import {
 } from '../risubard/arcPlotterSettings';
 import { getEffectivePersonaToggleTemplate, getNewChatPersonaBinding, normalizeSelectedPersonaIndex } from '../personaScopes';
 import {
+    normalizeArcaChatCollapsibleResponses,
     normalizeArcaChatFontSizePx,
     normalizeArcaChatDialogSize,
     normalizeArcaChatIncludeUserMessages,
@@ -878,6 +879,7 @@ export function setDatabase(data:Database){
     data.customModels ??= []
     data.authRefreshes ??= []
     data.rememberToolUsage ??= true
+    data.useTokenizerCaching ??= true
     data.simplifiedToolUse ??= false
     data.streamGeminiThoughts ??= false
     data.settingsCloseButtonSize ??= 24
@@ -996,6 +998,9 @@ export function setDatabase(data:Database){
     )
     data.risuBardArcaChatIncludeUserMessages = normalizeArcaChatIncludeUserMessages(
         data.risuBardArcaChatIncludeUserMessages
+    )
+    data.risuBardArcaChatCollapsibleResponses = normalizeArcaChatCollapsibleResponses(
+        data.risuBardArcaChatCollapsibleResponses
     )
     data.risuBardArcaChatDialogSize = normalizeArcaChatDialogSize(
         data.risuBardArcaChatDialogSize
@@ -2029,6 +2034,7 @@ export interface Database{
     risuBardArcaChatShowTitleImage?: boolean
     risuBardArcaChatTitleImageStyle?: import('../arcaChatSaverSettings').ArcaChatTitleImageStyle
     risuBardArcaChatIncludeUserMessages?: boolean
+    risuBardArcaChatCollapsibleResponses?: boolean
     risuBardArcaChatDialogSize?: import('../arcaChatSaverSettings').ArcaChatDialogSize
     risuBardSaveLoadShortcutPlacement?:
         | import('../risubard/saveLoadShortcutLayout').SaveLoadShortcutPlacement
@@ -2037,7 +2043,9 @@ export interface Database{
         xRatio: number
         yRatio: number
     }>
-    risuBardModelMode?: 'memory' | 'model'
+    risuBardModelMode?: import('../risubard/risuBardSettings').RisuBardModelMode
+    risuBardModelPresetId?: string
+    risuBardLegacyModelId?: string
     risuBardAutoWikiEnabled?: boolean
     risuBardWikiMarkdownPreview?: boolean
     risuBardWikiTreeWidth?: number

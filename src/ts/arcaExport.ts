@@ -1,4 +1,5 @@
 import {
+    normalizeArcaChatCollapsibleResponses,
     normalizeArcaChatFontSizePx,
     normalizeArcaChatImageWidthPercent,
     normalizeArcaChatParagraphSpacingPercent,
@@ -6,6 +7,10 @@ import {
     normalizeArcaChatTitleImageStyle,
     type ArcaChatTitleImageStyle,
 } from './arcaChatSaverSettings';
+import {
+    resolveArcaCollapsibleSeamGapPx,
+    splitArcaResponsePreview,
+} from './arcaCollapsible';
 import { applyArcaSemanticFormatting, type ArcaSemanticPalette } from './arcaSemanticFormatting';
 
 export interface ArcaExportOptions {
@@ -33,9 +38,12 @@ export interface ArcaClipboardHtmlOptions {
     badge?: string;
     iconDataUrl?: string;
     fontSizePx?: number;
+    paragraphSpacingPercent?: number;
     lineHeight?: string | number;
     showTitleImage?: boolean;
     titleImageStyle?: ArcaChatTitleImageStyle;
+    collapsibleResponses?: boolean;
+    collapseToggleLabel?: string;
     colors?: Partial<ArcaClipboardColors>;
 }
 
@@ -816,11 +824,35 @@ ${badgeHtml}
 
     // Empty paragraphs on both sides leave a typing line above and below the pasted card in the editor.
     const cardLineHeight = options.lineHeight ?? '1.6';
+    const collapsibleResponses = normalizeArcaChatCollapsibleResponses(options.collapsibleResponses);
+    let contentBlock = `${titleBlock}
+<div style="padding-top: 1rem; border-top: 1px solid ${colors.border};">${options.bodyHtml}</div>`;
+    if (collapsibleResponses) {
+        const seamGapPx = resolveArcaCollapsibleSeamGapPx(fontSizePx, options.paragraphSpacingPercent);
+        const split = splitArcaResponsePreview(options.bodyHtml, seamGapPx);
+        if (split.collapsible) {
+            const toggleLabel = escapeHtml(options.collapseToggleLabel?.trim() || 'Expand / Collapse');
+            const toggleHint = `<div style="margin-bottom: 0.75rem; text-align: center;"><span style="display: inline-block; padding: 0.2rem 0.75rem; color: ${colors.text}; background-color: ${colors.panel}; border: 1px solid ${colors.border}; border-radius: 999px; font-size: 0.75rem; font-weight: 600;">${toggleLabel}</span></div>`;
+            const previewSection = split.previewHtml
+                ? `<div style="padding-top: 1rem; padding-bottom: ${split.hasDecoratedWrapper ? 0 : seamGapPx}px; border-top: 1px solid ${colors.border};">${split.previewHtml}</div>`
+                : '';
+            const remainderStyle = split.previewHtml
+                ? ''
+                : `padding-top: 1rem; border-top: 1px solid ${colors.border};`;
+            contentBlock = `<details style="margin: 0;">
+<summary style="display: block; list-style: none; cursor: pointer; margin: 0; padding: 0; color: ${colors.text};">
+${titleBlock}
+${toggleHint}
+${previewSection}
+</summary>
+<div${remainderStyle ? ` style="${remainderStyle}"` : ''}>${split.remainderHtml}</div>
+</details>`;
+        }
+    }
     return `<p><br></p>
 <div style="margin: 1rem 0; color: ${colors.text}; background-color: ${colors.background}; border: 1px solid ${colors.border}; border-radius: 12px; font-family: 'Segoe UI', Roboto, Arial, sans-serif; font-size: ${fontSizePx}px; line-height: ${cardLineHeight};">
 <div style="padding: 20px;">
-${titleBlock}
-<div style="padding-top: 1rem; border-top: 1px solid ${colors.border};">${options.bodyHtml}</div>
+${contentBlock}
 <div style="margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid ${colors.border}; text-align: center;">
 <span style="color: ${colors.mutedText}; font-size: 0.75rem;">From RisuBard</span>
 </div>

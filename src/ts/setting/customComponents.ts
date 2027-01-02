@@ -40,6 +40,7 @@ import RisuBardGrimoireLanguageSettings from 'src/lib/Setting/Pages/RisuBardGrim
 import WikiEmbeddingSettings from 'src/lib/Setting/Pages/WikiEmbeddingSettings.svelte';
 import RisuBardDynamicMemorySettings from 'src/lib/Setting/Pages/RisuBardDynamicMemorySettings.svelte';
 import RisuBardWikiSettingsView from 'src/lib/Setting/Pages/RisuBardWikiSettingsView.svelte';
+import RisuBardWikiModelSettings from 'src/lib/Setting/Pages/RisuBardWikiModelSettings.svelte';
 import RisuBardMemoryBudgetPreset from 'src/lib/Setting/Pages/RisuBardMemoryBudgetPreset.svelte';
 import RisuBardSourceRerankerSettings from 'src/lib/Setting/Pages/RisuBardSourceRerankerSettings.svelte';
 
@@ -74,6 +75,7 @@ export const customComponents: Record<string, Component<any>> = {
     'RisuBardDynamicMemorySettings': RisuBardDynamicMemorySettings,
     'RisuBardMemoryBudgetPreset': RisuBardMemoryBudgetPreset,
     'RisuBardWikiSettingsView': RisuBardWikiSettingsView,
+    'RisuBardWikiModelSettings': RisuBardWikiModelSettings,
     'RisuBardSourceRerankerSettings': RisuBardSourceRerankerSettings,
     // Add more as we migrate complex settings
 } as const;

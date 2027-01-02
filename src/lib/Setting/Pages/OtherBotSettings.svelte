@@ -15,6 +15,7 @@
     import { getCharImage } from "src/ts/characters";
     import Accordion from "src/lib/UI/Accordion.svelte";
     import SharedEmbeddingSettings from './SharedEmbeddingSettings.svelte';
+    import PortraitAutoSaveSettings from './PortraitAutoSaveSettings.svelte';
     import CheckInput from "src/lib/UI/GUI/CheckInput.svelte";
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import { untrack } from "svelte";
@@ -949,6 +950,8 @@
             {/if}
         {/if}
     </Accordion>
+
+    <PortraitAutoSaveSettings />
 {/if}
 
 {#if $OtherBotsSubmenuIndex === 1}

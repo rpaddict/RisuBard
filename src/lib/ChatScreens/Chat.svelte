@@ -1210,9 +1210,12 @@
                     badge: isUserMessage ? undefined : modelInfo,
                     iconDataUrl,
                     fontSizePx: DBState.db.risuBardArcaChatFontSizePx,
+                    paragraphSpacingPercent: DBState.db.risuBardArcaChatParagraphSpacingPercent,
                     lineHeight: arcaLineHeight,
                     showTitleImage: DBState.db.risuBardArcaChatShowTitleImage,
                     titleImageStyle: DBState.db.risuBardArcaChatTitleImageStyle,
+                    collapsibleResponses: DBState.db.risuBardArcaChatCollapsibleResponses,
+                    collapseToggleLabel: language.arcaChatLog.toggleResponse,
                     colors: {
                         background: themeColor('--risu-theme-bgcolor', '#292d3e'),
                         panel: themeColor('--risu-theme-darkbg', '#202331'),

@@ -44,10 +44,12 @@ describe('ArcaChatLogDialog shell', () => {
         expect(component).toContain('data-arca-log-setting="paragraph-spacing"')
         expect(component).toContain('data-arca-log-setting="image-width"')
         expect(component).toContain('data-arca-log-setting="profile-images"')
+        expect(component).toContain('data-arca-log-setting="collapsible-responses"')
         expect(component).toContain('DBState.db.risuBardArcaChatFontSizePx')
         expect(component).toContain('DBState.db.risuBardArcaChatParagraphSpacingPercent')
         expect(component).toContain('DBState.db.risuBardArcaChatImageWidthPercent')
         expect(component).toContain('DBState.db.risuBardArcaChatShowTitleImage')
+        expect(component).toContain('DBState.db.risuBardArcaChatCollapsibleResponses')
         expect(component).toContain('data-arca-log-settings-apply')
         expect(component).toContain('data-arca-log-settings-cancel')
         expect(component).toContain('applyAppearanceSettings')
@@ -92,6 +94,7 @@ describe('ArcaChatLogDialog shell', () => {
 
         expect(key).not.toContain('risuBardArcaChatFontSizePx')
         expect(key).not.toContain('risuBardArcaChatShowTitleImage')
+        expect(key).not.toContain('risuBardArcaChatCollapsibleResponses')
         expect(component).toContain('const previewHtml = $derived(')
     })
 

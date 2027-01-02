@@ -1188,6 +1188,34 @@ describe('buildArcaClipboardHtml', () => {
         expect(output.querySelector('table')?.textContent).toContain('Title');
         expect(output.querySelector('table')?.textContent).toContain('AI');
     });
+
+    it('renders an Arca-safe collapsible card keeping title and top preview in summary when enabled', () => {
+        const html = buildArcaClipboardHtml({
+            bodyHtml: '<div style="line-height: 1.5;"><p style="margin-bottom: 1em;">도입 문단입니다.</p><p>접혀야 할 본문입니다.</p></div>',
+            displayName: 'Alice',
+            badge: 'AI',
+            collapsibleResponses: true,
+            collapseToggleLabel: '펼치기 / 접기',
+            fontSizePx: 18,
+            paragraphSpacingPercent: 100,
+        });
+
+        expect(html).not.toMatch(/class=|<style|display:\s*(?:flex|grid)|position:|overflow:|opacity:|url\(/i);
+
+        const output = document.createElement('div');
+        output.innerHTML = html;
+        const details = output.querySelector('details');
+        expect(details).not.toBeNull();
+        expect(details?.hasAttribute('open')).toBe(false);
+
+        const summary = details?.querySelector('summary');
+        expect(summary?.textContent).toContain('Alice');
+        expect(summary?.textContent).toContain('펼치기 / 접기');
+        expect(summary?.textContent).toContain('도입 문단입니다.');
+        expect(summary?.textContent).not.toContain('접혀야 할 본문입니다.');
+        expect(details?.lastElementChild?.textContent).toContain('접혀야 할 본문입니다.');
+        expect(output.textContent).toContain('From RisuBard');
+    });
 });
 
 function cssStyle(cssText: string): CSSStyleDeclaration {

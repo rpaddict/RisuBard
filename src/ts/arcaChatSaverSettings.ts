@@ -3,6 +3,7 @@ export const DEFAULT_ARCA_CHAT_FONT_SIZE_PX = 18;
 export const DEFAULT_ARCA_CHAT_PARAGRAPH_SPACING_PERCENT = 100;
 export const DEFAULT_ARCA_CHAT_SHOW_TITLE_IMAGE = true;
 export const DEFAULT_ARCA_CHAT_INCLUDE_USER_MESSAGES = true;
+export const DEFAULT_ARCA_CHAT_COLLAPSIBLE_RESPONSES = false;
 
 export interface ArcaChatDialogSize {
     width: number;
@@ -37,6 +38,10 @@ export function normalizeArcaChatShowTitleImage(value: unknown): boolean {
 
 export function normalizeArcaChatIncludeUserMessages(value: unknown): boolean {
     return typeof value === 'boolean' ? value : DEFAULT_ARCA_CHAT_INCLUDE_USER_MESSAGES;
+}
+
+export function normalizeArcaChatCollapsibleResponses(value: unknown): boolean {
+    return typeof value === 'boolean' ? value : DEFAULT_ARCA_CHAT_COLLAPSIBLE_RESPONSES;
 }
 
 export function normalizeArcaChatDialogSize(value: unknown): ArcaChatDialogSize | undefined {

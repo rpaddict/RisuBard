@@ -283,3 +283,17 @@ describe('memory budget defaults migration', () => {
         expect(database.characters[0].chats[0].risuBardSettings).toEqual(chatSettings)
     })
 })
+
+describe('tokenizer caching default', () => {
+    test('defaults useTokenizerCaching to true when unset and preserves explicit false', () => {
+        setDatabase({
+            characters: [], formatingOrder: ['main'], loreBook: [],
+            personas: [], username: 'User', userIcon: '', userNote: '',
+        } as any)
+        expect(getDatabase().useTokenizerCaching).toBe(true)
+
+        setDatabase({ ...getDatabase(), useTokenizerCaching: false } as any)
+        setDatabase(JSON.parse(JSON.stringify(getDatabase())))
+        expect(getDatabase().useTokenizerCaching).toBe(false)
+    })
+})

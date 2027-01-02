@@ -4,6 +4,33 @@ export type ActiveSpectrumLevel = Exclude<SpectrumLevel, 0>
 export type PersonaKeywordTabId = 'spectrum' | 'drive' | 'tone' | 'appearance'
 export type PersonaKeywordCategoryId = 'appearance' | 'personality' | 'coreDrive' | 'counterweight' | 'speech'
 export type PersonaKeywordRefineMode = 'preserve' | 'transform' | 'overwrite'
+export type KeywordConflictKind = 'contradiction' | 'contrast'
+
+export interface PersonaKeywordConflictAxis {
+    id: string
+    kind: KeywordConflictKind
+    groups: readonly (readonly string[])[]
+}
+
+export interface KeywordConflictPeer {
+    key: string
+    label: string
+    kind: KeywordConflictKind
+}
+
+export interface KeywordConflictSummary {
+    kind: KeywordConflictKind
+    peers: KeywordConflictPeer[]
+}
+
+export interface SelectedKeywordConflictPair {
+    id: string
+    kind: KeywordConflictKind
+    aKey: string
+    bKey: string
+    aLabel: string
+    bLabel: string
+}
 
 export interface PersonaKeywordBuilderUiSnapshot {
     keywordState: PersonaKeywordState
@@ -1100,6 +1127,423 @@ export function getSelectedKeywordChips(
     }
 
     return chips
+}
+
+/**
+ * Opposing keyword axes used for hover previews and soft/hard conflict hints.
+ * Options inside `drive:counterweight:*` are intentionally excluded because
+ * counterweights are designed to introduce deliberate contrast.
+ * Options within the same single-select group (spectrum axis, speechRegister,
+ * appearanceSingle group) are skipped automatically when building the index.
+ */
+export const PERSONA_KEYWORD_CONFLICT_AXES: readonly PersonaKeywordConflictAxis[] = [
+    // Hard contradictions: physically or factually incompatible appearance combos
+    {
+        id: 'age-band',
+        kind: 'contradiction',
+        groups: [
+            ['appearanceMulti:age:early-20s'],
+            ['appearanceMulti:age:mid-late-20s'],
+            ['appearanceMulti:age:30s'],
+            ['appearanceMulti:age:40s-plus'],
+        ],
+    },
+    {
+        id: 'height-band',
+        kind: 'contradiction',
+        groups: [
+            ['appearanceMulti:build:petite'],
+            ['appearanceMulti:build:average-height'],
+            ['appearanceMulti:build:tall', 'appearanceMulti:build:imposing-giant'],
+        ],
+    },
+    {
+        id: 'frame-mass',
+        kind: 'contradiction',
+        groups: [
+            ['appearanceMulti:build:slender', 'appearanceMulti:build:gaunt-lean'],
+            ['appearanceMulti:build:sturdy', 'appearanceMulti:build:imposing-giant'],
+        ],
+    },
+    {
+        id: 'eye-shape',
+        kind: 'contradiction',
+        groups: [
+            ['appearanceMulti:impression:sharp-eyes', 'appearanceMulti:impression:predatory-gaze'],
+            ['appearanceMulti:impression:soft-eyes'],
+        ],
+    },
+    {
+        id: 'eye-vitality',
+        kind: 'contradiction',
+        groups: [
+            ['appearanceMulti:impression:bright-eyes'],
+            ['appearanceMulti:impression:hollow-eyes', 'appearanceMulti:impression:sleepy-eyes'],
+        ],
+    },
+    {
+        id: 'face-warmth',
+        kind: 'contradiction',
+        groups: [
+            ['appearanceMulti:impression:warm-face'],
+            [
+                'appearanceMulti:impression:cool-face',
+                'appearanceMulti:impression:weathered-face',
+                'appearanceMulti:impression:sinister-smile',
+                'appearanceMulti:impression:intimidating-aura',
+            ],
+        ],
+    },
+
+    // Soft contrasts: opposing personality, drive, voice, or vibe combinations
+    {
+        id: 'mercy-vs-ruthless',
+        kind: 'contrast',
+        groups: [
+            [
+                'spectrum:morality:1',
+                'spectrum:morality:2',
+                'spectrum:temperament:1',
+                'spectrum:temperament:2',
+                'nuance:gentle',
+            ],
+            [
+                'spectrum:morality:-2',
+                'spectrum:morality:-1',
+                'spectrum:temperament:-2',
+                'nuance:ruthless',
+                'nuance:cruel',
+                'nuance:sadistic',
+                'nuance:cold-blooded',
+                'drive:conflict:ruthless-crush',
+                'drive:conflict:intimidation',
+                'drive:conflict:by-any-means',
+                'drive:social:uses-people',
+                'drive:social:dominates-others',
+            ],
+        ],
+    },
+    {
+        id: 'sociable-vs-solitary',
+        kind: 'contrast',
+        groups: [
+            [
+                'spectrum:energy:1',
+                'spectrum:energy:2',
+                'drive:social:breezy',
+                'drive:social:ice-breaker',
+            ],
+            [
+                'spectrum:energy:-2',
+                'drive:social:lone-wolf',
+            ],
+        ],
+    },
+    {
+        id: 'inner-circle-vs-lone-wolf',
+        kind: 'contrast',
+        groups: [
+            ['drive:social:inner-circle'],
+            ['drive:social:lone-wolf'],
+        ],
+    },
+    {
+        id: 'loyalty-vs-transactional',
+        kind: 'contrast',
+        groups: [
+            ['drive:motivation:loyalty'],
+            ['drive:social:transactional', 'drive:social:uses-people'],
+        ],
+    },
+    {
+        id: 'diligent-vs-languid',
+        kind: 'contrast',
+        groups: [
+            [
+                'spectrum:planning:-2',
+                'spectrum:planning:-1',
+                'nuance:diligent',
+                'nuance:detail-oriented',
+            ],
+            [
+                'spectrum:planning:2',
+                'nuance:languid',
+            ],
+        ],
+    },
+    {
+        id: 'resilient-vs-fragile',
+        kind: 'contrast',
+        groups: [
+            [
+                'spectrum:resilience:-2',
+                'spectrum:resilience:-1',
+                'nuance:resilient',
+                'nuance:stoic',
+                'nuance:fearless',
+            ],
+            [
+                'spectrum:resilience:1',
+                'spectrum:resilience:2',
+            ],
+        ],
+    },
+    {
+        id: 'calm-vs-volatile',
+        kind: 'contrast',
+        groups: [
+            [
+                'spectrum:temperament:1',
+                'spectrum:temperament:2',
+                'nuance:unhurried',
+                'nuance:refined',
+                'drive:motivation:peace',
+            ],
+            [
+                'nuance:unhinged',
+                'nuance:provocative',
+                'drive:motivation:chaos-destruction',
+                'drive:conflict:flare-up',
+                'drive:conflict:mock-provoke',
+            ],
+        ],
+    },
+    {
+        id: 'optimism-vs-nihilism',
+        kind: 'contrast',
+        groups: [
+            ['spectrum:outlook:1', 'spectrum:outlook:2'],
+            ['spectrum:outlook:-2', 'nuance:nihilistic', 'nuance:decadent'],
+        ],
+    },
+    {
+        id: 'yielding-vs-dominant',
+        kind: 'contrast',
+        groups: [
+            ['spectrum:initiative:-2', 'spectrum:initiative:-1'],
+            [
+                'spectrum:initiative:2',
+                'nuance:arrogant',
+                'nuance:intimidating',
+                'drive:motivation:power-dominion',
+                'drive:social:dominates-others',
+            ],
+        ],
+    },
+    {
+        id: 'masked-vs-transparent',
+        kind: 'contrast',
+        groups: [
+            ['spectrum:transparency:-2', 'drive:social:two-faced'],
+            ['spectrum:transparency:2'],
+        ],
+    },
+    {
+        id: 'conflict-direct-vs-avoid',
+        kind: 'contrast',
+        groups: [
+            ['drive:conflict:head-on', 'drive:conflict:ruthless-crush', 'drive:conflict:sacrifice-play'],
+            ['drive:conflict:withdraw', 'drive:conflict:calculated-retreat'],
+        ],
+    },
+    {
+        id: 'speech-politeness-vs-rough',
+        kind: 'contrast',
+        groups: [
+            [
+                'spectrum:directness:-2',
+                'spectrum:directness:-1',
+                'speechRegister:polite',
+                'speechRegister:formal',
+                'speechRegister:archaic-formal',
+                'speechStyle:soft',
+                'speechStyle:courteous-dry',
+            ],
+            [
+                'speechRegister:rough-slang',
+                'speechRegister:condescending-casual',
+                'speechStyle:abrasive',
+                'speechStyle:mocking',
+            ],
+        ],
+    },
+    {
+        id: 'speech-pace',
+        kind: 'contrast',
+        groups: [
+            ['speechStyle:lively'],
+            [
+                'speechStyle:calm-pace',
+                'speechStyle:languid-dark',
+                'speechStyle:ice-cold',
+                'speechStyle:low-menacing',
+            ],
+        ],
+    },
+    {
+        id: 'speech-soft-vs-commanding',
+        kind: 'contrast',
+        groups: [
+            ['speechStyle:soft'],
+            ['speechStyle:low-menacing', 'speechStyle:commanding-clipped', 'speechStyle:ice-cold'],
+        ],
+    },
+    {
+        id: 'speech-concise-vs-verbose',
+        kind: 'contrast',
+        groups: [
+            ['speechStyle:concise'],
+            ['speechStyle:silver-tongued', 'speechStyle:languid-dark'],
+        ],
+    },
+    {
+        id: 'refined-vs-rough',
+        kind: 'contrast',
+        groups: [
+            ['nuance:refined'],
+            ['nuance:easygoing', 'spectrum:temperament:-1', 'speechRegister:rough-slang'],
+        ],
+    },
+    {
+        id: 'age-vibe',
+        kind: 'contrast',
+        groups: [
+            ['appearanceMulti:age:youthful'],
+            ['appearanceMulti:age:weathered-age'],
+        ],
+    },
+]
+
+function getSingleSelectScope(optionKey: string): string | null {
+    if (optionKey.startsWith('spectrum:')) {
+        const parts = optionKey.split(':')
+        return parts.length >= 2 ? `spectrum:${parts[1]}` : null
+    }
+    if (optionKey.startsWith('speechRegister:')) {
+        return 'speechRegister'
+    }
+    if (optionKey.startsWith('appearanceSingle:')) {
+        const parts = optionKey.split(':')
+        return parts.length >= 2 ? `appearanceSingle:${parts[1]}` : null
+    }
+    return null
+}
+
+function isSameSingleSelectGroup(aKey: string, bKey: string): boolean {
+    const scopeA = getSingleSelectScope(aKey)
+    return scopeA !== null && scopeA === getSingleSelectScope(bKey)
+}
+
+function mergeConflictKind(
+    existing: KeywordConflictKind | undefined,
+    incoming: KeywordConflictKind,
+): KeywordConflictKind {
+    return existing === 'contradiction' || incoming === 'contradiction' ? 'contradiction' : 'contrast'
+}
+
+const EMPTY_CONFLICT_MAP: ReadonlyMap<string, KeywordConflictKind> = new Map()
+
+const KEYWORD_CONFLICT_INDEX: ReadonlyMap<string, ReadonlyMap<string, KeywordConflictKind>> = (() => {
+    const index = new Map<string, Map<string, KeywordConflictKind>>()
+    const link = (a: string, b: string, kind: KeywordConflictKind) => {
+        if (a === b || isSameSingleSelectGroup(a, b)) return
+        if (a.startsWith('drive:counterweight:') || b.startsWith('drive:counterweight:')) return
+        let mapA = index.get(a)
+        if (!mapA) {
+            mapA = new Map()
+            index.set(a, mapA)
+        }
+        mapA.set(b, mergeConflictKind(mapA.get(b), kind))
+    }
+
+    for (const axis of PERSONA_KEYWORD_CONFLICT_AXES) {
+        for (let i = 0; i < axis.groups.length; i++) {
+            for (let j = i + 1; j < axis.groups.length; j++) {
+                for (const a of axis.groups[i]) {
+                    for (const b of axis.groups[j]) {
+                        link(a, b, axis.kind)
+                        link(b, a, axis.kind)
+                    }
+                }
+            }
+        }
+    }
+    return index
+})()
+
+export function getConflictingOptionKinds(optionKey: string): ReadonlyMap<string, KeywordConflictKind> {
+    return KEYWORD_CONFLICT_INDEX.get(optionKey) ?? EMPTY_CONFLICT_MAP
+}
+
+export function getSelectedKeywordConflicts(
+    state: PersonaKeywordState,
+    uiLang: PersonaKeywordOutputLang,
+): SelectedKeywordConflictPair[] {
+    const chips = getSelectedKeywordChips(state, uiLang)
+    const pairs: SelectedKeywordConflictPair[] = []
+    for (let i = 0; i < chips.length; i++) {
+        const a = chips[i]
+        const conflictMap = getConflictingOptionKinds(a.key)
+        if (conflictMap.size === 0) continue
+        for (let j = i + 1; j < chips.length; j++) {
+            const b = chips[j]
+            const kind = conflictMap.get(b.key)
+            if (!kind) continue
+            pairs.push({
+                id: `${a.key}|${b.key}`,
+                kind,
+                aKey: a.key,
+                bKey: b.key,
+                aLabel: a.label,
+                bLabel: b.label,
+            })
+        }
+    }
+    pairs.sort((left, right) => {
+        if (left.kind === right.kind) return 0
+        return left.kind === 'contradiction' ? -1 : 1
+    })
+    return pairs
+}
+
+export function buildSelectedConflictSummaryMap(
+    pairs: readonly SelectedKeywordConflictPair[],
+): ReadonlyMap<string, KeywordConflictSummary> {
+    const map = new Map<string, KeywordConflictSummary>()
+    const addPeer = (key: string, peer: KeywordConflictPeer) => {
+        const current = map.get(key)
+        if (!current) {
+            map.set(key, { kind: peer.kind, peers: [peer] })
+            return
+        }
+        current.kind = mergeConflictKind(current.kind, peer.kind)
+        if (!current.peers.some((item) => item.key === peer.key)) {
+            current.peers.push(peer)
+        }
+    }
+    for (const pair of pairs) {
+        addPeer(pair.aKey, { key: pair.bKey, label: pair.bLabel, kind: pair.kind })
+        addPeer(pair.bKey, { key: pair.aKey, label: pair.aLabel, kind: pair.kind })
+    }
+    return map
+}
+
+export function getOptionConflictsAgainstSelected(
+    optionKey: string,
+    selectedChips: readonly SelectedKeywordChip[],
+): KeywordConflictSummary | undefined {
+    const conflictMap = getConflictingOptionKinds(optionKey)
+    if (conflictMap.size === 0 || selectedChips.length === 0) return undefined
+    let kind: KeywordConflictKind | undefined
+    const peers: KeywordConflictPeer[] = []
+    for (const chip of selectedChips) {
+        if (chip.key === optionKey) continue
+        const matchKind = conflictMap.get(chip.key)
+        if (!matchKind) continue
+        kind = mergeConflictKind(kind, matchKind)
+        peers.push({ key: chip.key, label: chip.label, kind: matchKind })
+    }
+    return kind ? { kind, peers } : undefined
 }
 
 export function removePersonaKeywordChip(

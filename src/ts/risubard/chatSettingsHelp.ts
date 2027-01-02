@@ -26,6 +26,8 @@ export const risuBardCurrentChatSettingKeys = [
     'risuBardDynamicMemoryMode',
     'risuBardDynamicMemoryMaximumTokens',
     'risuBardModelMode',
+    'risuBardModelPresetId',
+    'risuBardLegacyModelId',
     'showRequestStatus',
     'risuBardInquiryTargetTokenBudget',
     'risuBardInquiryEventTokenBudget',
@@ -116,7 +118,11 @@ function recommendation(
         case 'risuBardDynamicMemoryMaximumTokens':
             return '장기기억 동적 한도로 늘어나는 검색 최대 토큰의 상한입니다.'
         case 'risuBardModelMode':
-            return '비용을 아끼려면 보조 모델, 복잡한 장기 챗에서 검색 판단이 자주 빗나가면 메인 모델을 권장합니다.'
+            return '비용을 아끼려면 보조 모델, 복잡한 장기 챗에서 검색 판단이 자주 빗나가면 메인 모델이나 별도로 지정한 모델 프리셋 또는 레거시 모델을 권장합니다.'
+        case 'risuBardModelPresetId':
+            return '바드위키 전용으로 미리 설정해 둔 모델 프리셋을 고릅니다. 선택한 프리셋이 삭제되면 보조 모델로 자동 대체됩니다.'
+        case 'risuBardLegacyModelId':
+            return '유미 등 플러그인 모델이나 사용자 지정 모델을 포함한 레거시 모델을 직접 고릅니다. 선택한 모델이 비활성화되거나 삭제되면 보조 모델로 자동 대체됩니다.'
         case 'showRequestStatus':
             return '토큰을 쓰지 않으므로 켜기를 권장합니다. 요청마다 실제로 들어간 BardWiki 문서를 확인할 수 있습니다.'
         case 'risuBardInquiryTargetTokenBudget':
@@ -182,7 +188,9 @@ const roles: Record<RisuBardChatSettingHelpKey, string> = {
     risuBardMemoryBudgetPreset: '검색 목표, 사건 검색, 자료별 검색, 검색 최대 토큰과 장기기억 동적 한도를 한 번에 맞춥니다. 사용자 지정을 고르면 여섯 값을 따로 볼 수 있습니다.',
     risuBardDynamicMemoryMode: '활성 AI 응답의 누적 본문 길이에 따라 검색 목표 토큰, 사건 검색 토큰, 검색 최대 토큰과 위키 분석 최대 길이를 늘립니다. 증가 폭이 점차 줄고 50만 자에서 멈춥니다.',
     risuBardDynamicMemoryMaximumTokens: '검색 최대 토큰의 동적 증가 상한입니다. 기본값이 상한보다 크면 기본값을 유지하며, 위키 분석 최대 길이는 모드별 최대 증가율을 따릅니다.',
-    risuBardModelMode: 'BardWiki 조회와 분석 작업에 사용할 모델 경로를 정합니다.',
+    risuBardModelMode: 'BardWiki 조회와 분석 작업에 사용할 모델 경로를 정합니다. 보조 모델, 메인 모델, 특정 모델 프리셋, 레거시 모델 중 선택할 수 있습니다.',
+    risuBardModelPresetId: '바드위키 작업 모델이 모델 프리셋일 때 호출할 모델 프리셋 ID입니다.',
+    risuBardLegacyModelId: '바드위키 작업 모델이 레거시 모델일 때 호출할 레거시 모델 ID입니다.',
     showRequestStatus: '응답 요청에 포함된 위키 컨텍스트와 처리 상태를 화면에 표시합니다.',
     risuBardInquiryTargetTokenBudget: '일반 위키 검색 결과가 목표로 삼는 전체 토큰 양입니다.',
     risuBardInquiryEventTokenBudget: '현재 장면과 관련된 사건 문서에 배정할 토큰 양입니다.',

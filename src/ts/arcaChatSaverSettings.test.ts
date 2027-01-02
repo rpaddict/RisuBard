@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+    DEFAULT_ARCA_CHAT_COLLAPSIBLE_RESPONSES,
     DEFAULT_ARCA_CHAT_FONT_SIZE_PX,
     DEFAULT_ARCA_CHAT_IMAGE_WIDTH_PERCENT,
     DEFAULT_ARCA_CHAT_PARAGRAPH_SPACING_PERCENT,
     DEFAULT_ARCA_CHAT_SHOW_TITLE_IMAGE,
     DEFAULT_ARCA_CHAT_TITLE_IMAGE_STYLE,
     DEFAULT_ARCA_CHAT_INCLUDE_USER_MESSAGES,
+    normalizeArcaChatCollapsibleResponses,
     normalizeArcaChatDialogSize,
     normalizeArcaChatFontSizePx,
     normalizeArcaChatImageWidthPercent,
@@ -58,5 +60,13 @@ describe('Arca chat saver settings', () => {
             width: 480,
             height: 1600,
         });
+    });
+
+    it('defaults to non-collapsible responses and preserves boolean toggle values', () => {
+        expect(DEFAULT_ARCA_CHAT_COLLAPSIBLE_RESPONSES).toBe(false);
+        expect(normalizeArcaChatCollapsibleResponses(undefined)).toBe(false);
+        expect(normalizeArcaChatCollapsibleResponses('true')).toBe(false);
+        expect(normalizeArcaChatCollapsibleResponses(true)).toBe(true);
+        expect(normalizeArcaChatCollapsibleResponses(false)).toBe(false);
     });
 });

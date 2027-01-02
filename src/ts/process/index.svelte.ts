@@ -20,7 +20,7 @@ import { selectFirstMessageSource } from "./firstMessage";
 import { isStableAlwaysActiveLore, resolveStableLoreIndex } from "./lorebookStablePrefix";
 import { findCharacterbyId, getPersonaPrompt, getUserName, isLastCharPunctuation, trimUntilPunctuation, parseToggleSyntax, prebuiltAssetCommand, sleep } from "../util";
 import { getEffectivePersonaToggleTemplate } from "../personaScopes";
-import { requestChatData } from "./request/request";
+import { requestChatData, type RequestDataArgumentExtended } from "./request/request";
 import { getPartialPresetStreamText } from './request/presetStreamPump';
 import { stableDiff } from "./stableDiff";
 import { processScript, processScriptFull, risuChatParser } from "./scripts";
@@ -38,13 +38,17 @@ import { runImageEmbedding } from "./transformers";
 import { runLuaEditTrigger } from "./scriptings";
 import { pluginV2 } from "../plugins/plugins.svelte";
 import { dispatchCommittedChatOutput } from "../plugins/pluginChatOutput";
-import { getModelInfo, LLMFlags } from "../model/modellist";
+import { getModelInfo, hasLegacyModel, LLMFlags } from "../model/modellist";
 import { resolveChatModelBinding, resolvePresetMaxOutputTokens } from "./request/modelPresetBinding";
 import { getModuleAssets, getModuleLorebooksWithSources, getModuleToggles } from "./modules";
 import { forageStorage, readImage, refreshLiveFiles } from "../globalApi.svelte";
 import { chatGenKey, chatProcessStage, endGeneration, isChatGenerating, setGenerationStage, startGeneration } from "./generationState";
 import { waitForSendSync } from './sendPreparation';
 import { syncSelectedSwipeGenerationInfo } from '../chatSwipeGenerationInfo';
+import {
+    notifyBardWikiModelFallback,
+    resolveBardWikiModelSelection,
+} from '../risubard/wikiModelSelection';
 import {
     buildBoundedNarrativeInquiryFallback,
     createStoredResponseMemoryAnalysis,
@@ -252,12 +256,49 @@ function boundedMemoryAnalysisError(error: unknown): string {
         .slice(0, 1024)
 }
 
+function requestBardWikiChatData(
+    chat: Chat | undefined,
+    attempt: RequestDataArgumentExtended,
+    signal?: AbortSignal,
+    forcedMode?: 'memory' | 'model',
+) {
+    if (forcedMode === 'model') {
+        return requestChatData(attempt, 'model', signal)
+    }
+    const settings = resolvedRisuBardSettings(chat)
+    const resolution = resolveBardWikiModelSelection(
+        settings,
+        DBState.db,
+        (id) => hasLegacyModel(id, DBState.db),
+    )
+    notifyBardWikiModelFallback(
+        resolution,
+        (message) => notifyWarning(message),
+        `${attempt.realChatId ?? 'global'}:${resolution.fallbackReason ?? ''}`,
+    )
+    return requestChatData(
+        resolution.modelOverride
+            ? { ...attempt, modelOverride: resolution.modelOverride }
+            : attempt,
+        resolution.mode,
+        signal,
+    )
+}
+
 const storedResponseMemoryAnalysis = createStoredResponseMemoryAnalysis({
-    requestModel: requestChatData,
+    requestModel: (attempt, mode, signal) =>
+        requestBardWikiChatData(
+            findRisuBardChat(attempt.realChatId),
+            attempt,
+            signal,
+            mode === 'model' ? 'model' : undefined,
+        ),
     fetchImpl: fetch,
     createAuth: () => forageStorage.createAuth(),
     getModelMode: (chatId) =>
-        resolvedRisuBardSettings(findRisuBardChat(chatId)).risuBardModelMode,
+        resolvedRisuBardSettings(findRisuBardChat(chatId)).risuBardModelMode === 'model'
+            ? 'model'
+            : 'memory',
     getInquiryTimeoutMs: (chatId) =>
         resolvedRisuBardSettings(findRisuBardChat(chatId))
             .risuBardInquiryTimeoutMs,
@@ -1680,7 +1721,7 @@ export async function executeCurrentNarrativeWikiCommand(
                     realChatId: chatId,
                     logSource: 'wiki-admin' as const,
                 },
-                (attempt) => requestChatData(attempt, settings.risuBardModelMode, generationSignal)
+                (attempt) => requestBardWikiChatData(chat, attempt, generationSignal)
             ),
             beforeApply: async () => {
                 await beginBardChatUndo({
@@ -1832,7 +1873,7 @@ export async function previewCurrentCanonCompression(
                     logPurpose: 'bardwiki-admin' as const,
                     realChatId: chatId,
                 },
-                (attempt) => requestChatData(attempt, settings.risuBardModelMode, signal)
+                (attempt) => requestBardWikiChatData(chat, attempt, signal)
             )),
         })
     }
@@ -1962,7 +2003,7 @@ export async function runCurrentStoryTimeBackfill(
                     logPurpose: 'bardwiki-admin' as const,
                     realChatId: chatId,
                 },
-                (attempt) => requestChatData(attempt, settings.risuBardModelMode, signal)
+                (attempt) => requestBardWikiChatData(chat, attempt, signal)
             )),
             save: async (updates) => {
                 if (!undoStarted) {
@@ -2797,7 +2838,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                                             logSource: 'memory' as const,
                                             logPurpose: 'bardwiki-source-rerank' as const,
                                             realChatId,
-                                        }, (attempt) => requestChatData(attempt, inquirySettings.risuBardModelMode, arg.signal))), pool)
+                                        }, (attempt) => requestBardWikiChatData(currentChat, attempt, arg.signal))), pool)
                                 }
                             }
                             if (rankedSourceIds.length > 0 || rankedDocumentIds.length > 0 || selectedOpenThread) {
