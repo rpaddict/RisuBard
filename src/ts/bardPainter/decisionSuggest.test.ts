@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { createPainterChatData, createPainterSettings, painterGenerationSettings, resolvePainterGenerationSettings } from './types'
 import { evaluatePainterSceneSuggestion } from './decisionSuggest'
 import { normalizeRisuBardSourceRerankerSettings, type SourceRerankerFetch } from '../risubard/sourceRerankerApi'
 
@@ -14,6 +15,29 @@ const googleSettings = (() => {
         },
     }
 })()
+
+describe('scene suggestion settings at reply time', () => {
+    const on = painterGenerationSettings({ ...createPainterSettings(), decisionSuggestEnabled: true })
+    const off = { ...on, decisionSuggestEnabled: false }
+
+    it('uses global defaults before Painter opens and ignores stale chat flags in global mode', () => {
+        expect(resolvePainterGenerationSettings(undefined, undefined, on)?.decisionSuggestEnabled).toBe(true)
+        const chat = createPainterChatData()
+        chat.settings.decisionSuggestEnabled = true
+        expect(resolvePainterGenerationSettings(chat, undefined, off)?.decisionSuggestEnabled).toBe(false)
+    })
+
+    it('respects bot pins and does not fall through to global when a local flag is absent', () => {
+        const chat = createPainterChatData()
+        chat.settingsScope = 'chat'
+        chat.settings.decisionSuggestEnabled = true
+        expect(resolvePainterGenerationSettings(chat, off, on)?.decisionSuggestEnabled).toBe(false)
+        delete chat.settings.decisionSuggestEnabled
+        expect(resolvePainterGenerationSettings(chat, undefined, on)?.decisionSuggestEnabled).toBeFalsy()
+        delete chat.settingsScope
+        expect(resolvePainterGenerationSettings(chat, undefined, on)?.decisionSuggestEnabled).toBeFalsy()
+    })
+})
 
 describe('evaluatePainterSceneSuggestion', () => {
     it('returns a suggestion with shot hint when worth_illustrating meets threshold', async () => {

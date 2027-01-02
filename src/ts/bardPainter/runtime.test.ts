@@ -152,6 +152,30 @@ it('shares generation defaults, keeps scene inputs local, and persists bot pinni
     } finally { delete db.bardPainterSettings }
 })
 
+it('keeps scene suggestions off after toggling them on and off and reopening the chat', async () => {
+    const { session, chat } = setup()
+    await session.updateGenerationSettings({ ...session.settings, decisionSuggestEnabled: true })
+    expect(session.settings.decisionSuggestEnabled).toBe(true)
+    await session.updateGenerationSettings({ ...session.settings, decisionSuggestEnabled: false })
+    chat.bardPainter = JSON.parse(JSON.stringify(chat.bardPainter))
+    expect(new PainterSession('bot', chat.id).settings.decisionSuggestEnabled).toBe(false)
+})
+
+it('does not revive a chat opt-in when a pinned preset lacks the suggestion flag', async () => {
+    const { session } = setup()
+    await session.updateGenerationSettings({ ...session.settings, decisionSuggestEnabled: true })
+    await session.pinGenerationSettings(true)
+    delete session.bot.settings!.decisionSuggestEnabled
+    expect(session.settings.decisionSuggestEnabled).toBe(false)
+})
+
+it('clears a chat opt-in when reverting to factory generation defaults', async () => {
+    const { session } = setup()
+    await session.updateGenerationSettings({ ...session.settings, decisionSuggestEnabled: true })
+    await session.useGlobalGenerationSettings()
+    expect(session.settings.decisionSuggestEnabled).toBe(false)
+})
+
 it('preserves legacy chat settings until global inheritance is explicitly selected', async () => {
     const { session } = setup()
     delete session.data.settingsScope

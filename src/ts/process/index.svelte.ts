@@ -139,6 +139,7 @@ import { evaluateWikiWriteGate, normalizeWikiWriteGatePolicy } from '../risubard
 import { isDecisionsApiConfigured } from '../risubard/decisionsClient';
 import { selectEmotionWithDecisions } from './emotionDecision';
 import { triggerPainterSceneSuggestion } from '../bardPainter/decisionSuggest';
+import { resolvePainterGenerationSettings } from '../bardPainter/types';
 import { globalFetch } from '../globalApi.svelte';
 import { isLocalNetworkUrl } from '../network/localNetwork';
 import {
@@ -4916,11 +4917,11 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     }
 
     const latestCharMessage = lastMessageIndex >= 0 ? generationScope.chat.message[lastMessageIndex] : undefined
-    const painterSuggestEnabled = Boolean(
-        generationScope.chat.bardPainter?.settings?.decisionSuggestEnabled
-        ?? currentChar.bardPainter?.settings?.decisionSuggestEnabled
-        ?? (DBState.db.bardPainterSettings as { decisionSuggestEnabled?: boolean } | undefined)?.decisionSuggestEnabled
-    )
+    const painterSuggestEnabled = resolvePainterGenerationSettings(
+        generationScope.chat.bardPainter,
+        generationScope.character.bardPainter?.settings,
+        DBState.db.bardPainterSettings,
+    )?.decisionSuggestEnabled === true
     if (painterSuggestEnabled
         && latestCharMessage?.role === 'char'
         && typeof latestCharMessage.chatId === 'string'

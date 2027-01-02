@@ -194,6 +194,15 @@ export type PainterGenerationSettings = Pick<PainterSettings, 'model' | 'modelSl
     context: Omit<PainterContext, 'wikiIds' | 'referenceId' | 'referenceAssetId'>
 }
 
+/** Resolve the whole preset first. Unopened chats use global defaults, legacy chats keep local options. */
+export function resolvePainterGenerationSettings(
+    chat: PainterChatData | undefined,
+    pinned: PainterGenerationSettings | undefined,
+    global: PainterGenerationSettings | undefined,
+): PainterGenerationSettings | undefined {
+    return pinned ?? (!chat || chat.settingsScope === 'global' ? global : chat.settings)
+}
+
 export function painterGenerationSettings(settings: PainterSettings): PainterGenerationSettings {
     const { model, modelSlot, width, height, seed } = settings
     const { before, after, surrounding, systemPrompt, characterDescription, persona, characterLorebook, moduleLorebook } = settings.context
@@ -205,7 +214,7 @@ export function painterGenerationSettings(settings: PainterSettings): PainterGen
         height,
         seed,
         positionMode: settings.positionMode ?? 'plan',
-        ...(settings.decisionSuggestEnabled ? { decisionSuggestEnabled: true } : {}),
+        decisionSuggestEnabled: settings.decisionSuggestEnabled === true,
         context: { before, after, surrounding, systemPrompt, characterDescription, persona, characterLorebook, moduleLorebook },
     }
 }

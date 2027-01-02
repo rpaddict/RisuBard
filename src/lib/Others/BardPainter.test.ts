@@ -6,6 +6,7 @@ import BardPainter from './BardPainter.svelte'
 import { painterTestState } from './BardPainterTestState.svelte'
 import { painterSelection, painterInsertionRequest } from 'src/ts/bardPainter/selectionState'
 import { get } from 'svelte/store'
+import { painterSceneSuggestion } from 'src/ts/bardPainter/decisionSuggest'
 import { DBState } from 'src/ts/stores.svelte'
 import { normalizeTagAutocompleteSettings } from 'src/ts/tagAutocomplete/settings'
 
@@ -58,6 +59,22 @@ beforeEach(() => {
 afterEach(() => { component?.$destroy(); component = undefined; document.body.replaceChildren() })
 
 describe('BardPainter workspace', () => {
+    test('hides a pending scene suggestion when detection is turned off', async () => {
+        runtime.current.data.settings.decisionSuggestEnabled = true
+        painterSceneSuggestion.set({
+            characterId: 'bot', chatId: 'chat', messageId: 'message', score: 0.8,
+            shotHint: 'action', shotLabel: '액션 구도', excerpt: '장면', fullText: '장면', createdAt: 1,
+        })
+        try {
+            mount()
+            await tick()
+            expect(document.querySelector('[data-bard-painter-suggestion]')).not.toBeNull()
+            runtime.current.data.settings.decisionSuggestEnabled = false
+            await tick()
+            expect(document.querySelector('[data-bard-painter-suggestion]')).toBeNull()
+        } finally { painterSceneSuggestion.set(null) }
+    })
+
     test('shows the preset frame as labeled tiles and cleans up blank presets once on open', async () => {
         mount(); await tick()
         expect([...document.querySelectorAll('nav[aria-label="바드페인터 도구"] button')].map(el => el.getAttribute('aria-label'))).toEqual(['화풍 프리셋', '캐릭터 프리셋', '생성 설정'])
